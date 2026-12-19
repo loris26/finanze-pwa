@@ -59,7 +59,7 @@ In Apps Script vai su **Impostazioni progetto** (icona ⚙️ a sinistra) → sc
 | `USER_NAME_MATCH` | Consigliata | `MARIO ROSSI` | Testo (o più testi separati da virgola) per riconoscere i tuoi bonifici/ricariche verso Revolut |
 | `PARTNER_NAME_MATCH` | Consigliata | `ANNA BIANCHI` | Testo (o più testi separati da virgola) per riconoscere i versamenti della tua partner su Revolut |
 
-> **Come organizzare la cartella Drive:** puoi caricare i file direttamente nella cartella `DRIVE_FOLDER_ID` oppure in sottocartelle dedicate (es. `bbva/` e `revolut/`). Lo script riconosce automaticamente i file `.xlsx`/`.xls` di BBVA e `.csv` di Revolut e, dopo l'importazione riuscita, li sposta nella sottocartella **`Archivio`** (creandola se non esiste).
+> **Come organizzare la cartella Drive:** puoi caricare i file direttamente nella cartella `DRIVE_FOLDER_ID` oppure in sottocartelle dedicate (es. `bbva/`, `revolut/` e `Trade republic/`). Lo script riconosce automaticamente i file `.xlsx`/`.xls` di **BBVA**, `.csv` di **Revolut** e `.csv` di **Trade Republic** (`Esportazione operazioni.csv`, importando **solo** i versamenti/prelievi di capitale con deduplica automatica rispetto ai bonifici BBVA e ignorando interessi, dividendi e ordini di trading). Dopo l'importazione riuscita, i file originali vengono spostati nella sottocartella **`Archivio`** (creandola se non esiste).
 
 ### 5. Pubblicare la Web App
 1. In Apps Script clicca **Esegui deployment → Nuovo deployment**.
@@ -69,7 +69,7 @@ In Apps Script vai su **Impostazioni progetto** (icona ⚙️ a sinistra) → sc
    - **Chi ha accesso:** `Chiunque` *(la sicurezza è garantita dalla validazione costante di `APP_TOKEN` su ogni chiamata `POST`)*
 4. Clicca **Esegui deployment** e copia l'**URL della Web App** che termina in `/exec`.
 
-> Se modifichi `Code.gs` in futuro, ricordati di creare una nuova versione dal menu **Gestisci deployment → Modifica (✏️) → Nuova versione** per aggiornare l'URL attivo.
+> Se modifichi `Code.gs` in futuro, ricordati di creare una nuova versione dal menu **Gestisci deployment → Modifica (✏️) → Nuova versione → Esegui deployment** per aggiornare l'URL attivo.
 
 ### 6. Attivare GitHub Pages
 1. Apri il repository su GitHub → **Settings → Pages**.
@@ -80,21 +80,22 @@ In Apps Script vai su **Impostazioni progetto** (icona ⚙️ a sinistra) → sc
 ### 7. Collegare la PWA e installarla su smartphone
 - **Installazione su iPhone (Safari):** apri l'URL di GitHub Pages → icona **Condividi** → **Aggiungi alla schermata Home**.
 - **Installazione su Android (Chrome):** apri l'URL → menu `⋮` → **Installa app** / **Aggiungi a schermata Home**.
-- **Collegamento Live:** apri la PWA → clicca l'icona **⚙️** in alto a destra → scegli **Live (Apps Script)** → incolla **URL Web App** e **App Token** → premi **Testa connessione** → imposta eventuali valori iniziali (`PAC iniziale pre-storico`, `Contanti iniziali`) → **Salva impostazioni**.
+- **Collegamento Live:** apri la PWA → clicca l'icona **⚙️** in alto a destra → scegli **Live (Apps Script)** → incolla **URL Web App** e **App Token** → premi **Testa connessione** → **Salva impostazioni**. *(Al primo passaggio da Demo a Live i saldi iniziali vengono letti dal Google Sheet Live senza sovrascriverli; puoi poi modificarli riaprendo ⚙️.)*
 
 ---
 
 ## Primo Sync Domenicale e Verifica
 
-1. Carica i file scaricati dalle banche nella cartella Google Drive (es. `bbva/` e `revolut/`).
+1. Carica i file scaricati dalle banche nella cartella Google Drive (es. `bbva/`, `revolut/` e `Trade republic/`).
 2. Nella scheda **Sync**, premi **`Sincronizza da Drive`**.
 3. Controlla il riepilogo:
    - File processati (spostati in `Archivio`)
    - Nuovi movimenti importati e duplicati saltati
-   - Righe `OPERAZIONE ANNULLATA` di Revolut scartate automaticamente
+   - Righe `OPERAZIONE ANNULLATA` di Revolut scartate automaticamente e righe trading/interessi Trade Republic ignorate
    - Movimenti categorizzati da AI e stato del report settimanale
-4. Se dopo il primo import corposo dovessero restare voci in attesa di AI, premi **`Categorizza residui AI`** fino a esaurirle (i chunk proteggono dal timeout di Apps Script).
-5. Apri il filtro **`Solo Verifica`** in **Revisione Rapida Categorie**: controlla eventuali bonifici con causale generica (es. `Nessuno`) o ricariche da altre carte non configurate. Cambiando la categoria di un movimento (incluso `Versamento PAC` o `Giroconto Revolut`), l'app ti propone di salvare una **regola permanente** nel foglio `Regole` così le domeniche successive saranno automatiche.
+4. Per allineare i contanti al portafoglio reale senza ricostruire ogni vecchia spesa, usa **`Allinea saldo reale contanti`** nella scheda **Quick-Add**.
+5. Se dopo il primo import corposo dovessero restare voci in attesa di AI, premi **`Categorizza residui AI`** fino a esaurirle (i chunk proteggono dal timeout di Apps Script).
+6. Apri il filtro **`Solo Verifica`** in **Revisione Rapida Categorie**: controlla eventuali bonifici con causale generica (es. `Nessuno`) o ricariche da altre carte non configurate. Cambiando la categoria di un movimento (incluso `Versamento PAC` o `Giroconto Revolut`), l'app ti propone di salvare una **regola permanente** nel foglio `Regole` così le domeniche successive saranno automatiche.
 
 ---
 

@@ -27,6 +27,7 @@ import {
   fetchTransactions,
   generateWeeklyReport,
   pingBackend,
+  reconcileCashBalance,
   resetDemoState,
   saveConfigValues,
   saveFutureExpense,
@@ -457,9 +458,16 @@ function renderAnalisiView() {
 
 function populateCashCategorySelect() {
   const sel = document.getElementById('cashCategory');
-  if (!sel) return;
-  const list = state.cashDirection === 'Entrata' ? CATEGORIES_IN : CATEGORIES_OUT;
-  sel.innerHTML = list.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+  if (sel) {
+    const list = state.cashDirection === 'Entrata' ? CATEGORIES_IN : CATEGORIES_OUT;
+    sel.innerHTML = list.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+  }
+  const reconSel = document.getElementById('reconcileCashCategory');
+  if (reconSel && reconSel.options.length === 0) {
+    reconSel.innerHTML = CATEGORIES_OUT.map((c) =>
+      `<option value="${escapeHtml(c)}" ${c === 'Regali & Altro' ? 'selected' : ''}>${escapeHtml(c)}</option>`
+    ).join('');
+  }
 }
 
 function renderContantiView() {
@@ -560,6 +568,9 @@ function renderSyncStatsBox(stats, targetEl) {
     return;
   }
   const warns = (stats.warnings || []).map((w) => `<div class="alert-item" style="margin-top:10px;margin-bottom:0;"><span>ℹ️</span><span>${escapeHtml(w)}</span></div>`).join('');
+  const trInfo = stats.trNonDepositSkipped > 0
+    ? ` · Righe TR trading/interessi ignorate: <strong>${escapeHtml(String(stats.trNonDepositSkipped))}</strong>`
+    : '';
   targetEl.innerHTML = `
     <div class="sync-stats-grid">
       <div class="sync-stat"><span>File</span><strong>${escapeHtml(String(stats.filesProcessed || 0))}</strong></div>
@@ -570,7 +581,7 @@ function renderSyncStatsBox(stats, targetEl) {
     <p class="helper-text" style="margin-top:8px;">
       Duplicati saltati: <strong>${escapeHtml(String(stats.duplicatesSkipped || 0))}</strong> ·
       In attesa AI: <strong>${escapeHtml(String(stats.pendingAI || 0))}</strong> ·
-      Report AI: <strong>${stats.reportGenerated ? 'Generato' : 'No'}</strong>
+      Report AI: <strong>${stats.reportGenerated ? 'Generato' : 'No'}</strong>${trInfo}
     </p>
     ${warns}
   `;
@@ -724,6 +735,21 @@ async function loadAllData() {
   }
 }
 
+function updateSettingsConfigLockState(selectedMode) {
+  const switchingDemoToLive = state.settings.mode !== 'live' && selectedMode === 'live';
+  const ids = ['cfgPacInit', 'cfgCashInit', 'cfgOverrideBbva', 'cfgOverrideRev'];
+  ids.forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = switchingDemoToLive;
+  });
+  const hint = document.getElementById('settingsConfigHint');
+  if (hint) {
+    hint.innerHTML = switchingDemoToLive
+      ? 'I saldi iniziali Live vengono letti dal Google Sheet dopo il salvataggio della connessione (riapri ⚙️ per modificarli).'
+      : 'Saldi iniziali e override (salvati in <strong>Config</strong> su Google Sheets in modalità Live).';
+  }
+}
+
 function openSettingsModal() {
   const s = state.settings;
   const cfg = state.dashboard ? state.dashboard.config : {};
@@ -736,6 +762,7 @@ function openSettingsModal() {
   document.getElementById('cfgOverrideBbva').value = cfg.override_saldo_bbva || '';
   document.getElementById('cfgOverrideRev').value = cfg.override_saldo_revolut || '';
   document.getElementById('testConnStatus').textContent = '';
+  updateSettingsConfigLockState(s.mode);
   document.getElementById('settingsModal').classList.add('open');
 }
 
@@ -874,6 +901,35 @@ function bindEvents() {
     }
   });
 
+  document.getElementById('reconcileCashForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById('reconcileCashBtn');
+    const targetVal = document.getElementById('reconcileCashTarget').value;
+    btn.disabled = true;
+    try {
+      const payload = {
+        targetBalance: targetVal,
+        category: document.getElementById('reconcileCashCategory').value || 'Regali & Altro',
+        note: document.getElementById('reconcileCashNote').value.trim() || 'Spese generiche pregresse (allineamento contanti)',
+        date: todayIso(),
+      };
+      const res = await reconcileCashBalance(state.settings, payload);
+      state.dashboard = res.dashboard;
+      document.getElementById('reconcileCashTarget').value = '';
+      await loadRecentCash();
+      renderAll();
+      if (Math.abs(res.adjusted || 0) < 0.01) {
+        showToast('Saldo contanti già allineato.', 'info');
+      } else {
+        showToast(`Saldo allineato a ${formatEur(res.newBalance)} (rettifica ${formatEur(res.adjusted, { signed: true })}).`, 'success');
+      }
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   // Future Expenses CRUD
   document.getElementById('futureCancelBtn')?.addEventListener('click', () => {
     document.getElementById('futureEditId').value = '';
@@ -996,6 +1052,7 @@ function bindEvents() {
       tempMode = btn.dataset.mode;
       document.getElementById('modeDemoBtn').classList.toggle('active', tempMode === 'demo');
       document.getElementById('modeLiveBtn').classList.toggle('active', tempMode === 'live');
+      updateSettingsConfigLockState(tempMode);
     });
   });
 
@@ -1014,6 +1071,7 @@ function bindEvents() {
   });
 
   document.getElementById('saveSettingsBtn')?.addEventListener('click', async () => {
+    const prevMode = state.settings.mode;
     const modeActive = document.getElementById('modeLiveBtn').classList.contains('active') ? 'live' : 'demo';
     const nextSettings = {
       mode: modeActive,
@@ -1024,15 +1082,18 @@ function bindEvents() {
     saveSettings(nextSettings);
 
     try {
-      const configPayload = {
-        pac_capitale_iniziale: document.getElementById('cfgPacInit').value,
-        contanti_iniziali: document.getElementById('cfgCashInit').value,
-        override_saldo_bbva: document.getElementById('cfgOverrideBbva').value.trim(),
-        override_saldo_revolut: document.getElementById('cfgOverrideRev').value.trim(),
-      };
-      if (nextSettings.mode === 'demo' || (nextSettings.apiUrl && nextSettings.appToken)) {
-        const res = await saveConfigValues(nextSettings, configPayload);
-        state.dashboard = res.dashboard;
+      // Evita di sovrascrivere i saldi Live del foglio Config con i valori precompilati della modalità Demo
+      if (prevMode === nextSettings.mode) {
+        const configPayload = {
+          pac_capitale_iniziale: document.getElementById('cfgPacInit').value,
+          contanti_iniziali: document.getElementById('cfgCashInit').value,
+          override_saldo_bbva: document.getElementById('cfgOverrideBbva').value.trim(),
+          override_saldo_revolut: document.getElementById('cfgOverrideRev').value.trim(),
+        };
+        if (nextSettings.mode === 'demo' || (nextSettings.apiUrl && nextSettings.appToken)) {
+          const res = await saveConfigValues(nextSettings, configPayload);
+          state.dashboard = res.dashboard;
+        }
       }
       document.getElementById('settingsModal').classList.remove('open');
       await loadAllData();

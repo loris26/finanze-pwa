@@ -202,6 +202,45 @@ export async function addCashTransaction(settings, payload) {
   return callBackendPost(settings, 'addCashTransaction', payload);
 }
 
+export async function reconcileCashBalance(settings, payload) {
+  if (settings.mode !== 'live') {
+    const state = loadDemoState();
+    const target = round2(Number(payload.targetBalance));
+    if (!Number.isFinite(target) || target < 0) {
+      throw new Error('Inserisci un saldo reale valido (0 o superiore).');
+    }
+    const dash = computeDashboardFromState(state, 'demo');
+    const currentCash = dash.silosBase.contanti;
+    const delta = round2(target - currentCash);
+    if (Math.abs(delta) < 0.01) {
+      return { adjusted: 0, newBalance: currentCash, dashboard: dash };
+    }
+    const dateIso = payload.date || todayIso();
+    const note = String(payload.note || 'Spese generiche pregresse (allineamento saldo contanti)').trim();
+    const category = String(payload.category || (delta < 0 ? 'Regali & Altro' : 'Extra (13ª / 14ª / Regali)')).trim();
+    state.transactions.push({
+      ID_Hash: `DEMO_RECON_${Date.now()}`,
+      Data: dateIso,
+      Timestamp: `${dateIso} ${new Date().toTimeString().slice(0, 8)}`,
+      Conto: 'Contanti',
+      Tipo: delta < 0 ? 'Uscita' : 'Entrata',
+      Conto_Destinazione: '',
+      Descrizione: note,
+      Dettaglio_Raw: 'Rettifica | ' + note,
+      Importo_Lordo: delta,
+      Costo: 0,
+      Importo_Netto: delta,
+      Saldo_Dopo: null,
+      Categoria: category,
+      Fonte_Categoria: 'Manuale',
+      Flag_Verifica: '',
+    });
+    saveDemoState(state);
+    return { adjusted: delta, newBalance: target, dashboard: computeDashboardFromState(state, 'demo') };
+  }
+  return callBackendPost(settings, 'reconcileCashBalance', payload);
+}
+
 export async function updateTransactionCategory(settings, payload) {
   if (settings.mode !== 'live') {
     const state = loadDemoState();

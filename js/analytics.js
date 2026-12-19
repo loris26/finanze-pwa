@@ -86,6 +86,61 @@ function computeAccountDailySeries(accountTx, startIso, endIso, isCumulativeCash
   };
 }
 
+function computeCanonicalPacTransfers(sortedAll) {
+  const trEvents = [];
+  const bbvaPacEvents = [];
+
+  sortedAll.forEach((t) => {
+    if (t.Conto === 'PAC' && t.Tipo === 'Versamento_PAC') {
+      trEvents.push({
+        ID_Hash: t.ID_Hash,
+        Data: t.Data,
+        Timestamp: t.Timestamp,
+        amount: round2(t.Importo_Netto),
+        source: 'TR',
+      });
+    } else if (t.Conto !== 'PAC' && t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'PAC') {
+      bbvaPacEvents.push({
+        ID_Hash: t.ID_Hash,
+        Data: t.Data,
+        Timestamp: t.Timestamp,
+        amount: round2(Math.abs(t.Importo_Netto)),
+        source: t.Conto,
+      });
+    }
+  });
+
+  const usedTr = new Set();
+  const pairedBbvaHashes = new Set();
+  const unmatchedBbva = [];
+
+  bbvaPacEvents.forEach((b) => {
+    const bMs = parseIsoToUtcMs(b.Data);
+    let bestIdx = -1;
+    let bestDelta = 999;
+    for (let i = 0; i < trEvents.length; i++) {
+      if (usedTr.has(i) || trEvents[i].amount <= 0) continue;
+      if (Math.abs(trEvents[i].amount - b.amount) >= 0.02) continue;
+      const deltaDays = Math.round((parseIsoToUtcMs(trEvents[i].Data) - bMs) / 86400000);
+      if (deltaDays >= -2 && deltaDays <= 5 && Math.abs(deltaDays) < Math.abs(bestDelta)) {
+        bestDelta = deltaDays;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx !== -1) {
+      usedTr.add(bestIdx);
+      pairedBbvaHashes.add(b.ID_Hash);
+    } else {
+      unmatchedBbva.push(b);
+    }
+  });
+
+  const canonicalEvents = [...trEvents, ...unmatchedBbva].sort((a, b) =>
+    String(a.Timestamp || a.Data).localeCompare(String(b.Timestamp || b.Data))
+  );
+  return { canonicalEvents, pairedBbvaHashes };
+}
+
 export function computeDashboardFromState(state, mode = 'demo') {
   const allTx = state.transactions || [];
   const configMap = state.config || {};
@@ -108,17 +163,16 @@ export function computeDashboardFromState(state, mode = 'demo') {
   const earliestDate = sortedAll.length > 0 ? sortedAll[0].Data : todayIso();
   const lastDate = sortedAll.length > 0 ? sortedAll[sortedAll.length - 1].Data : todayIso();
 
+  const pacCanonical = computeCanonicalPacTransfers(sortedAll);
+  const pacContribTotal = round2(pacCanonical.canonicalEvents.reduce((s, e) => s + e.amount, 0));
+
   let bbvaTip = 0;
   let revTip = 0;
-  let pacContribTotal = 0;
   const cashEvents = [];
 
   sortedAll.forEach((t) => {
     if (t.Conto === 'BBVA' && t.Saldo_Dopo !== null && t.Saldo_Dopo !== undefined) bbvaTip = t.Saldo_Dopo;
     if (t.Conto === 'Revolut' && t.Saldo_Dopo !== null && t.Saldo_Dopo !== undefined) revTip = t.Saldo_Dopo;
-    if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'PAC') {
-      pacContribTotal = round2(pacContribTotal + Math.abs(t.Importo_Netto));
-    }
     if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'Contanti') {
       cashEvents.push({ Data: t.Data, Timestamp: t.Timestamp, _cashDelta: Math.abs(t.Importo_Lordo) });
     } else if (t.Conto === 'Contanti') {
@@ -197,6 +251,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
     let totalExtraPeriod = 0;
     let flowToRevolut = 0;
     let flowToPac = 0;
+    let bbvaToPac = 0;
     let flowToCash = 0;
     let bbvaDirectOut = 0;
 
@@ -209,6 +264,13 @@ export function computeDashboardFromState(state, mode = 'demo') {
       return monthlyFlows[ym];
     };
 
+    pacCanonical.canonicalEvents.forEach((ev) => {
+      if (ev.Data >= startIso && ev.Data <= lastDate) {
+        flowToPac = round2(flowToPac + ev.amount);
+        ensureMonth(ev.Data.slice(0, 7)).toPac = round2(ensureMonth(ev.Data.slice(0, 7)).toPac + ev.amount);
+      }
+    });
+
     const accountStats = {
       all: { avgBalance: daysCombined > 0 ? round2(sumCombined / daysCombined) : 0, expenses: 0, txCount: 0, categories: {}, topExpenses: [] },
       BBVA: { avgBalance: bbvaDaily.avgBalance, expenses: 0, txCount: 0, categories: {}, topExpenses: [] },
@@ -220,14 +282,17 @@ export function computeDashboardFromState(state, mode = 'demo') {
       const m = ensureMonth(t.Data.slice(0, 7));
       const factor = t.Conto === 'Revolut' ? revFactor : 1.0;
 
+      if (t.Tipo === 'Versamento_PAC') {
+        return;
+      }
+
       if (t.Tipo === 'Giroconto') {
         const absAmt = round2(Math.abs(t.Importo_Netto));
         if (t.Conto === 'BBVA' && t.Conto_Destinazione === 'Revolut') {
           flowToRevolut = round2(flowToRevolut + absAmt);
           m.toRevolut = round2(m.toRevolut + absAmt);
         } else if (t.Conto_Destinazione === 'PAC') {
-          flowToPac = round2(flowToPac + absAmt);
-          m.toPac = round2(m.toPac + absAmt);
+          if (t.Conto === 'BBVA') bbvaToPac = round2(bbvaToPac + absAmt);
         } else if (t.Conto_Destinazione === 'Contanti') {
           const atmLordo = round2(Math.abs(t.Importo_Lordo));
           flowToCash = round2(flowToCash + atmLordo);
@@ -329,10 +394,10 @@ export function computeDashboardFromState(state, mode = 'demo') {
         .filter((t) => t.Conto === 'BBVA' && t.Tipo === 'Entrata')
         .reduce((s, t) => s + Math.max(0, t.Importo_Netto), 0)
     );
-    const bbvaRetained = round2(Math.max(0, bbvaInTotal - flowToRevolut - flowToPac - flowToCash - bbvaDirectOut));
+    const bbvaRetained = round2(Math.max(0, bbvaInTotal - flowToRevolut - bbvaToPac - flowToCash - bbvaDirectOut));
     const sankeyLinks = [];
     if (flowToRevolut > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Revolut', value: flowToRevolut });
-    if (flowToPac > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'PAC (Versato)', value: flowToPac });
+    if (bbvaToPac > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'PAC (Versato)', value: bbvaToPac });
     if (flowToCash > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Contanti', value: flowToCash });
     if (bbvaDirectOut > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Spese dirette BBVA', value: bbvaDirectOut });
     if (bbvaRetained > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Risparmio su BBVA', value: bbvaRetained });

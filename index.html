@@ -234,6 +234,26 @@
             <button id="cashSubmitBtn" class="btn btn-primary" type="submit">Aggiungi movimento contanti</button>
           </div>
         </form>
+        <div class="modal-divider" style="margin:18px 0 14px;"></div>
+        <h3 style="margin:0 0 4px;font-size:13px;color:var(--text);">Allinea saldo reale contanti</h3>
+        <p class="helper-text" style="margin-bottom:10px;">Crea automaticamente una spesa/entrata generica per far combaciare il saldo con i contanti reali nel portafoglio.</p>
+        <form id="reconcileCashForm" class="form-grid">
+          <div class="field">
+            <label for="reconcileCashTarget">Contanti reali attuali (€)</label>
+            <input id="reconcileCashTarget" class="input mono" type="number" step="0.01" min="0" placeholder="200.00" required />
+          </div>
+          <div class="field">
+            <label for="reconcileCashCategory">Categoria rettifica</label>
+            <select id="reconcileCashCategory" class="select"></select>
+          </div>
+          <div class="field full">
+            <label for="reconcileCashNote">Descrizione movimento</label>
+            <input id="reconcileCashNote" class="input" type="text" maxlength="120" value="Spese generiche pregresse (allineamento contanti)" />
+          </div>
+          <div class="field full">
+            <button id="reconcileCashBtn" class="btn btn-secondary" type="submit">Allinea saldo</button>
+          </div>
+        </form>
         <h3 style="margin:18px 0 10px;font-size:13px;color:var(--text-secondary);">Ultimi movimenti contanti</h3>
         <div id="recentCashList" class="tx-list"></div>
       </div>
@@ -397,7 +417,7 @@
       </div>
 
       <div class="modal-divider"></div>
-      <p class="helper-text">Saldi iniziali e override (salvati in <strong>Config</strong> su Google Sheets in modalità Live).</p>
+      <p id="settingsConfigHint" class="helper-text">Saldi iniziali e override (salvati in <strong>Config</strong> su Google Sheets in modalità Live).</p>
 
       <div class="form-grid">
         <div class="field">

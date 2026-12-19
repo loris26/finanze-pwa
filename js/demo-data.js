@@ -373,8 +373,8 @@ export function createInitialDemoState() {
   return {
     transactions: txs,
     config: {
-      pac_capitale_iniziale: '3200',
-      contanti_iniziali: '140',
+      pac_capitale_iniziale: '0',
+      contanti_iniziali: '0',
       override_saldo_bbva: '',
       override_saldo_revolut: '',
       ultimo_sync: '2026-12-14T20:15:00.000Z',

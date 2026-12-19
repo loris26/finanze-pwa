@@ -251,6 +251,8 @@ function doPost(e) {
         return jsonResponse(handleGetTransactions(payload));
       case 'addCashTransaction':
         return jsonResponse(handleAddCashTransaction(payload));
+      case 'reconcileCashBalance':
+        return jsonResponse(handleReconcileCashBalance(payload));
       case 'updateTransaction':
         return jsonResponse(handleUpdateTransaction(payload));
       case 'saveFutureExpense':
@@ -978,6 +980,110 @@ function parseRevolutCsv(csvText, rules, scriptCfg) {
 }
 
 // ---------------------------------------------------------------------------
+// 7b. Parser Trade Republic (.csv — SOLO versamenti/prelievi capitale, zero rendimenti)
+// ---------------------------------------------------------------------------
+
+function parseTradeRepublicCsv(csvText) {
+  const rows = parseCsvRfc4180(csvText);
+  if (rows.length < 2) {
+    throw new Error('File Trade Republic CSV vuoto o privo di righe dati.');
+  }
+
+  const hdr = rows[0].map((h) => normalizeDesc(h));
+  const idx = {
+    datetime: hdr.indexOf('datetime'),
+    date: hdr.indexOf('date'),
+    category: hdr.indexOf('category'),
+    type: hdr.indexOf('type'),
+    amount: hdr.indexOf('amount'),
+    txId: hdr.indexOf('transaction_id'),
+  };
+
+  if ((idx.date === -1 && idx.datetime === -1) || idx.type === -1 || idx.amount === -1) {
+    throw new Error('Colonne essenziali Trade Republic mancanti (date/datetime, type, amount).');
+  }
+
+  const depositTypes = {
+    TRANSFER_INBOUND: true,
+    TRANSFER_INSTANT_INBOUND: true,
+    DEPOSIT: true,
+    CARD_TOPUP: true,
+    DIRECT_DEBIT: true,
+  };
+  const withdrawalTypes = {
+    TRANSFER_OUTBOUND: true,
+    TRANSFER_INSTANT_OUTBOUND: true,
+    WITHDRAWAL: true,
+  };
+
+  let nonDepositSkipped = 0;
+  const transactions = [];
+
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    const typeRaw = String(r[idx.type] || '').trim().toUpperCase();
+    const catRaw = idx.category !== -1 ? String(r[idx.category] || '').trim().toUpperCase() : '';
+    const amount = round2(parseNumberEU(r[idx.amount]));
+
+    const isDeposit = amount > 0 && (
+      depositTypes[typeRaw] ||
+      (catRaw === 'CASH' && typeRaw.indexOf('INBOUND') !== -1)
+    );
+    const isWithdrawal = amount < 0 && (
+      withdrawalTypes[typeRaw] ||
+      (catRaw === 'CASH' && typeRaw.indexOf('OUTBOUND') !== -1)
+    );
+
+    if (!isDeposit && !isWithdrawal) {
+      // Ignora BUY, SELL, INTEREST_PAYMENT, DIVIDEND, TAX_OPTIMIZATION (zero rendimenti nel PAC)
+      nonDepositSkipped++;
+      continue;
+    }
+
+    const rawDate = idx.date !== -1 ? String(r[idx.date] || '').trim() : '';
+    const rawDt = idx.datetime !== -1 ? String(r[idx.datetime] || '').trim() : '';
+    const parsedDate = parseDateFlexible(rawDt) || parseDateFlexible(rawDate);
+    if (!parsedDate) continue;
+
+    const txId = idx.txId !== -1 ? String(r[idx.txId] || '').trim() : '';
+    const hashInput = txId
+      ? 'TR|' + txId.toLowerCase()
+      : ['TR', rawDt || parsedDate.timestamp, Math.round(amount * 100), typeRaw].join('|');
+
+    const desc = isWithdrawal
+      ? 'Prelievo da Trade Republic'
+      : (typeRaw.indexOf('INSTANT') !== -1
+          ? 'Versamento Trade Republic (Bonifico istantaneo)'
+          : 'Versamento Trade Republic (Bonifico)');
+
+    transactions.push({
+      ID_Hash: sha256Hex(hashInput),
+      Data: rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : parsedDate.isoDate,
+      Timestamp: parsedDate.timestamp,
+      Conto: 'PAC',
+      Tipo: 'Versamento_PAC',
+      Conto_Destinazione: 'PAC',
+      Descrizione: desc,
+      Dettaglio_Raw: ['TR', typeRaw, txId].filter(Boolean).join(' | '),
+      Importo_Lordo: amount,
+      Costo: 0,
+      Importo_Netto: amount,
+      Saldo_Dopo: null,
+      Categoria: 'Versamento PAC',
+      Fonte_Categoria: 'Regola_TR',
+      Flag_Verifica: '',
+    });
+  }
+
+  return {
+    transactions: transactions,
+    cancelledSkipped: 0,
+    nonDepositSkipped: nonDepositSkipped,
+    totalRows: rows.length - 1,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // 8. Drive Sync (v3 con fallback v2 + Archiviazione)
 // ---------------------------------------------------------------------------
 
@@ -996,18 +1102,41 @@ function collectCandidateFiles(rootFolder) {
       const f = files.next();
       if (f.isTrashed()) continue;
       const name = f.getName();
-      const lower = name.toLowerCase();
+      const lower = name.trim().toLowerCase();
       const mime = f.getMimeType() || '';
-      const hint = String(folderHint || '').toLowerCase();
+      const hint = String(folderHint || '').trim().toLowerCase();
 
       const isExcel = /\.(xlsx|xls)$/i.test(lower) ||
         mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
         mime === 'application/vnd.ms-excel';
       const isCsv = /\.csv$/i.test(lower) || mime === 'text/csv';
 
-      if (isExcel && (lower.indexOf('bbva') !== -1 || hint.indexOf('bbva') !== -1)) {
+      if (
+        isCsv && (
+          hint.indexOf('trade') !== -1 ||
+          hint.indexOf('republic') !== -1 ||
+          hint.indexOf('pac') !== -1 ||
+          lower.indexOf('trade') !== -1 ||
+          lower.indexOf('republic') !== -1 ||
+          lower.indexOf('esportazione operazioni') !== -1
+        )
+      ) {
+        candidates.push({ file: f, kind: 'TradeRepublic', name: name });
+      } else if (
+        isExcel && (
+          lower.indexOf('bbva') !== -1 ||
+          lower.indexOf('ultime transazioni') !== -1 ||
+          hint.indexOf('bbva') !== -1
+        )
+      ) {
         candidates.push({ file: f, kind: 'BBVA', name: name });
-      } else if (isCsv && (lower.indexOf('revolut') !== -1 || hint.indexOf('revolut') !== -1)) {
+      } else if (
+        isCsv && (
+          lower.indexOf('revolut') !== -1 ||
+          lower.indexOf('account-statement') !== -1 ||
+          hint.indexOf('revolut') !== -1
+        )
+      ) {
         candidates.push({ file: f, kind: 'Revolut', name: name });
       }
     }
@@ -1019,7 +1148,7 @@ function collectCandidateFiles(rootFolder) {
     const sub = subfolders.next();
     if (sub.isTrashed()) continue;
     const subName = sub.getName();
-    if (subName.toLowerCase() === 'archivio') continue;
+    if (subName.trim().toLowerCase() === 'archivio') continue;
     scanFolder(sub, subName);
   }
 
@@ -1083,7 +1212,16 @@ function handleSyncDrive() {
   const rules = readRules(ss);
   const existing = readTransactions(ss);
   const existingHashes = {};
-  existing.forEach((t) => { existingHashes[t.ID_Hash] = true; });
+  const existingBalanceKeys = {};
+  function balanceDedupKey(t) {
+    if (t.Conto !== 'BBVA' || t.Saldo_Dopo === null || t.Saldo_Dopo === undefined) return '';
+    return [t.Conto, t.Data, Math.round(t.Importo_Netto * 100), Math.round(t.Saldo_Dopo * 100)].join('|');
+  }
+  existing.forEach((t) => {
+    existingHashes[t.ID_Hash] = true;
+    const bk = balanceDedupKey(t);
+    if (bk) existingBalanceKeys[bk] = true;
+  });
 
   const candidates = collectCandidateFiles(rootFolder);
   const stats = {
@@ -1092,6 +1230,7 @@ function handleSyncDrive() {
     imported: 0,
     duplicatesSkipped: 0,
     cancelledSkipped: 0,
+    trNonDepositSkipped: 0,
     categorizedByRules: 0,
     categorizedByAI: 0,
     pendingAI: 0,
@@ -1108,19 +1247,30 @@ function handleSyncDrive() {
       if (item.kind === 'BBVA') {
         const matrix = readXlsxAsMatrix(item.file);
         parsed = parseBbvaMatrix(matrix, rules, cfg);
+      } else if (item.kind === 'TradeRepublic') {
+        const csvText = item.file.getBlob().getDataAsString('UTF-8');
+        parsed = parseTradeRepublicCsv(csvText);
       } else {
         const csvText = item.file.getBlob().getDataAsString('UTF-8');
         parsed = parseRevolutCsv(csvText, rules, cfg);
       }
 
-      stats.cancelledSkipped += parsed.cancelledSkipped;
+      stats.cancelledSkipped += (parsed.cancelledSkipped || 0);
+      stats.trNonDepositSkipped += (parsed.nonDepositSkipped || 0);
       parsed.transactions.forEach((tx) => {
-        if (existingHashes[tx.ID_Hash]) {
+        const bk = balanceDedupKey(tx);
+        if (existingHashes[tx.ID_Hash] || (bk && existingBalanceKeys[bk])) {
           stats.duplicatesSkipped++;
           return;
         }
         existingHashes[tx.ID_Hash] = true;
-        if (tx.Fonte_Categoria === 'Regola' || tx.Fonte_Categoria === 'Regola_BBVA' || tx.Fonte_Categoria === 'Regola_Revolut') {
+        if (bk) existingBalanceKeys[bk] = true;
+        if (
+          tx.Fonte_Categoria === 'Regola' ||
+          tx.Fonte_Categoria === 'Regola_BBVA' ||
+          tx.Fonte_Categoria === 'Regola_Revolut' ||
+          tx.Fonte_Categoria === 'Regola_TR'
+        ) {
           stats.categorizedByRules++;
         }
         newRows.push(tx);
@@ -1504,6 +1654,71 @@ function handleAddCashTransaction(payload) {
   };
 }
 
+function handleReconcileCashBalance(payload) {
+  const ss = getSpreadsheet();
+  const targetBalance = round2(parseNumberEU(payload.targetBalance));
+  if (!isFinite(targetBalance) || targetBalance < 0) {
+    throw new Error('Inserisci un saldo reale contanti valido (0 o superiore).');
+  }
+  const parsedDate = parseDateFlexible(payload.date || todayIso());
+  if (!parsedDate) throw new Error('Data non valida.');
+
+  const configMap = readConfigMap(ss);
+  const cashInit = round2(parseNumberEU(configMap.contanti_iniziali || 0));
+  const allTx = readTransactions(ss);
+  let currentCash = cashInit;
+  allTx.forEach((t) => {
+    if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'Contanti') {
+      currentCash = round2(currentCash + Math.abs(t.Importo_Lordo));
+    } else if (t.Conto === 'Contanti') {
+      currentCash = round2(currentCash + t.Importo_Netto);
+    }
+  });
+
+  const delta = round2(targetBalance - currentCash);
+  if (Math.abs(delta) < 0.01) {
+    return {
+      ok: true,
+      adjusted: 0,
+      newBalance: currentCash,
+      dashboard: buildDashboardResponse(ss).dashboard,
+    };
+  }
+
+  const direction = delta < 0 ? 'Uscita' : 'Entrata';
+  const defaultCat = delta < 0 ? 'Regali & Altro' : 'Extra (13ª / 14ª / Regali)';
+  const category = String(payload.category || defaultCat).trim();
+  const note = String(payload.note || 'Spese generiche pregresse (allineamento contanti)').trim();
+  const nonce = Date.now() + '_' + Math.floor(Math.random() * 10000);
+
+  const tx = {
+    ID_Hash: sha256Hex(`Contanti|RECON|${parsedDate.isoDate}|${Math.round(delta * 100)}|${normalizeDesc(note)}|${nonce}`),
+    Data: parsedDate.isoDate,
+    Timestamp: `${parsedDate.isoDate} ${new Date().toTimeString().slice(0, 8)}`,
+    Conto: 'Contanti',
+    Tipo: direction,
+    Conto_Destinazione: '',
+    Descrizione: note,
+    Dettaglio_Raw: 'Rettifica | ' + note,
+    Importo_Lordo: delta,
+    Costo: 0,
+    Importo_Netto: delta,
+    Saldo_Dopo: null,
+    Categoria: category,
+    Fonte_Categoria: 'Manuale',
+    Flag_Verifica: '',
+  };
+
+  ss.getSheetByName(SHEET_NAMES.TX).appendRow(txToRow(tx));
+  return {
+    ok: true,
+    idHash: tx.ID_Hash,
+    adjusted: delta,
+    newBalance: targetBalance,
+    dashboard: buildDashboardResponse(ss).dashboard,
+  };
+}
+
 function handleUpdateTransaction(payload) {
   const ss = getSpreadsheet();
   const idHash = String(payload.idHash || '').trim();
@@ -1764,6 +1979,61 @@ function computeAccountDailySeries(accountTx, startIso, endIso, isCumulativeCash
   };
 }
 
+function computeCanonicalPacTransfers(sortedAll) {
+  const trEvents = [];
+  const bbvaPacEvents = [];
+
+  sortedAll.forEach((t) => {
+    if (t.Conto === 'PAC' && t.Tipo === 'Versamento_PAC') {
+      trEvents.push({
+        ID_Hash: t.ID_Hash,
+        Data: t.Data,
+        Timestamp: t.Timestamp,
+        amount: round2(t.Importo_Netto),
+        source: 'TR',
+      });
+    } else if (t.Conto !== 'PAC' && t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'PAC') {
+      bbvaPacEvents.push({
+        ID_Hash: t.ID_Hash,
+        Data: t.Data,
+        Timestamp: t.Timestamp,
+        amount: round2(Math.abs(t.Importo_Netto)),
+        source: t.Conto,
+      });
+    }
+  });
+
+  const usedTr = {};
+  const pairedBbvaHashes = {};
+  const unmatchedBbva = [];
+
+  bbvaPacEvents.forEach((b) => {
+    const bMs = parseIsoToUtcMs(b.Data);
+    let bestIdx = -1;
+    let bestDelta = 999;
+    for (let i = 0; i < trEvents.length; i++) {
+      if (usedTr[i] || trEvents[i].amount <= 0) continue;
+      if (Math.abs(trEvents[i].amount - b.amount) >= 0.02) continue;
+      const deltaDays = Math.round((parseIsoToUtcMs(trEvents[i].Data) - bMs) / 86400000);
+      if (deltaDays >= -2 && deltaDays <= 5 && Math.abs(deltaDays) < Math.abs(bestDelta)) {
+        bestDelta = deltaDays;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx !== -1) {
+      usedTr[bestIdx] = true;
+      pairedBbvaHashes[b.ID_Hash] = true;
+    } else {
+      unmatchedBbva.push(b);
+    }
+  });
+
+  const canonicalEvents = trEvents.concat(unmatchedBbva).sort((a, b) =>
+    String(a.Timestamp || a.Data).localeCompare(String(b.Timestamp || b.Data))
+  );
+  return { canonicalEvents: canonicalEvents, pairedBbvaHashes: pairedBbvaHashes };
+}
+
 function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rules, lastSyncStats) {
   const pacInit = round2(parseNumberEU(configMap.pac_capitale_iniziale || 0));
   const cashInit = round2(parseNumberEU(configMap.contanti_iniziali || 0));
@@ -1778,18 +2048,18 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
   const earliestDate = sortedAll.length > 0 ? sortedAll[0].Data : todayIso();
   const lastDate = sortedAll.length > 0 ? sortedAll[sortedAll.length - 1].Data : todayIso();
 
+  // Deduplica automatica BBVA <-> Trade Republic (zero doppi conteggi)
+  const pacCanonical = computeCanonicalPacTransfers(sortedAll);
+  const pacContribTotal = round2(pacCanonical.canonicalEvents.reduce((s, e) => s + e.amount, 0));
+
   // Saldi attuali dei 4 silos
   let bbvaTip = 0;
   let revTip = 0;
-  let pacContribTotal = 0;
   const cashEvents = [];
 
   sortedAll.forEach((t) => {
     if (t.Conto === 'BBVA' && t.Saldo_Dopo !== null) bbvaTip = t.Saldo_Dopo;
     if (t.Conto === 'Revolut' && t.Saldo_Dopo !== null) revTip = t.Saldo_Dopo;
-    if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'PAC') {
-      pacContribTotal = round2(pacContribTotal + Math.abs(t.Importo_Netto));
-    }
     if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'Contanti') {
       // L'importo prelevato fisicamente in banconote è Importo_Lordo (al lordo di eventuali commissioni ATM)
       cashEvents.push({ Data: t.Data, Timestamp: t.Timestamp, _cashDelta: Math.abs(t.Importo_Lordo) });
@@ -1875,6 +2145,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     let totalExtraPeriod = 0;
     let flowToRevolut = 0;
     let flowToPac = 0;
+    let bbvaToPac = 0;
     let flowToCash = 0;
     let bbvaDirectOut = 0;
 
@@ -1888,6 +2159,14 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       return monthlyFlows[ym];
     }
 
+    pacCanonical.canonicalEvents.forEach((ev) => {
+      if (ev.Data >= startIso && ev.Data <= lastDate) {
+        flowToPac = round2(flowToPac + ev.amount);
+        const mp = ensureMonth(ev.Data.slice(0, 7));
+        mp.toPac = round2(mp.toPac + ev.amount);
+      }
+    });
+
     const accountStats = {
       all: { avgBalance: avgAll, expenses: 0, txCount: 0, categories: {}, topExpenses: [] },
       BBVA: { avgBalance: bbvaDaily.avgBalance, expenses: 0, txCount: 0, categories: {}, topExpenses: [] },
@@ -1900,14 +2179,17 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       const m = ensureMonth(ym);
       const factor = t.Conto === 'Revolut' ? revFactor : 1.0;
 
+      if (t.Tipo === 'Versamento_PAC') {
+        return;
+      }
+
       if (t.Tipo === 'Giroconto') {
         const absAmt = round2(Math.abs(t.Importo_Netto));
         if (t.Conto === 'BBVA' && t.Conto_Destinazione === 'Revolut') {
           flowToRevolut = round2(flowToRevolut + absAmt);
           m.toRevolut = round2(m.toRevolut + absAmt);
         } else if (t.Conto_Destinazione === 'PAC') {
-          flowToPac = round2(flowToPac + absAmt);
-          m.toPac = round2(m.toPac + absAmt);
+          if (t.Conto === 'BBVA') bbvaToPac = round2(bbvaToPac + absAmt);
         } else if (t.Conto_Destinazione === 'Contanti') {
           const atmLordo = round2(Math.abs(t.Importo_Lordo));
           flowToCash = round2(flowToCash + atmLordo);
@@ -2014,17 +2296,17 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       .sort()
       .map((ym) => monthlyFlows[ym]);
 
-    // Sankey: Entrate BBVA -> Revolut / PAC / Contanti / Spese dirette BBVA / Resta in BBVA
+    // Sankey: Entrate BBVA -> Revolut / PAC (da BBVA) / Contanti / Spese dirette BBVA / Resta in BBVA
     const bbvaInTotal = round2(
       pTx
         .filter((t) => t.Conto === 'BBVA' && t.Tipo === 'Entrata')
         .reduce((s, t) => s + Math.max(0, t.Importo_Netto), 0)
     );
-    const bbvaOutTotal = round2(flowToRevolut + flowToPac + flowToCash + bbvaDirectOut);
+    const bbvaOutTotal = round2(flowToRevolut + bbvaToPac + flowToCash + bbvaDirectOut);
     const bbvaRetained = round2(Math.max(0, bbvaInTotal - bbvaOutTotal));
     const sankeyLinks = [];
     if (flowToRevolut > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Revolut', value: flowToRevolut });
-    if (flowToPac > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'PAC (Versato)', value: flowToPac });
+    if (bbvaToPac > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'PAC (Versato)', value: bbvaToPac });
     if (flowToCash > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Contanti', value: flowToCash });
     if (bbvaDirectOut > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Spese dirette BBVA', value: bbvaDirectOut });
     if (bbvaRetained > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Risparmio su BBVA', value: bbvaRetained });
