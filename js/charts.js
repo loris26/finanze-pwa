@@ -31,6 +31,45 @@ function moneyExactLabel(val, privacyMode) {
   return privacyMode ? '•••• €' : formatEur(val);
 }
 
+function getChartTheme() {
+  const isLight = document.documentElement.dataset.theme === 'light';
+  return isLight
+    ? {
+        tooltipBg: '#ffffff',
+        tooltipBorder: 'rgba(15,23,42,0.12)',
+        tooltipText: '#0f172a',
+        tooltipSub: '#475569',
+        legendText: '#475569',
+        axisLine: 'rgba(15,23,42,0.12)',
+        axisLabel: '#475569',
+        yAxisLabel: '#64748b',
+        splitLine: 'rgba(15,23,42,0.08)',
+        sankeyLabel: '#0f172a',
+        donutBorder: '#ffffff',
+        donutTitle: '#0f172a',
+        donutSub: '#64748b',
+        hbarText: '#0f172a',
+        hbarPct: '#475569',
+      }
+    : {
+        tooltipBg: '#131922',
+        tooltipBorder: 'rgba(255,255,255,0.1)',
+        tooltipText: '#e6edf3',
+        tooltipSub: '#8b98a8',
+        legendText: '#9aa8b8',
+        axisLine: 'rgba(255,255,255,0.08)',
+        axisLabel: '#8b98a8',
+        yAxisLabel: '#6b7a8c',
+        splitLine: 'rgba(255,255,255,0.05)',
+        sankeyLabel: '#dce4ee',
+        donutBorder: '#131922',
+        donutTitle: '#f1f5f9',
+        donutSub: '#8b98a8',
+        hbarText: '#cfd9e5',
+        hbarPct: '#8b98a8',
+      };
+}
+
 export function renderFlowsBarChart(el, monthlySeries, privacyMode) {
   const chart = ensureInstance(el);
   if (!chart) {
@@ -42,6 +81,7 @@ export function renderFlowsBarChart(el, monthlySeries, privacyMode) {
     return;
   }
 
+  const t = getChartTheme();
   const labels = monthlySeries.map((m) => formatMonthLabel(m.month));
   const revData = monthlySeries.map((m) => m.toRevolut);
   const pacData = monthlySeries.map((m) => m.toPac);
@@ -52,9 +92,9 @@ export function renderFlowsBarChart(el, monthlySeries, privacyMode) {
     tooltip: {
       trigger: 'axis',
       axisPointer: { type: 'shadow' },
-      backgroundColor: '#131922',
-      borderColor: 'rgba(255,255,255,0.1)',
-      textStyle: { color: '#e6edf3', fontFamily: 'Plus Jakarta Sans, sans-serif', fontSize: 12 },
+      backgroundColor: t.tooltipBg,
+      borderColor: t.tooltipBorder,
+      textStyle: { color: t.tooltipText, fontFamily: 'Plus Jakarta Sans, sans-serif', fontSize: 12 },
       formatter: (params) => {
         const title = escapeHtml(params[0]?.axisValue || '');
         const rows = params.map((p) => {
@@ -64,28 +104,28 @@ export function renderFlowsBarChart(el, monthlySeries, privacyMode) {
             <strong style="font-family:JetBrains Mono,monospace;">${escapeHtml(valStr)}</strong>
           </div>`;
         }).join('');
-        return `<div><div style="color:#8b98a8;font-size:11px;">${title}</div>${rows}</div>`;
+        return `<div><div style="color:${t.tooltipSub};font-size:11px;">${title}</div>${rows}</div>`;
       },
     },
     legend: {
       bottom: 0,
       itemWidth: 10,
       itemHeight: 10,
-      textStyle: { color: '#9aa8b8', fontSize: 11, fontFamily: 'Plus Jakarta Sans, sans-serif' },
+      textStyle: { color: t.legendText, fontSize: 11, fontFamily: 'Plus Jakarta Sans, sans-serif' },
     },
     grid: { top: 14, left: 8, right: 8, bottom: 38, containLabel: true },
     xAxis: {
       type: 'category',
       data: labels,
-      axisLine: { lineStyle: { color: 'rgba(255,255,255,0.08)' } },
+      axisLine: { lineStyle: { color: t.axisLine } },
       axisTick: { show: false },
-      axisLabel: { color: '#8b98a8', fontSize: 10 },
+      axisLabel: { color: t.axisLabel, fontSize: 10 },
     },
     yAxis: {
       type: 'value',
-      splitLine: { lineStyle: { color: 'rgba(255,255,255,0.05)' } },
+      splitLine: { lineStyle: { color: t.splitLine } },
       axisLabel: {
-        color: '#6b7a8c',
+        color: t.yAxisLabel,
         fontSize: 10,
         formatter: (v) => (privacyMode ? '••' : `${Math.round(v)}€`),
       },
@@ -130,6 +170,7 @@ export function renderFlowsSankeyChart(el, sankeyLinks, privacyMode) {
     return;
   }
 
+  const t = getChartTheme();
   const nodeColors = {
     'Entrate BBVA': '#38bdf8',
     'Revolut': '#2dd4bf',
@@ -155,9 +196,9 @@ export function renderFlowsSankeyChart(el, sankeyLinks, privacyMode) {
     backgroundColor: 'transparent',
     tooltip: {
       trigger: 'item',
-      backgroundColor: '#131922',
-      borderColor: 'rgba(255,255,255,0.1)',
-      textStyle: { color: '#e6edf3', fontFamily: 'Plus Jakarta Sans, sans-serif', fontSize: 12 },
+      backgroundColor: t.tooltipBg,
+      borderColor: t.tooltipBorder,
+      textStyle: { color: t.tooltipText, fontFamily: 'Plus Jakarta Sans, sans-serif', fontSize: 12 },
       formatter: (p) => {
         if (p.dataType === 'edge') {
           const pct = totalIn > 0 ? (p.data.value / totalIn) * 100 : 0;
@@ -183,7 +224,7 @@ export function renderFlowsSankeyChart(el, sankeyLinks, privacyMode) {
       emphasis: { focus: 'adjacency' },
       lineStyle: { color: 'source', curveness: 0.5, opacity: 0.42 },
       label: {
-        color: '#dce4ee',
+        color: t.sankeyLabel,
         fontSize: 11,
         fontFamily: 'Plus Jakarta Sans, sans-serif',
         formatter: (p) => {
@@ -208,6 +249,7 @@ export function renderCategoriesChart(el, categories, chartType, privacyMode) {
     return;
   }
 
+  const t = getChartTheme();
   const total = categories.reduce((s, c) => s + c.amount, 0);
 
   if (chartType === 'hbar') {
@@ -217,9 +259,9 @@ export function renderCategoriesChart(el, categories, chartType, privacyMode) {
       tooltip: {
         trigger: 'axis',
         axisPointer: { type: 'shadow' },
-        backgroundColor: '#131922',
-        borderColor: 'rgba(255,255,255,0.1)',
-        textStyle: { color: '#e6edf3', fontSize: 12 },
+        backgroundColor: t.tooltipBg,
+        borderColor: t.tooltipBorder,
+        textStyle: { color: t.tooltipText, fontSize: 12 },
         formatter: (params) => {
           const p = params[0];
           const cat = revCats[p.dataIndex];
@@ -237,7 +279,7 @@ export function renderCategoriesChart(el, categories, chartType, privacyMode) {
         data: revCats.map((c) => c.name),
         axisLine: { show: false },
         axisTick: { show: false },
-        axisLabel: { color: '#cfd9e5', fontSize: 11 },
+        axisLabel: { color: t.hbarText, fontSize: 11 },
       },
       series: [{
         type: 'bar',
@@ -249,7 +291,7 @@ export function renderCategoriesChart(el, categories, chartType, privacyMode) {
         label: {
           show: true,
           position: 'right',
-          color: '#8b98a8',
+          color: t.hbarPct,
           fontSize: 10,
           fontFamily: 'JetBrains Mono, monospace',
           formatter: (p) => formatPct(revCats[p.dataIndex].pct, { decimals: 0 }),
@@ -264,9 +306,9 @@ export function renderCategoriesChart(el, categories, chartType, privacyMode) {
     backgroundColor: 'transparent',
     tooltip: {
       trigger: 'item',
-      backgroundColor: '#131922',
-      borderColor: 'rgba(255,255,255,0.1)',
-      textStyle: { color: '#e6edf3', fontFamily: 'Plus Jakarta Sans, sans-serif', fontSize: 12 },
+      backgroundColor: t.tooltipBg,
+      borderColor: t.tooltipBorder,
+      textStyle: { color: t.tooltipText, fontFamily: 'Plus Jakarta Sans, sans-serif', fontSize: 12 },
       formatter: (p) => `<div><strong>${escapeHtml(p.name)}</strong><br/>
         <span>${escapeHtml(moneyExactLabel(p.value, privacyMode))} · ${escapeHtml(formatPct(p.percent))}</span></div>`,
     },
@@ -276,7 +318,7 @@ export function renderCategoriesChart(el, categories, chartType, privacyMode) {
       radius: ['58%', '82%'],
       center: ['50%', '50%'],
       avoidLabelOverlap: true,
-      itemStyle: { borderRadius: 6, borderColor: '#10151c', borderWidth: 3 },
+      itemStyle: { borderRadius: 6, borderColor: t.donutBorder, borderWidth: 3 },
       label: { show: false },
       emphasis: {
         scale: true,
@@ -285,7 +327,7 @@ export function renderCategoriesChart(el, categories, chartType, privacyMode) {
           show: true,
           position: 'center',
           formatter: (p) => `${formatPct(p.percent, { decimals: 0 })}\n${p.name.split(' ')[0]}`,
-          color: '#e6edf3',
+          color: t.donutTitle,
           fontSize: 13,
           fontWeight: 600,
           lineHeight: 18,
@@ -307,7 +349,7 @@ export function renderCategoriesChart(el, categories, chartType, privacyMode) {
           type: 'text',
           style: {
             text: moneyLabel(total, privacyMode),
-            fill: '#f1f5f9',
+            fill: t.donutTitle,
             font: '600 18px "JetBrains Mono", monospace',
             textAlign: 'center',
           },
@@ -317,7 +359,7 @@ export function renderCategoriesChart(el, categories, chartType, privacyMode) {
           type: 'text',
           style: {
             text: 'Totale uscite',
-            fill: '#8b98a8',
+            fill: t.donutSub,
             font: '500 11px "Plus Jakarta Sans", sans-serif',
             textAlign: 'center',
           },

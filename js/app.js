@@ -67,6 +67,44 @@ function registerServiceWorker() {
   }
 }
 
+function resolveTheme(pref) {
+  if (pref === 'auto') {
+    return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches
+      ? 'light'
+      : 'dark';
+  }
+  return pref === 'light' ? 'light' : 'dark';
+}
+
+function applyTheme({ redrawCharts = false } = {}) {
+  const pref = state.ui.theme || 'dark';
+  const resolved = resolveTheme(pref);
+  document.documentElement.dataset.theme = resolved;
+
+  const meta = document.getElementById('themeColorMeta');
+  if (meta) meta.setAttribute('content', resolved === 'light' ? '#f4f6f9' : '#090c10');
+
+  const btn = document.getElementById('themeToggleBtn');
+  const icon = document.getElementById('themeIcon');
+  if (btn) {
+    btn.title = resolved === 'light' ? 'Passa al tema scuro' : 'Passa al tema chiaro';
+    btn.setAttribute('aria-label', btn.title);
+  }
+  if (icon) {
+    icon.innerHTML = resolved === 'light'
+      ? '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>'
+      : '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>';
+  }
+
+  document.querySelectorAll('[data-theme-pref]').forEach((el) => {
+    el.classList.toggle('active', el.dataset.themePref === pref);
+  });
+
+  if (redrawCharts && state.dashboard && state.ui.activeTab === 'silos') {
+    renderSilosView();
+  }
+}
+
 function applyPrivacyClass() {
   document.body.classList.toggle('privacy-mode', Boolean(state.ui.privacyMode));
   const btn = document.getElementById('privacyToggleBtn');
@@ -148,7 +186,7 @@ function renderSilosView() {
           <div class="silo-meta">
             <div class="silo-name">${escapeHtml(meta.label)}</div>
             <div class="silo-sub">${escapeHtml(sub)}</div>
-            <div class="silo-val money" style="color:${meta.color};">${escapeHtml(formatEur(val, { compact: Math.abs(val) >= 1000 }))}</div>
+            <div class="silo-val money" style="color:var(--${k});">${escapeHtml(formatEur(val, { compact: Math.abs(val) >= 1000 }))}</div>
           </div>
         </div>
       `;
@@ -716,6 +754,29 @@ function bindEvents() {
     });
   });
 
+  // Theme toggle rapido in header
+  document.getElementById('themeToggleBtn')?.addEventListener('click', () => {
+    const next = resolveTheme(state.ui.theme) === 'light' ? 'dark' : 'light';
+    state.ui.theme = next;
+    saveUiPrefs(state.ui);
+    applyTheme({ redrawCharts: true });
+  });
+
+  // Theme selector in Settings modal
+  document.querySelectorAll('[data-theme-pref]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.ui.theme = btn.dataset.themePref;
+      saveUiPrefs(state.ui);
+      applyTheme({ redrawCharts: true });
+    });
+  });
+
+  if (window.matchMedia) {
+    window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
+      if (state.ui.theme === 'auto') applyTheme({ redrawCharts: true });
+    });
+  }
+
   // Privacy Mode
   document.getElementById('privacyToggleBtn')?.addEventListener('click', () => {
     state.ui.privacyMode = !state.ui.privacyMode;
@@ -1047,6 +1108,7 @@ function bindEvents() {
 async function init() {
   registerServiceWorker();
   bindEvents();
+  applyTheme();
   switchTab(state.ui.activeTab || 'silos');
   applyPrivacyClass();
   populateCashCategorySelect();

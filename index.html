@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="description" content="Progressive Web App personale mobile-first per tracciare i 4 silos finanziari (BBVA, Revolut cointestato, PAC solo capitale versato, Contanti) con Google Drive e Gemini AI." />
-  <meta name="theme-color" content="#090c10" />
+  <meta name="theme-color" id="themeColorMeta" content="#090c10" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Finanze" />
@@ -15,6 +15,20 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./styles.css" />
+  <script>
+    (function () {
+      try {
+        var raw = localStorage.getItem('finanze_silos_ui_v2');
+        var pref = raw ? (JSON.parse(raw).theme || 'dark') : 'dark';
+        var resolved = pref === 'auto'
+          ? (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
+          : (pref === 'light' ? 'light' : 'dark');
+        document.documentElement.dataset.theme = resolved;
+        var meta = document.getElementById('themeColorMeta');
+        if (meta) meta.setAttribute('content', resolved === 'light' ? '#f4f6f9' : '#090c10');
+      } catch (e) {}
+    })();
+  </script>
   <title>Finanze Silos — Dashboard Personale</title>
 </head>
 <body>
@@ -35,6 +49,12 @@
           </div>
         </div>
         <div class="header-actions">
+          <button id="themeToggleBtn" class="icon-btn" type="button" aria-label="Cambia tema chiaro o scuro" title="Tema chiaro / scuro">
+            <svg id="themeIcon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+            </svg>
+          </button>
           <button id="privacyToggleBtn" class="icon-btn" type="button" aria-label="Attiva o disattiva modalità privacy" title="Modalità privacy">
             <svg id="privacyIcon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"></path>
@@ -342,6 +362,15 @@
       <div class="modal-header">
         <h2 id="settingsModalTitle" class="modal-title">Impostazioni &amp; Connessione</h2>
         <button id="closeSettingsBtn" class="icon-btn" type="button" aria-label="Chiudi">✕</button>
+      </div>
+
+      <div class="field">
+        <label>Aspetto</label>
+        <div class="segmented" style="width:100%;" role="group" aria-label="Tema applicazione">
+          <button id="themeDarkBtn" type="button" style="flex:1;" class="active" data-theme-pref="dark">Scuro</button>
+          <button id="themeLightBtn" type="button" style="flex:1;" data-theme-pref="light">Chiaro</button>
+          <button id="themeAutoBtn" type="button" style="flex:1;" data-theme-pref="auto">Auto</button>
+        </div>
       </div>
 
       <div class="field">

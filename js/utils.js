@@ -159,6 +159,7 @@ export function loadUiPrefs() {
     horizonMonths: 12,
     detailAccount: 'all',
     reviewFilter: 'review',
+    theme: 'dark',
   });
 }
 
