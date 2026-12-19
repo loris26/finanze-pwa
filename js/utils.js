@@ -162,6 +162,7 @@ export function loadUiPrefs() {
     detailAccount: 'all',
     detailPreset: '12m',
     detailCategory: 'all',
+    detailTrendMode: 'spending',
     detailStartDate: '',
     detailEndDate: '',
     incomeFilter: 'all',

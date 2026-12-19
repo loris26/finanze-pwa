@@ -267,10 +267,30 @@
 
         <div id="detailPerAccountNet" class="net-account-strip"></div>
         <div id="detailAccountSummary" class="flows-summary-grid"></div>
+
+        <div class="detail-trend-box">
+          <div class="detail-section-head">
+            <div class="segmented compact" role="group" aria-label="Tipo di trend">
+              <button type="button" class="active" data-detail-trend="spending">Trend Spese</button>
+              <button type="button" data-detail-trend="income">Trend Entrate</button>
+              <button type="button" data-detail-trend="balance">Trend Saldo</button>
+            </div>
+          </div>
+          <p id="detailTrendMeta" class="detail-trend-meta"></p>
+          <div id="detailTrendChartEl" class="chart-box detail-trend-chart" aria-label="Grafico trend dettaglio conti"></div>
+        </div>
+
+        <div class="detail-section-head">
+          <h3>Categorie di spesa</h3>
+          <span class="detail-hint">Tocca una categoria per trend e tutti i movimenti</span>
+        </div>
         <div id="detailCategoryList" class="cat-list"></div>
         <h3 style="margin:18px 0 10px;font-size:13px;color:var(--text-secondary);">Top spese del periodo</h3>
         <div id="detailTopExpenses" class="tx-list"></div>
-        <h3 style="margin:18px 0 10px;font-size:13px;color:var(--text-secondary);">Movimenti filtrati (<span id="detailTxCountLabel">0</span>)</h3>
+        <div id="detailTxSection" class="detail-section-head" style="margin-top:18px;">
+          <h3>Movimenti filtrati (<span id="detailTxCountLabel">0</span>)</h3>
+          <button type="button" id="clearDetailCatBtn" class="btn btn-secondary btn-sm" style="display:none;">✕ Tutte le categorie</button>
+        </div>
         <div id="detailTxList" class="tx-list"></div>
       </div>
     </section>

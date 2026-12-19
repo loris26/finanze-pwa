@@ -2411,12 +2411,68 @@ function handleGetAccountDetail(payload) {
   const earliestDate = sortedAll.length > 0 ? sortedAll[0].Data : todayIso();
   const lastDate = sortedAll.length > 0 ? sortedAll[sortedAll.length - 1].Data : todayIso();
 
-  const startIso = payload.startDate ? String(payload.startDate).slice(0, 10) : earliestDate;
-  const endIso = payload.endDate ? String(payload.endDate).slice(0, 10) : lastDate;
+  let startIso = payload.startDate ? String(payload.startDate).slice(0, 10) : earliestDate;
+  let endIso = payload.endDate ? String(payload.endDate).slice(0, 10) : lastDate;
+  if (startIso > endIso) {
+    const tmp = startIso;
+    startIso = endIso;
+    endIso = tmp;
+  }
   const account = String(payload.account || 'all');
   const category = String(payload.category || 'all');
   const shareMode = String(payload.shareMode || '50') === '100' ? '100' : '50';
   const revFactor = shareMode === '50' ? 0.5 : 1.0;
+
+  const sMs = parseIsoToUtcMs(startIso);
+  const eMs = parseIsoToUtcMs(endIso);
+  const daysSpan = (!isNaN(sMs) && !isNaN(eMs))
+    ? Math.max(1, Math.round((eMs - sMs) / 86400000) + 1)
+    : 1;
+  const granularity = daysSpan <= 45 ? 'day' : (daysSpan <= 130 ? 'week' : 'month');
+
+  function bucketKeyForDate(iso) {
+    const clean = String(iso || '').slice(0, 10);
+    if (granularity === 'day') return clean;
+    if (granularity === 'month') return clean.slice(0, 7);
+    const ms = parseIsoToUtcMs(clean);
+    if (isNaN(ms)) return clean;
+    const d = new Date(ms);
+    const dow = (d.getUTCDay() + 6) % 7;
+    return msToIsoUtc(ms - dow * 86400000);
+  }
+
+  const bucketKeys = [];
+  const bucketSeen = {};
+  const spendOverallMap = {};
+  const spendCatMap = {};
+  const incomeMap = {};
+
+  function ensureBucket(k) {
+    if (!bucketSeen[k]) {
+      bucketSeen[k] = true;
+      bucketKeys.push(k);
+      spendOverallMap[k] = 0;
+      spendCatMap[k] = 0;
+      incomeMap[k] = 0;
+    }
+  }
+
+  if (!isNaN(sMs) && !isNaN(eMs)) {
+    if (granularity === 'month') {
+      let curYm = startIso.slice(0, 7);
+      const endYm = endIso.slice(0, 7);
+      let guard = 0;
+      while (curYm <= endYm && guard < 240) {
+        ensureBucket(curYm);
+        curYm = addMonthsIso(curYm + '-01', 1).slice(0, 7);
+        guard++;
+      }
+    } else {
+      for (let ms = sMs; ms <= eMs; ms += 86400000) {
+        ensureBucket(bucketKeyForDate(msToIsoUtc(ms)));
+      }
+    }
+  }
 
   const bbvaTxAll = sortedAll.filter((t) => t.Conto === 'BBVA');
   const revTxAll = sortedAll.filter((t) => t.Conto === 'Revolut');
@@ -2434,21 +2490,68 @@ function handleGetAccountDetail(payload) {
   const cashDaily = computeAccountDailySeries(cashEvents, startIso, endIso, true, cashInit);
 
   let avgBalance = 0;
-  if (account === 'BBVA') avgBalance = bbvaDaily.avgBalance;
-  else if (account === 'Revolut') avgBalance = round2(revDaily.avgBalance * revFactor);
-  else if (account === 'Contanti') avgBalance = cashDaily.avgBalance;
-  else {
+  let balanceSeriesRaw = [];
+  if (account === 'BBVA') {
+    avgBalance = bbvaDaily.avgBalance;
+    if (!isNaN(sMs) && !isNaN(eMs)) {
+      for (let ms = sMs; ms <= eMs; ms += 86400000) {
+        const iso = msToIsoUtc(ms);
+        if (bbvaDaily.dailyMap[iso] !== undefined) {
+          balanceSeriesRaw.push({ date: iso, value: round2(bbvaDaily.dailyMap[iso]) });
+        }
+      }
+    }
+  } else if (account === 'Revolut') {
+    avgBalance = round2(revDaily.avgBalance * revFactor);
+    if (!isNaN(sMs) && !isNaN(eMs)) {
+      for (let ms = sMs; ms <= eMs; ms += 86400000) {
+        const iso = msToIsoUtc(ms);
+        if (revDaily.dailyMap[iso] !== undefined) {
+          balanceSeriesRaw.push({ date: iso, value: round2(revDaily.dailyMap[iso] * revFactor) });
+        }
+      }
+    }
+  } else if (account === 'Contanti') {
+    avgBalance = cashDaily.avgBalance;
+    if (!isNaN(sMs) && !isNaN(eMs)) {
+      for (let ms = sMs; ms <= eMs; ms += 86400000) {
+        const iso = msToIsoUtc(ms);
+        if (cashDaily.dailyMap[iso] !== undefined) {
+          balanceSeriesRaw.push({ date: iso, value: round2(cashDaily.dailyMap[iso]) });
+        }
+      }
+    }
+  } else {
     let sum = 0;
     let days = 0;
-    for (let ms = parseIsoToUtcMs(startIso); ms <= parseIsoToUtcMs(endIso); ms += 86400000) {
-      const iso = msToIsoUtc(ms);
-      if (bbvaDaily.dailyMap[iso] === undefined && revDaily.dailyMap[iso] === undefined) continue;
-      sum += (bbvaDaily.dailyMap[iso] || 0)
-        + ((revDaily.dailyMap[iso] || 0) * revFactor)
-        + (cashDaily.dailyMap[iso] !== undefined ? cashDaily.dailyMap[iso] : cashInit);
-      days++;
+    if (!isNaN(sMs) && !isNaN(eMs)) {
+      for (let ms = sMs; ms <= eMs; ms += 86400000) {
+        const iso = msToIsoUtc(ms);
+        if (bbvaDaily.dailyMap[iso] === undefined && revDaily.dailyMap[iso] === undefined) continue;
+        const val = round2(
+          (bbvaDaily.dailyMap[iso] || 0)
+          + ((revDaily.dailyMap[iso] || 0) * revFactor)
+          + (cashDaily.dailyMap[iso] !== undefined ? cashDaily.dailyMap[iso] : cashInit)
+        );
+        balanceSeriesRaw.push({ date: iso, value: val });
+        sum += val;
+        days++;
+      }
     }
     avgBalance = days > 0 ? round2(sum / days) : 0;
+  }
+
+  let balanceSeries = balanceSeriesRaw;
+  if (balanceSeriesRaw.length > 420) {
+    const step = Math.ceil(balanceSeriesRaw.length / 365);
+    balanceSeries = [];
+    for (let i = 0; i < balanceSeriesRaw.length; i += step) {
+      balanceSeries.push(balanceSeriesRaw[i]);
+    }
+    const lastPt = balanceSeriesRaw[balanceSeriesRaw.length - 1];
+    if (balanceSeries[balanceSeries.length - 1].date !== lastPt.date) {
+      balanceSeries.push(lastPt);
+    }
   }
 
   const perAccountNet = {
@@ -2459,14 +2562,26 @@ function handleGetAccountDetail(payload) {
 
   let grossExpenses = 0;
   let refunds = 0;
+  let totalIncome = 0;
   let txCount = 0;
   const catMap = {};
   const matchingTx = [];
 
   sortedAll.forEach((t) => {
     if (t.Data < startIso || t.Data > endIso) return;
-    if (t.Tipo === 'Versamento_PAC' || t.Tipo === 'Giroconto_In' || t.Tipo === 'Entrata_Partner' || t.Tipo === 'Entrata_AltraCarta') return;
+    if (t.Tipo === 'Versamento_PAC' || t.Tipo === 'Giroconto_In' || t.Tipo === 'Entrata_AltraCarta') return;
     const factor = t.Conto === 'Revolut' ? revFactor : 1.0;
+
+    if (t.Tipo === 'Entrata_Partner') {
+      if (shareMode === '100' && (account === 'all' || account === 'Revolut')) {
+        const pAmt = round2(Math.max(0, t.Importo_Netto));
+        totalIncome = round2(totalIncome + pAmt);
+        const bk = bucketKeyForDate(t.Data);
+        ensureBucket(bk);
+        incomeMap[bk] = round2((incomeMap[bk] || 0) + pAmt);
+      }
+      return;
+    }
 
     if (t.Tipo === 'Entrata_Rimborso' || (t.Tipo === 'Entrata' && t.Categoria === 'Rimborsi')) {
       const refAmt = round2(Math.abs(t.Importo_Netto) * factor);
@@ -2477,6 +2592,17 @@ function handleGetAccountDetail(payload) {
         if (account === 'all' || t.Conto === account) {
           refunds = round2(refunds + refAmt);
         }
+      }
+      return;
+    }
+
+    if (t.Tipo === 'Entrata') {
+      if (account === 'all' || t.Conto === account) {
+        const incAmt = round2(Math.max(0, t.Importo_Netto) * factor);
+        totalIncome = round2(totalIncome + incAmt);
+        const bk = bucketKeyForDate(t.Data);
+        ensureBucket(bk);
+        incomeMap[bk] = round2((incomeMap[bk] || 0) + incAmt);
       }
       return;
     }
@@ -2501,8 +2627,12 @@ function handleGetAccountDetail(payload) {
 
     if (account !== 'all' && t.Conto !== account) return;
     catMap[effCat] = round2((catMap[effCat] || 0) + effAmt);
+    const bk = bucketKeyForDate(t.Data);
+    ensureBucket(bk);
+    spendOverallMap[bk] = round2((spendOverallMap[bk] || 0) + effAmt);
 
     if (category !== 'all' && effCat !== category) return;
+    spendCatMap[bk] = round2((spendCatMap[bk] || 0) + effAmt);
     grossExpenses = round2(grossExpenses + effAmt);
     txCount++;
     matchingTx.push({
@@ -2525,8 +2655,10 @@ function handleGetAccountDetail(payload) {
     .map((k) => ({ name: k, amount: catMap[k], pct: totalCatRef > 0 ? round2((catMap[k] / totalCatRef) * 100) : 0 }))
     .sort((a, b) => b.amount - a.amount);
 
+  const totalTransactionsCount = matchingTx.length;
+  const txLimit = category !== 'all' ? 1000 : 250;
   const topExpenses = matchingTx.slice().sort((a, b) => b.amount - a.amount).slice(0, 15);
-  const transactions = matchingTx.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 100);
+  const transactions = matchingTx.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, txLimit);
 
   return {
     ok: true,
@@ -2537,14 +2669,23 @@ function handleGetAccountDetail(payload) {
       category: category,
       shareMode: shareMode,
       avgBalance: avgBalance,
+      totalIncome: totalIncome,
       grossExpenses: grossExpenses,
       refunds: refunds,
       netExpenses: netExpenses,
       txCount: txCount,
+      totalTransactionsCount: totalTransactionsCount,
       perAccountNet: perAccountNet,
       categories: categories,
       topExpenses: topExpenses,
       transactions: transactions,
+      trends: {
+        granularity: granularity,
+        spendingOverall: bucketKeys.map((k) => ({ key: k, value: round2(spendOverallMap[k] || 0) })),
+        spendingCategory: bucketKeys.map((k) => ({ key: k, value: round2(spendCatMap[k] || 0) })),
+        income: bucketKeys.map((k) => ({ key: k, value: round2(incomeMap[k] || 0) })),
+        balance: balanceSeries,
+      },
     },
   };
 }

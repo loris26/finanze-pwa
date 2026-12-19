@@ -47,6 +47,7 @@ import {
 import { computeFutureProjection } from './analytics.js';
 import {
   renderCategoriesChart,
+  renderDetailTrendChart,
   renderFlowsBarChart,
   renderFlowsSankeyChart,
   renderIncomeBarChart,
@@ -69,6 +70,7 @@ const state = {
   detailResult: null,
   detailSeq: 0,
   detailLoading: false,
+  scrollToDetailTx: false,
   chatHistory: [],
   chatSending: false,
   aiLoopRunning: false,
@@ -133,6 +135,9 @@ function applyTheme({ redrawCharts = false } = {}) {
 
   if (redrawCharts && state.dashboard && state.ui.activeTab === 'silos') {
     renderSilosView();
+  }
+  if (redrawCharts && state.dashboard && state.ui.activeTab === 'analisi') {
+    renderDetailTrendChartSection(state.detailResult);
   }
 }
 
@@ -217,14 +222,19 @@ function renderPeriodButtons() {
   });
 }
 
-function renderCategoryBarsHtml(categories) {
+function renderCategoryBarsHtml(categories, { clickable = false, activeCategory = 'all' } = {}) {
   if (!categories || categories.length === 0) {
     return '<div class="empty-state">Nessuna spesa nel periodo selezionato.</div>';
   }
   return categories.map((c) => {
     const color = getCategoryColor(c.name);
+    const isActive = clickable && activeCategory !== 'all' && activeCategory === c.name;
+    const attrs = clickable
+      ? ` role="button" tabindex="0" data-select-detail-cat="${escapeHtml(c.name)}" aria-pressed="${isActive ? 'true' : 'false'}" title="${isActive ? 'Mostra tutte le categorie' : 'Vedi trend e movimenti'}"`
+      : '';
+    const chevron = clickable ? `<span class="cat-row-chevron">${isActive ? '✕' : '›'}</span>` : '';
     return `
-      <div class="cat-row">
+      <div class="cat-row${clickable ? ' clickable' : ''}${isActive ? ' active' : ''}"${attrs}>
         <div class="cat-row-top">
           <span class="cat-row-name">
             <span class="dot" style="background:${escapeHtml(color)};"></span>
@@ -233,6 +243,7 @@ function renderCategoryBarsHtml(categories) {
           <span class="cat-row-right">
             ${moneySpan(c.amount)}
             <span class="cat-row-pct">${escapeHtml(formatPct(c.pct, { decimals: 1 }))}</span>
+            ${chevron}
           </span>
         </div>
         <div class="progress-track">
@@ -610,8 +621,33 @@ function renderDetailSection() {
     `;
   }
 
+  renderDetailTrendChartSection(det);
+
+  const activeCat = state.ui.detailCategory || 'all';
   const detCats = document.getElementById('detailCategoryList');
-  if (detCats) detCats.innerHTML = renderCategoryBarsHtml(categories);
+  if (detCats) {
+    detCats.innerHTML = renderCategoryBarsHtml(categories, { clickable: true, activeCategory: activeCat });
+    detCats.querySelectorAll('[data-select-detail-cat]').forEach((row) => {
+      const onSelect = () => {
+        const name = row.dataset.selectDetailCat;
+        const next = (state.ui.detailCategory === name) ? 'all' : name;
+        state.ui.detailCategory = next;
+        saveUiPrefs(state.ui);
+        state.scrollToDetailTx = next !== 'all';
+        loadDetailAccountData();
+      };
+      row.addEventListener('click', onSelect);
+      row.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          onSelect();
+        }
+      });
+    });
+  }
+
+  const clearCatBtn = document.getElementById('clearDetailCatBtn');
+  if (clearCatBtn) clearCatBtn.style.display = activeCat !== 'all' ? '' : 'none';
 
   const detTop = document.getElementById('detailTopExpenses');
   if (detTop) {
@@ -635,7 +671,13 @@ function renderDetailSection() {
   }
 
   const txCntLbl = document.getElementById('detailTxCountLabel');
-  if (txCntLbl) txCntLbl.textContent = String(txRows.length);
+  if (txCntLbl) {
+    const totalCnt = det && Number.isFinite(det.totalTransactionsCount) ? det.totalTransactionsCount : txRows.length;
+    const catPart = activeCat !== 'all' ? ` · ${activeCat}` : '';
+    txCntLbl.textContent = totalCnt > txRows.length
+      ? `${txRows.length} di ${totalCnt}${catPart}`
+      : `${txRows.length}${catPart}`;
+  }
 
   const txListEl = document.getElementById('detailTxList');
   if (txListEl) {
@@ -683,8 +725,75 @@ async function loadDetailAccountData() {
     if (seq === state.detailSeq) {
       state.detailLoading = false;
       renderDetailSection();
+      if (state.scrollToDetailTx) {
+        state.scrollToDetailTx = false;
+        document.getElementById('detailTxSection')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
     }
   }
+}
+
+const DETAIL_ACCOUNT_HEX = { all: '#a78bfa', BBVA: '#38bdf8', Revolut: '#2dd4bf', Contanti: '#34d399' };
+const GRANULARITY_LABEL = { day: 'giornaliero', week: 'settimanale', month: 'mensile' };
+const GRANULARITY_UNIT = { day: 'giorno', week: 'settimana', month: 'mese' };
+
+function renderDetailTrendChartSection(det) {
+  const mode = ['spending', 'income', 'balance'].includes(state.ui.detailTrendMode) ? state.ui.detailTrendMode : 'spending';
+  document.querySelectorAll('[data-detail-trend]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.detailTrend === mode);
+  });
+  const el = document.getElementById('detailTrendChartEl');
+  const metaEl = document.getElementById('detailTrendMeta');
+  if (!el || state.ui.activeTab !== 'analisi') return;
+  if (!det || !det.trends) {
+    if (metaEl) metaEl.textContent = state.detailLoading ? 'Caricamento trend...' : 'Trend non disponibile.';
+    return;
+  }
+
+  const tr = det.trends;
+  const gran = tr.granularity || 'month';
+  const cat = det.category && det.category !== 'all' ? det.category : 'all';
+  const accLbl = det.account === 'all' ? 'tutti i conti' : det.account;
+  const privacy = Boolean(state.ui.privacyMode);
+  const eur = (v) => (privacy ? '•••• €' : formatEur(v));
+  let series = [];
+  let color = '#f87171';
+  let label = '';
+  let avgLine = 0;
+  let metaTxt = '';
+
+  if (mode === 'balance') {
+    series = Array.isArray(tr.balance) ? tr.balance : [];
+    color = DETAIL_ACCOUNT_HEX[det.account] || DETAIL_ACCOUNT_HEX.all;
+    label = 'Saldo';
+    avgLine = Number(det.avgBalance) || 0;
+    if (series.length > 0) {
+      const first = series[0].value;
+      const last = series[series.length - 1].value;
+      const vals = series.map((p) => p.value);
+      const delta = last - first;
+      metaTxt = `Saldo ${accLbl === 'tutti i conti' ? 'liquido (BBVA + Revolut + Contanti)' : accLbl}: ${eur(first)} → ${eur(last)} (${privacy ? '••' : formatEur(delta, { signed: true })}) · Min ${eur(Math.min(...vals))} · Max ${eur(Math.max(...vals))} · Media ponderata ${eur(avgLine)}`;
+    }
+  } else {
+    const isIncome = mode === 'income';
+    series = isIncome
+      ? (tr.income || [])
+      : (cat !== 'all' ? (tr.spendingCategory || []) : (tr.spendingOverall || []));
+    color = isIncome ? '#34d399' : (cat !== 'all' ? getCategoryColor(cat) : '#f87171');
+    if (!/^#[0-9a-f]{6}$/i.test(color)) color = isIncome ? '#34d399' : '#f87171';
+    label = isIncome ? 'Entrate' : (cat !== 'all' ? cat : 'Spese');
+    const total = series.reduce((s, p) => s + (Number(p.value) || 0), 0);
+    avgLine = series.length > 0 ? total / series.length : 0;
+    const subject = isIncome
+      ? `Entrate${state.ui.shareMode === '100' && (det.account === 'all' || det.account === 'Revolut') ? ' (incl. partner)' : ''}`
+      : (cat !== 'all' ? `Spese «${cat}»` : 'Spese lorde totali');
+    metaTxt = `${subject} · ${accLbl} · trend ${GRANULARITY_LABEL[gran] || gran}: totale ${eur(total)} · media ${eur(avgLine)}/${GRANULARITY_UNIT[gran] || gran}`;
+  }
+
+  if (metaEl) metaEl.textContent = series.length > 0 ? metaTxt : 'Nessun dato nel periodo selezionato.';
+  requestAnimationFrame(() => {
+    renderDetailTrendChart(el, { mode, granularity: gran, series, avgLine, color, label, privacyMode: privacy });
+  });
 }
 
 function renderProjectionSection() {
@@ -1345,6 +1454,7 @@ function switchTab(tab) {
     setTimeout(resizeAllCharts, 40);
   } else if (tab === 'analisi') {
     loadDetailAccountData();
+    setTimeout(resizeAllCharts, 40);
   } else if (tab === 'contanti') {
     loadRecentCash();
   } else if (tab === 'sync') {
@@ -1573,6 +1683,7 @@ function bindEvents() {
     saveUiPrefs(state.ui);
     applyPrivacyClass();
     renderSilosView();
+    if (state.ui.activeTab === 'analisi') renderDetailTrendChartSection(state.detailResult);
   });
 
   // Period buttons (shared Silos & Analisi)
@@ -1698,6 +1809,21 @@ function bindEvents() {
 
   document.getElementById('detailCategorySelect')?.addEventListener('change', (e) => {
     state.ui.detailCategory = e.target.value || 'all';
+    saveUiPrefs(state.ui);
+    loadDetailAccountData();
+  });
+
+  // Dettaglio Conti: tipo di trend (Spese / Entrate / Saldo)
+  document.querySelectorAll('[data-detail-trend]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.ui.detailTrendMode = btn.dataset.detailTrend;
+      saveUiPrefs(state.ui);
+      renderDetailTrendChartSection(state.detailResult);
+    });
+  });
+
+  document.getElementById('clearDetailCatBtn')?.addEventListener('click', () => {
+    state.ui.detailCategory = 'all';
     saveUiPrefs(state.ui);
     loadDetailAccountData();
   });

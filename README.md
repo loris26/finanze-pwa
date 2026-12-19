@@ -88,6 +88,8 @@ In Apps Script vai su **Impostazioni progetto** (icona ⚙️ a sinistra) → sc
 ## Novità v2.1
 
 - **Dettaglio Conti con calendario custom:** selettore rapido (`3G`, `7G`, `1M`, `3M`, `6M`, `12M`, `Tutto`), pulsanti anno dinamici, calendario `Da` / `A`, filtro categoria e confronto immediato **Spese nette per conto** (`BBVA` · `Revolut` · `Contanti`).
+- **Trend in Dettaglio Conti:** grafici `Trend Spese` (totale o singola categoria), `Trend Entrate` (incl. partner in `100% Coppia`) e `Trend Saldo` giornaliero, con granularità automatica (giorno ≤ 45 gg, settimana ≤ 130 gg, mese oltre) e linea della media.
+- **Drill-down categorie:** tocca una categoria per vedere il suo trend e **tutti** i movimenti di quella categoria nel periodo e conto selezionati (`✕ Tutte le categorie` per tornare alla vista completa).
 - **Esploratore Entrate:** vista dedicata in *Silos & Flussi* con filtri `Tutte`, `Solo Stipendio`, `Escludi Stipendio`, `Extra & Interessi`, `Partner` (in modalità `100% Coppia`) e `Rimborsi`.
 - **100% Coppia con versamenti Partner:** in modalità `100% Coppia`, i versamenti `Entrata_Partner` rilevati automaticamente su Revolut vengono inclusi nelle entrate, nel **Savings Rate (Coppia)** e nel **Prospetto Futuro** (nessun dato manuale da inserire).
 - **Categoria `Casa` e soppressione falsi alert:** le spese ricorrenti rilevate (es. affitto mensile) e la categoria `Casa` non generano alert `"Spesa elevata"`.

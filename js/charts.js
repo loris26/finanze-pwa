@@ -1,5 +1,5 @@
 import { getCategoryColor } from './constants.js';
-import { escapeHtml, formatEur, formatMonthLabel, formatPct } from './utils.js';
+import { escapeHtml, formatDateIT, formatEur, formatMonthLabel, formatPct } from './utils.js';
 
 const chartInstances = new Map();
 let resizeObserver = null;
@@ -422,6 +422,125 @@ export function renderIncomeBarChart(el, monthlySeries, privacyMode) {
       barMaxWidth: 26,
       itemStyle: { color: '#34d399', borderRadius: [4, 4, 0, 0] },
     }],
+  }, true);
+}
+
+function trendBucketLabel(key, granularity, multiYear) {
+  if (granularity === 'month') return formatMonthLabel(key);
+  const full = formatDateIT(key); // GG/MM/AAAA
+  const short = multiYear ? `${full.slice(0, 6)}${full.slice(8)}` : full.slice(0, 5);
+  return granularity === 'week' ? `Sett ${short}` : short;
+}
+
+/**
+ * Grafico trend per Dettaglio Conti.
+ * mode: 'spending' | 'income' -> barre per bucket (giorno/settimana/mese)
+ * mode: 'balance' -> linea giornaliera del saldo
+ */
+export function renderDetailTrendChart(el, {
+  mode = 'spending',
+  granularity = 'month',
+  series = [],
+  avgLine = 0,
+  color = '#f87171',
+  label = '',
+  privacyMode = false,
+} = {}) {
+  if (!el) return;
+  const chart = ensureInstance(el);
+  if (!chart) {
+    el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline.</div>';
+    return;
+  }
+  if (!series || series.length === 0) {
+    chart.clear();
+    return;
+  }
+  const t = getChartTheme();
+  const isBalance = mode === 'balance';
+  const keys = series.map((p) => (isBalance ? p.date : p.key));
+  const years = new Set(keys.map((k) => String(k || '').slice(0, 4)));
+  const multiYear = years.size > 1;
+  const labels = keys.map((k) => trendBucketLabel(k, isBalance ? 'day' : granularity, multiYear));
+  const vals = series.map((p) => p.value);
+
+  const markLine = (avgLine && (isBalance || avgLine > 0)) ? {
+    silent: true,
+    symbol: 'none',
+    lineStyle: { type: 'dashed', color: t.axisLabel, width: 1, opacity: 0.8 },
+    label: {
+      color: t.axisLabel,
+      fontSize: 10,
+      position: 'insideEndTop',
+      formatter: () => `Media ${moneyLabel(avgLine, privacyMode)}`,
+    },
+    data: [{ yAxis: avgLine }],
+  } : undefined;
+
+  const baseSeries = isBalance ? {
+    name: label || 'Saldo',
+    type: 'line',
+    data: vals,
+    smooth: true,
+    showSymbol: series.length <= 25,
+    symbolSize: 5,
+    lineStyle: { width: 2, color },
+    itemStyle: { color },
+    areaStyle: {
+      color: {
+        type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
+        colorStops: [{ offset: 0, color: `${color}55` }, { offset: 1, color: `${color}00` }],
+      },
+    },
+    markLine,
+  } : {
+    name: label || (mode === 'income' ? 'Entrate' : 'Spese'),
+    type: 'bar',
+    data: vals,
+    barMaxWidth: 26,
+    itemStyle: { color, borderRadius: [4, 4, 0, 0] },
+    markLine,
+  };
+
+  chart.setOption({
+    backgroundColor: 'transparent',
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: isBalance ? 'line' : 'shadow' },
+      backgroundColor: t.tooltipBg,
+      borderColor: t.tooltipBorder,
+      textStyle: { color: t.tooltipText, fontFamily: 'Plus Jakarta Sans, sans-serif', fontSize: 12 },
+      formatter: (params) => {
+        const p = params[0];
+        const idx = p ? p.dataIndex : 0;
+        const rawKey = keys[idx] || '';
+        let periodLabel = p?.axisValue || '';
+        if (isBalance || granularity === 'day') periodLabel = formatDateIT(rawKey);
+        else if (granularity === 'week') periodLabel = `Settimana dal ${formatDateIT(rawKey)}`;
+        return `<div><div style="color:${t.tooltipSub};font-size:11px;">${escapeHtml(periodLabel)}</div>
+          <strong style="font-family:JetBrains Mono,monospace;">${escapeHtml(moneyExactLabel(p?.value || 0, privacyMode))}</strong></div>`;
+      },
+    },
+    grid: { top: 18, left: 8, right: 10, bottom: 24, containLabel: true },
+    xAxis: {
+      type: 'category',
+      data: labels,
+      boundaryGap: !isBalance,
+      axisLine: { lineStyle: { color: t.axisLine } },
+      axisTick: { show: false },
+      axisLabel: { color: t.axisLabel, fontSize: 10, hideOverlap: true },
+    },
+    yAxis: {
+      type: 'value',
+      scale: isBalance,
+      splitLine: { lineStyle: { color: t.splitLine } },
+      axisLabel: {
+        color: t.yAxisLabel,
+        fontSize: 10,
+        formatter: (v) => (privacyMode ? '••' : `${Math.round(v)}€`),
+      },
+    },
+    series: [baseSeries],
   }, true);
 }
 
