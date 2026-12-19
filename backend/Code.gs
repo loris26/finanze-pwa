@@ -2691,7 +2691,7 @@ function handleAiChat(payload) {
   const systemInstruction = [
     'Sei l’assistente finanziario personale integrato nella PWA "Finanze Silos".',
     'Architettura del sistema: 4 silos — BBVA (conto personale hub dove arrivano stipendio, 13ª/14ª, interessi), Revolut (conto cointestato 50/50 di coppia; in vista 50% ogni movimento e saldo Revolut è dimezzato), PAC / Conto Titoli Trade Republic (storicamente solo capitale versato, zero rendimenti salvo proiezioni manuali dell’utente), Contanti (prelievi ATM da BBVA/Revolut + movimenti manuali).',
-    'Regole contabili: i giroconti BBVA→Revolut, BBVA→PAC e i prelievi ATM NON sono spese (evitano doppi conteggi). Le spese nette sono Uscite reali minus Rimborsi. In vista 100% Coppia, il Savings Rate personale resta riferito alla quota 50% dell’utente.',
+    'Regole contabili: i giroconti BBVA→Revolut, BBVA→PAC e i prelievi ATM NON sono spese (evitano doppi conteggi). Le spese nette sono Uscite reali minus Rimborsi. In vista 50% personale i versamenti Entrata_Partner della partner sono esclusi; in vista 100% Coppia i versamenti Entrata_Partner rilevati su Revolut sono inclusi nelle entrate, nel Savings Rate di coppia e nel Prospetto Futuro.',
     'Dati a tua disposizione: hai accesso ai saldi attuali, ai KPI su 3m/6m/12m/all, alle spese nette annuali per conto, alle categorie, ai top 25 esercenti, alle spese ricorrenti e future, agli ultimi 50 movimenti e fino a 40 movimenti filtrati sulla richiesta corrente. Non inventare cifre non presenti nel contesto: se manca un dettaglio storico molto vecchio, dichiaralo chiaramente.',
     'Rispondi sempre in italiano, in modo chiaro, sintetico, pratico e con numeri precisi in EUR. Usa elenchi puntati brevi quando utile. Non includere mai IBAN o dati sensibili esterni.',
     'CONTESTO FINANZIARIO ATTUALE (JSON):',
@@ -3091,8 +3091,9 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
   const incomeItems = [];
 
   sortedAll.forEach((t) => {
-    if (t.Tipo === 'Entrata' || t.Tipo === 'Entrata_Rimborso') {
-      const isSalary = t.Tipo === 'Entrata' && t.Categoria === 'Stipendio Base';
+    if (t.Tipo === 'Entrata' || t.Tipo === 'Entrata_Rimborso' || t.Tipo === 'Entrata_Partner') {
+      const isPartner = t.Tipo === 'Entrata_Partner';
+      const isSalary = !isPartner && t.Tipo === 'Entrata' && t.Categoria === 'Stipendio Base';
       const basePart = isSalary ? (salaryInfo.totalBaseByHash[t.ID_Hash] || t.Importo_Netto) : 0;
       const extraPart = isSalary ? (salaryInfo.extraByHash[t.ID_Hash] || 0) : 0;
       incomeItems.push({
@@ -3100,10 +3101,11 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
         date: t.Data,
         account: t.Conto,
         type: t.Tipo,
-        category: t.Categoria,
+        category: isPartner ? 'Versamenti Partner' : t.Categoria,
         desc: t.Descrizione,
         amount: round2(Math.abs(t.Importo_Netto)),
         isSalary: isSalary,
+        isPartner: isPartner,
         basePart: round2(basePart),
         extraPart: round2(extraPart),
       });
@@ -3156,6 +3158,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     let totalExpenses = 0;
     let totalRefunds = 0;
     let totalIncome = 0;
+    let partnerIncome = 0;
     let totalBaseIncome = 0;
     let totalExtraPeriod = 0;
     let flowToRevolut = 0;
@@ -3221,7 +3224,17 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
         return;
       }
 
-      if (t.Tipo === 'Giroconto_In' || t.Tipo === 'Entrata_Partner' || t.Tipo === 'Entrata_AltraCarta') {
+      if (t.Tipo === 'Entrata_Partner') {
+        if (shareMode === '100') {
+          const pAmt = round2(Math.max(0, t.Importo_Netto));
+          totalIncome = round2(totalIncome + pAmt);
+          partnerIncome = round2(partnerIncome + pAmt);
+          m.income = round2(m.income + pAmt);
+        }
+        return;
+      }
+
+      if (t.Tipo === 'Giroconto_In' || t.Tipo === 'Entrata_AltraCarta') {
         return;
       }
 
@@ -3412,6 +3425,8 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
         extraAnnualOther: extraAnnualOther,
         extraPeriod: totalExtraPeriod,
         totalIncome: totalIncome,
+        partnerIncome: partnerIncome,
+        avgMonthlyPartnerIncome: round2(partnerIncome / monthsSpan),
         totalBaseIncome: totalBaseIncome,
         totalExpenses: totalExpenses,
         totalRefunds: totalRefunds,
@@ -3472,6 +3487,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       netLiquidSavingsMonthly: netLiquidSavingsMonthly,
       avgMonthlyIncome: v12.kpis.avgMonthlyIncome,
       avgMonthlyExpenses: v12.kpis.avgMonthlyExpenses,
+      partnerMonthlyIncome: round2(v12.kpis.partnerIncome / m),
     };
   }
 

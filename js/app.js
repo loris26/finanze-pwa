@@ -247,30 +247,41 @@ function renderIncomeSection(view) {
   const dash = state.dashboard;
   if (!dash || !view) return;
 
-  const filter = state.ui.incomeFilter || 'all';
+  const isCouple = state.ui.shareMode === '100';
+  let filter = state.ui.incomeFilter || 'all';
+  if (!isCouple && filter === 'partner') {
+    filter = 'all';
+    state.ui.incomeFilter = 'all';
+  }
+  const partnerBtn = document.getElementById('incomeFilterPartnerBtn');
+  if (partnerBtn) partnerBtn.style.display = isCouple ? '' : 'none';
+
   document.querySelectorAll('[data-income-filter]').forEach((b) => {
     b.classList.toggle('active', b.dataset.incomeFilter === filter);
   });
 
-  const revFactor = state.ui.shareMode === '50' ? 0.5 : 1.0;
+  const revFactor = isCouple ? 1.0 : 0.5;
   const allInc = (dash.incomeItems || []).filter(
-    (it) => it.date >= view.startDate && it.date <= view.endDate
+    (it) => it.date >= view.startDate && it.date <= view.endDate && (isCouple || !it.isPartner)
   );
 
   const filtered = allInc.filter((it) => {
     if (filter === 'salary_only') return it.isSalary;
     if (filter === 'no_salary') return !it.isSalary;
+    if (filter === 'partner') return Boolean(it.isPartner);
     if (filter === 'extra') {
-      return (it.isSalary && it.extraPart > 0) ||
+      return !it.isPartner && (
+        (it.isSalary && it.extraPart > 0) ||
         it.category === 'Extra (13ª / 14ª / Regali)' ||
-        it.category === 'Extra (Interessi/Cashback)';
+        it.category === 'Extra (Interessi/Cashback)'
+      );
     }
     if (filter === 'refunds') {
-      return it.type === 'Entrata_Rimborso' || it.category === 'Rimborsi';
+      return !it.isPartner && (it.type === 'Entrata_Rimborso' || it.category === 'Rimborsi');
     }
     return true;
   }).map((it) => {
-    const scale = it.account === 'Revolut' ? revFactor : 1.0;
+    const scale = (it.account === 'Revolut' && !it.isPartner) ? revFactor : 1.0;
     const rawAmt = (filter === 'extra' && it.isSalary) ? it.extraPart : it.amount;
     return { ...it, displayAmount: round2(rawAmt * scale) };
   });
@@ -744,7 +755,7 @@ function renderProjectionSection() {
   const formulaEl = document.getElementById('projectionFormula');
   if (formulaEl) {
     const coupleNote = state.ui.shareMode === '100'
-      ? ' · Nota: in 100% Coppia le entrate includono solo il tuo stipendio (usa 50% Mio per proiezione personale)'
+      ? ` · Entrate 100% includono versamenti Partner su Revolut (${formatEur(proj.partnerMonthlyIncome || 0)}/mese)`
       : '';
     formulaEl.innerHTML = `Formula mensile (ultimi 12M): Entrate medie <strong>${moneySpan(proj.avgMonthlyIncome)}</strong> − Spese medie <strong>${moneySpan(proj.avgMonthlyExpenses)}</strong> − PAC <strong>${moneySpan(proj.pacMonthly)}</strong> = Flusso liquido <strong>${moneySpan(proj.netLiquidSavingsMonthly, { signed: true })}/mese</strong> · Totale stimato (PAC + Liquidità): <strong>${moneySpan(proj.netWorthEstimated)}</strong>${escapeHtml(coupleNote)}`;
   }
@@ -775,10 +786,10 @@ function renderAnalisiView() {
   }
 
   const isCouple = state.ui.shareMode === '100';
-  const srVal = isCouple ? (view.kpis.personalSavingsRate ?? view.kpis.savingsRate) : view.kpis.savingsRate;
-  const srLabel = isCouple ? 'Savings Rate (quota 50%)' : 'Savings Rate';
+  const srVal = view.kpis.savingsRate;
+  const srLabel = isCouple ? 'Savings Rate (Coppia)' : 'Savings Rate';
   const srNote = isCouple
-    ? `Calcolato sulla tua quota 50%`
+    ? `Spese nette: ${moneySpan(view.kpis.netExpenses)} · Incl. Partner ${moneySpan(view.kpis.partnerIncome || 0)}`
     : `Spese nette: ${moneySpan(view.kpis.netExpenses)}`;
 
   const kpiGrid = document.getElementById('kpiGrid');

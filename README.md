@@ -88,7 +88,8 @@ In Apps Script vai su **Impostazioni progetto** (icona ⚙️ a sinistra) → sc
 ## Novità v2.1
 
 - **Dettaglio Conti con calendario custom:** selettore rapido (`3G`, `7G`, `1M`, `3M`, `6M`, `12M`, `Tutto`), pulsanti anno dinamici, calendario `Da` / `A`, filtro categoria e confronto immediato **Spese nette per conto** (`BBVA` · `Revolut` · `Contanti`).
-- **Esploratore Entrate:** vista dedicata in *Silos & Flussi* con filtri `Tutte`, `Solo Stipendio`, `Escludi Stipendio`, `Extra & Interessi` e `Rimborsi`.
+- **Esploratore Entrate:** vista dedicata in *Silos & Flussi* con filtri `Tutte`, `Solo Stipendio`, `Escludi Stipendio`, `Extra & Interessi`, `Partner` (in modalità `100% Coppia`) e `Rimborsi`.
+- **100% Coppia con versamenti Partner:** in modalità `100% Coppia`, i versamenti `Entrata_Partner` rilevati automaticamente su Revolut vengono inclusi nelle entrate, nel **Savings Rate (Coppia)** e nel **Prospetto Futuro** (nessun dato manuale da inserire).
 - **Categoria `Casa` e soppressione falsi alert:** le spese ricorrenti rilevate (es. affitto mensile) e la categoria `Casa` non generano alert `"Spesa elevata"`.
 - **Stime spese future & verifica automatica:** rileva ricorrenze storiche (`mensile`/`bimestrale`/`annuale`), permette di confermarle o scartarle nella scheda *Stime da confermare* e durante il sync verifica se si sono verificate (aggiornando la data o rimuovendo stime mancate).
 - **Categorizzazione AI con barra 0–100% e proposte categorie:** esecuzione automatica a chunk con barra di avanzamento live, scrittura batch veloce su Sheets e proposte di nuove categorie da approvare/rifiutare manualmente.

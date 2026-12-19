@@ -376,8 +376,9 @@ export function computeDashboardFromState(state, mode = 'demo') {
   const incomeItems = [];
 
   sortedAll.forEach((t) => {
-    if (t.Tipo === 'Entrata' || t.Tipo === 'Entrata_Rimborso') {
-      const isSalary = t.Tipo === 'Entrata' && t.Categoria === 'Stipendio Base';
+    if (t.Tipo === 'Entrata' || t.Tipo === 'Entrata_Rimborso' || t.Tipo === 'Entrata_Partner') {
+      const isPartner = t.Tipo === 'Entrata_Partner';
+      const isSalary = !isPartner && t.Tipo === 'Entrata' && t.Categoria === 'Stipendio Base';
       const basePart = isSalary ? (salaryInfo.totalBaseByHash[t.ID_Hash] || t.Importo_Netto) : 0;
       const extraPart = isSalary ? (salaryInfo.extraByHash[t.ID_Hash] || 0) : 0;
       incomeItems.push({
@@ -385,10 +386,11 @@ export function computeDashboardFromState(state, mode = 'demo') {
         date: t.Data,
         account: t.Conto,
         type: t.Tipo,
-        category: t.Categoria,
+        category: isPartner ? 'Versamenti Partner' : t.Categoria,
         desc: t.Descrizione,
         amount: round2(Math.abs(t.Importo_Netto)),
         isSalary,
+        isPartner,
         basePart: round2(basePart),
         extraPart: round2(extraPart),
       });
@@ -436,6 +438,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
     let totalExpenses = 0;
     let totalRefunds = 0;
     let totalIncome = 0;
+    let partnerIncome = 0;
     let totalBaseIncome = 0;
     let totalExtraPeriod = 0;
     let flowToRevolut = 0;
@@ -496,7 +499,17 @@ export function computeDashboardFromState(state, mode = 'demo') {
         return;
       }
 
-      if (t.Tipo === 'Giroconto_In' || t.Tipo === 'Entrata_Partner' || t.Tipo === 'Entrata_AltraCarta') return;
+      if (t.Tipo === 'Entrata_Partner') {
+        if (shareMode === '100') {
+          const pAmt = round2(Math.max(0, t.Importo_Netto));
+          totalIncome = round2(totalIncome + pAmt);
+          partnerIncome = round2(partnerIncome + pAmt);
+          m.income = round2(m.income + pAmt);
+        }
+        return;
+      }
+
+      if (t.Tipo === 'Giroconto_In' || t.Tipo === 'Entrata_AltraCarta') return;
 
       if (t.Tipo === 'Entrata_Rimborso' || (t.Tipo === 'Entrata' && t.Categoria === 'Rimborsi')) {
         const refAmt = round2(Math.abs(t.Importo_Netto) * factor);
@@ -673,6 +686,8 @@ export function computeDashboardFromState(state, mode = 'demo') {
         extraAnnualOther,
         extraPeriod: totalExtraPeriod,
         totalIncome,
+        partnerIncome,
+        avgMonthlyPartnerIncome: round2(partnerIncome / monthsSpan),
         totalBaseIncome,
         totalExpenses,
         totalRefunds,
@@ -732,6 +747,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
       netLiquidSavingsMonthly: round2((v12.kpis.totalIncome - v12.kpis.netExpenses - v12.flows.toPac) / m),
       avgMonthlyIncome: v12.kpis.avgMonthlyIncome,
       avgMonthlyExpenses: v12.kpis.avgMonthlyExpenses,
+      partnerMonthlyIncome: round2(v12.kpis.partnerIncome / m),
     };
   };
 
@@ -1050,6 +1066,7 @@ export function computeFutureProjection(projBase, futureExpenses, horizonMonths,
     pacMonthly: projBase.pacMonthly,
     avgMonthlyIncome: projBase.avgMonthlyIncome,
     avgMonthlyExpenses: projBase.avgMonthlyExpenses,
+    partnerMonthlyIncome: projBase.partnerMonthlyIncome || 0,
     netLiquidSavingsMonthly: projBase.netLiquidSavingsMonthly,
     liquidityCurrent: projBase.liquidityCurrent,
     liquidityEstimated,
