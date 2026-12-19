@@ -1,7 +1,50 @@
 import { STORAGE_KEYS, CATEGORIES_IN } from './constants.js';
 import { createInitialDemoState } from './demo-data.js';
-import { computeDashboardFromState } from './analytics.js';
-import { round2, todayIso } from './utils.js';
+import { computeDashboardFromState, computeAccountDetail } from './analytics.js';
+import { round2, todayIso, addDaysIso, addMonthsIso } from './utils.js';
+
+function normalizeDesc(s) {
+  return String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function parseDemoJsonArr(raw) {
+  try {
+    const arr = JSON.parse(String(raw || '[]'));
+    return Array.isArray(arr) ? arr : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function addDemoTokenUsage(state, source, inputTokens, outputTokens) {
+  let usage = { total: 0, input: 0, output: 0, bySource: { categorizzazione: 0, chat: 0, report: 0 }, calls: 0, updatedAt: '' };
+  try {
+    const parsed = JSON.parse(String((state.config && state.config.ai_token_usage) || '{}'));
+    if (parsed && typeof parsed === 'object') {
+      usage = {
+        total: Number(parsed.total) || 0,
+        input: Number(parsed.input) || 0,
+        output: Number(parsed.output) || 0,
+        bySource: {
+          categorizzazione: Number(parsed.bySource && parsed.bySource.categorizzazione) || 0,
+          chat: Number(parsed.bySource && parsed.bySource.chat) || 0,
+          report: Number(parsed.bySource && parsed.bySource.report) || 0,
+        },
+        calls: Number(parsed.calls) || 0,
+        updatedAt: String(parsed.updatedAt || ''),
+      };
+    }
+  } catch (_) {}
+  const delta = inputTokens + outputTokens;
+  usage.input += inputTokens;
+  usage.output += outputTokens;
+  usage.total += delta;
+  usage.bySource[source] = (usage.bySource[source] || 0) + delta;
+  usage.calls += 1;
+  usage.updatedAt = new Date().toISOString();
+  state.config.ai_token_usage = JSON.stringify(usage);
+  return { usage, delta };
+}
 
 function loadDemoState() {
   try {
@@ -70,9 +113,21 @@ export async function fetchDashboard(settings) {
   return res.dashboard;
 }
 
+export async function fetchAccountDetail(settings, params = {}) {
+  if (settings.mode !== 'live') {
+    const state = loadDemoState();
+    return computeAccountDetail(state, params);
+  }
+  const res = await callBackendPost(settings, 'getAccountDetail', params);
+  return res.detail;
+}
+
 export async function syncDrive(settings) {
   if (settings.mode !== 'live') {
     const state = loadDemoState();
+    const pendingAI = state.transactions.filter(
+      (t) => t.Fonte_Categoria === 'Da_Categorizzare' && t.Importo_Netto < 0
+    ).length;
     const sync = {
       filesProcessed: 2,
       fileNames: ['demo_bbva_domenica.xlsx', 'demo_revolut_domenica.csv'],
@@ -81,7 +136,7 @@ export async function syncDrive(settings) {
       cancelledSkipped: 1,
       categorizedByRules: 0,
       categorizedByAI: 0,
-      pendingAI: state.transactions.filter((t) => t.Fonte_Categoria === 'Da_Categorizzare').length,
+      pendingAI,
       reportGenerated: false,
       warnings: ['Modalità Demo attiva: collega Google Apps Script per sincronizzare file reali da Drive.'],
     };
@@ -94,31 +149,89 @@ export async function syncDrive(settings) {
   return { sync: res.sync, dashboard: res.dashboard };
 }
 
-export async function categorizePendingAI(settings) {
+export async function categorizePendingAI(settings, maxChunks = 1) {
   if (settings.mode !== 'live') {
     const state = loadDemoState();
-    let count = 0;
-    state.transactions.forEach((t) => {
-      if (t.Fonte_Categoria === 'Da_Categorizzare') {
-        t.Fonte_Categoria = 'AI';
-        t.Flag_Verifica = 'AI';
-        count++;
-      }
+    const pending = state.transactions.filter(
+      (t) => t.Fonte_Categoria === 'Da_Categorizzare' && t.Importo_Netto < 0
+    );
+    const batch = pending.slice(0, 6);
+    batch.forEach((t) => {
+      t.Fonte_Categoria = 'AI';
+      t.Flag_Verifica = 'AI';
     });
+    if (batch.length > 0) {
+      addDemoTokenUsage(state, 'categorizzazione', batch.length * 48, batch.length * 14);
+    }
     saveDemoState(state);
+    const dash = computeDashboardFromState(state, 'demo');
     return {
-      categorized: count,
-      remaining: 0,
-      warning: count > 0 ? 'Simulazione Demo completata.' : 'Nessun movimento in attesa.',
-      dashboard: computeDashboardFromState(state, 'demo'),
+      categorized: batch.length,
+      remaining: dash.meta.categorizationProgress.pendingAI,
+      totalExpenses: dash.meta.categorizationProgress.totalExpenses,
+      categorizedExpenses: dash.meta.categorizationProgress.categorizedExpenses,
+      pctComplete: dash.meta.categorizationProgress.pct,
+      newProposals: 0,
+      tokenUsage: dash.meta.tokenUsage,
+      warning: batch.length > 0 ? 'Simulazione Demo chunk completata.' : 'Nessun movimento in attesa.',
+      dashboard: dash,
     };
   }
-  return callBackendPost(settings, 'categorizePendingAI');
+  return callBackendPost(settings, 'categorizePendingAI', { maxChunks });
+}
+
+export async function resolveCategoryProposal(settings, payload) {
+  if (settings.mode !== 'live') {
+    const state = loadDemoState();
+    const proposals = parseDemoJsonArr(state.config.proposte_categorie_ai);
+    const target = proposals.find((p) => p.id === payload.id);
+    if (!target) throw new Error('Proposta non trovata.');
+    let updatedTx = 0;
+    let approvedName = '';
+    if (payload.decision === 'approve') {
+      approvedName = String(payload.customName || target.nome || '').trim();
+      const custom = parseDemoJsonArr(state.config.categorie_custom);
+      if (!custom.some((c) => normalizeDesc(c) === normalizeDesc(approvedName))) {
+        custom.push(approvedName);
+        state.config.categorie_custom = JSON.stringify(custom);
+      }
+      const hashes = new Set((target.txHashes || []).map(String));
+      state.transactions.forEach((tx) => {
+        if (hashes.has(tx.ID_Hash)) {
+          tx.Categoria = approvedName;
+          tx.Fonte_Categoria = 'AI_Approvata';
+          tx.Flag_Verifica = '';
+          updatedTx++;
+        }
+      });
+    }
+    state.config.proposte_categorie_ai = JSON.stringify(proposals.filter((p) => p.id !== payload.id));
+    saveDemoState(state);
+    return { decision: payload.decision, approvedName, updatedTx, dashboard: computeDashboardFromState(state, 'demo') };
+  }
+  return callBackendPost(settings, 'resolveCategoryProposal', payload);
+}
+
+export async function addCustomCategory(settings, name) {
+  if (settings.mode !== 'live') {
+    const state = loadDemoState();
+    const clean = String(name || '').trim().slice(0, 32);
+    if (clean.length < 2) throw new Error('Nome categoria non valido.');
+    const custom = parseDemoJsonArr(state.config.categorie_custom);
+    if (!custom.some((c) => normalizeDesc(c) === normalizeDesc(clean))) {
+      custom.push(clean);
+      state.config.categorie_custom = JSON.stringify(custom);
+      saveDemoState(state);
+    }
+    return { name: clean, dashboard: computeDashboardFromState(state, 'demo') };
+  }
+  return callBackendPost(settings, 'addCustomCategory', { name });
 }
 
 export async function generateWeeklyReport(settings) {
   if (settings.mode !== 'live') {
     const state = loadDemoState();
+    addDemoTokenUsage(state, 'report', 420, 190);
     const dash = computeDashboardFromState(state, 'demo');
     const view = dash.views['50']['3m'];
     const rep = {
@@ -140,7 +253,46 @@ export async function generateWeeklyReport(settings) {
   return callBackendPost(settings, 'generateWeeklyReport');
 }
 
-export async function fetchTransactions(settings, { filter = 'review', account = 'all', search = '', page = 1, pageSize = 40 } = {}) {
+export async function sendAiChat(settings, { message, history = [], shareMode = '50' } = {}) {
+  if (settings.mode !== 'live') {
+    const state = loadDemoState();
+    const dash = computeDashboardFromState(state, 'demo');
+    const mode = shareMode === '100' ? '100' : '50';
+    const v = dash.views[mode]['12m'];
+    const pb = dash.projectionBase[mode];
+    const q = normalizeDesc(message);
+    const topCats = v.categories.slice(0, 4).map((c) => `• ${c.name}: ${c.amount.toFixed(0)}€ (${c.pct.toFixed(1)}%)`).join('\n');
+    const rec = (dash.predictedFutureExpenses || []).slice(0, 4).map((p) => {
+      const amt = mode === '50' ? p.medianAmount50 : p.medianAmount100;
+      return `• ${p.titolo} (${p.ricorrenza}): ${amt.toFixed(2)}€ — prossima ${p.nextDate}`;
+    }).join('\n');
+
+    let reply;
+    if (q.includes('ricorr') || q.includes('affitt') || q.includes('fiss')) {
+      reply = `Ecco le principali spese ricorrenti rilevate (modalità Demo, vista ${mode}%):\n${rec || '• Nessuna ricorrenza attiva rilevata.'}\n\nNota: l'affitto in categoria Casa è automaticamente escluso dagli alert "Spesa elevata".`;
+    } else if (q.includes('prospett') || q.includes('futur') || q.includes('pac') || q.includes('203')) {
+      reply = `Stima sintetica (Demo, vista ${mode}%):\n• Entrate medie mensili: ${pb.avgMonthlyIncome.toFixed(0)}€\n• Spese medie mensili: ${pb.avgMonthlyExpenses.toFixed(0)}€\n• Versamento PAC medio: ${pb.pacMonthly.toFixed(0)}€/mese\n• Flusso liquido residuo: ${pb.netLiquidSavingsMonthly.toFixed(0)}€/mese\n• PAC attuale (solo versato): ${pb.pacCurrent.toFixed(0)}€`;
+    } else if (q.includes('consigl') || q.includes('budget') || q.includes('risparm')) {
+      reply = `Analisi budget Demo (vista ${mode}%):\n• Savings Rate personale (quota 50%): ${v.kpis.personalSavingsRate.toFixed(1)}%\n• Autonomia liquidità: ${v.kpis.runwayMonths.toFixed(1)} mesi\n• Top categorie uscite (12M):\n${topCats}\n\nSuggerimento: prova a fissare un tetto settimanale su Bar & Ristoranti e Shopping Online.`;
+    } else {
+      reply = `Risposta Demo (vista ${mode}%, ultimi 12 mesi):\n• Patrimonio Netto: ${v.kpis.netWorth.toFixed(0)}€ (Liquidità ${v.kpis.liquidity.toFixed(0)}€ + PAC versato ${dash.silosBase.pac.toFixed(0)}€)\n• Spese nette totali: ${v.kpis.netExpenses.toFixed(0)}€ (BBVA ${v.accountDetails.BBVA.netExpenses.toFixed(0)}€, Revolut ${v.accountDetails.Revolut.netExpenses.toFixed(0)}€, Contanti ${v.accountDetails.Contanti.netExpenses.toFixed(0)}€)\n• Categorie principali:\n${topCats}\n\nCollega Google Apps Script + GEMINI_API_KEY per interrogare i tuoi movimenti reali con Gemini.`;
+    }
+
+    const inTok = Math.max(240, 320 + q.length * 2 + history.length * 60);
+    const outTok = Math.max(70, Math.round(reply.length / 3.5));
+    const { usage } = addDemoTokenUsage(state, 'chat', inTok, outTok);
+    saveDemoState(state);
+    return {
+      reply,
+      usage: { promptTokenCount: inTok, candidatesTokenCount: outTok, totalTokenCount: inTok + outTok },
+      tokenUsage: usage,
+      isDemo: true,
+    };
+  }
+  return callBackendPost(settings, 'aiChat', { message, history, shareMode });
+}
+
+export async function fetchTransactions(settings, { filter = 'pending', account = 'all', search = '', page = 1, pageSize = 40 } = {}) {
   if (settings.mode !== 'live') {
     const state = loadDemoState();
     let list = state.transactions.slice();
@@ -148,9 +300,14 @@ export async function fetchTransactions(settings, { filter = 'review', account =
 
     if (account !== 'all') list = list.filter((t) => t.Conto === account);
     if (filter === 'review') {
-      list = list.filter((t) => t.Flag_Verifica === 'Verifica' || t.Flag_Verifica === 'AI' || t.Fonte_Categoria === 'AI' || t.Fonte_Categoria === 'Da_Categorizzare');
+      list = list.filter((t) =>
+        t.Flag_Verifica === 'Verifica' ||
+        t.Flag_Verifica === 'AI' ||
+        t.Fonte_Categoria === 'AI' ||
+        (t.Fonte_Categoria === 'Da_Categorizzare' && t.Importo_Netto < 0)
+      );
     } else if (filter === 'pending') {
-      list = list.filter((t) => t.Fonte_Categoria === 'Da_Categorizzare');
+      list = list.filter((t) => t.Fonte_Categoria === 'Da_Categorizzare' && t.Importo_Netto < 0);
     } else if (filter === 'verifica') {
       list = list.filter((t) => t.Flag_Verifica === 'Verifica');
     } else if (filter === 'ai') {
@@ -300,14 +457,21 @@ export async function updateTransactionCategory(settings, payload) {
 export async function saveFutureExpense(settings, payload) {
   if (settings.mode !== 'live') {
     const state = loadDemoState();
+    const ricRaw = String(payload.ricorrenza || 'singola').toLowerCase();
+    const ric = ['mensile', 'bimestrale', 'annuale'].includes(ricRaw) ? ricRaw : 'singola';
+    const existing = payload.id ? state.futureExpenses.find((x) => x.id === payload.id) : null;
     const clean = {
       id: payload.id || `SF_DEMO_${Date.now()}`,
       titolo: String(payload.titolo || '').trim(),
       importo: round2(Math.abs(Number(payload.importo))),
       dataPrevista: payload.dataPrevista,
-      ricorrenza: payload.ricorrenza === 'annuale' ? 'annuale' : 'singola',
+      ricorrenza: ric,
       note: String(payload.note || '').trim(),
       attiva: payload.attiva !== false,
+      origine: payload.origine || (existing && existing.origine) || 'Manuale',
+      stato: payload.stato || (existing && existing.stato) || (payload.attiva === false ? 'Avvenuta' : 'Confermata'),
+      patternMatch: payload.patternMatch !== undefined ? payload.patternMatch : ((existing && existing.patternMatch) || ''),
+      contoPrevisto: payload.contoPrevisto !== undefined ? payload.contoPrevisto : ((existing && existing.contoPrevisto) || ''),
     };
     if (!clean.titolo || clean.importo <= 0 || !clean.dataPrevista) {
       throw new Error('Compila titolo, importo e data prevista.');
@@ -329,6 +493,109 @@ export async function deleteFutureExpense(settings, id) {
     return { dashboard: computeDashboardFromState(state, 'demo') };
   }
   return callBackendPost(settings, 'deleteFutureExpense', { id });
+}
+
+export async function confirmPredictedExpense(settings, payload) {
+  if (settings.mode !== 'live') {
+    const state = loadDemoState();
+    const patternKey = normalizeDesc(payload.patternKey || payload.titolo);
+    const exists = state.futureExpenses.find(
+      (x) => x.stato !== 'Scartata' && normalizeDesc(x.patternMatch || x.titolo) === patternKey
+    );
+    if (!exists) {
+      state.futureExpenses.push({
+        id: `SF_AUTO_DEMO_${Date.now()}`,
+        titolo: String(payload.titolo || '').trim(),
+        importo: round2(Math.abs(Number(payload.importo))),
+        dataPrevista: payload.dataPrevista || todayIso(),
+        ricorrenza: ['mensile', 'bimestrale', 'annuale'].includes(String(payload.ricorrenza).toLowerCase())
+          ? String(payload.ricorrenza).toLowerCase()
+          : 'mensile',
+        note: `Stima confermata da storico (${payload.category || 'Ricorrente'})`,
+        attiva: true,
+        origine: 'Stima_Auto',
+        stato: 'Confermata',
+        patternMatch: patternKey,
+        contoPrevisto: String(payload.account || ''),
+      });
+      saveDemoState(state);
+    }
+    return { dashboard: computeDashboardFromState(state, 'demo') };
+  }
+  return callBackendPost(settings, 'confirmPredictedExpense', payload);
+}
+
+export async function dismissPredictedExpense(settings, patternKey) {
+  if (settings.mode !== 'live') {
+    const state = loadDemoState();
+    const key = normalizeDesc(patternKey);
+    const dismissed = parseDemoJsonArr(state.config.stime_scartate);
+    if (key && !dismissed.includes(key)) {
+      dismissed.push(key);
+      state.config.stime_scartate = JSON.stringify(dismissed);
+      saveDemoState(state);
+    }
+    return { dashboard: computeDashboardFromState(state, 'demo') };
+  }
+  return callBackendPost(settings, 'dismissPredictedExpense', { patternKey });
+}
+
+export async function reconcileFutureExpenses(settings, autoDeleteManual = false) {
+  if (settings.mode !== 'live') {
+    const state = loadDemoState();
+    const bankTx = state.transactions.filter((t) => t.Conto === 'BBVA' || t.Conto === 'Revolut');
+    const refDate = bankTx.reduce((m, t) => (t.Data > m ? t.Data : m), '');
+    let verifiedCount = 0;
+    let removedCount = 0;
+    let missedManualCount = 0;
+    const kept = [];
+
+    state.futureExpenses.forEach((f) => {
+      if (f.attiva === false || f.stato !== 'Confermata' || !refDate || refDate < addDaysIso(f.dataPrevista, 3)) {
+        kept.push(f);
+        return;
+      }
+      const winStart = addDaysIso(f.dataPrevista, -4);
+      const winEnd = addDaysIso(f.dataPrevista, 4);
+      const pat = normalizeDesc(f.patternMatch || f.titolo);
+      const tol = Math.max(5, round2(f.importo * 0.15));
+      const match = state.transactions.find((t) => {
+        if (t.Tipo !== 'Uscita' || t.Data < winStart || t.Data > winEnd) return false;
+        if (f.contoPrevisto && t.Conto !== f.contoPrevisto) return false;
+        const amtAbs = Math.abs(t.Importo_Netto);
+        const amtMatch = Math.abs(amtAbs - f.importo) <= tol ||
+          (t.Conto === 'Revolut' && Math.abs(round2(amtAbs * 0.5) - f.importo) <= tol);
+        if (!amtMatch) return false;
+        const d = normalizeDesc(t.Descrizione);
+        return d.includes(pat) || pat.includes(d);
+      });
+      if (match) {
+        const cleanNote = String(f.note || '').replace(/\s*·?\s*✓\s*(Verificata|Avvenuta).*$/i, '').trim();
+        if (['mensile', 'bimestrale', 'annuale'].includes(f.ricorrenza)) {
+          const step = f.ricorrenza === 'mensile' ? 1 : (f.ricorrenza === 'bimestrale' ? 2 : 12);
+          let nextDate = addMonthsIso(f.dataPrevista, step);
+          while (nextDate <= refDate) nextDate = addMonthsIso(nextDate, step);
+          f.dataPrevista = nextDate;
+          f.note = [cleanNote, `✓ Verificata il ${match.Data}`].filter(Boolean).join(' · ');
+        } else {
+          f.attiva = false;
+          f.stato = 'Avvenuta';
+          f.note = [cleanNote, `✓ Avvenuta il ${match.Data}`].filter(Boolean).join(' · ');
+        }
+        verifiedCount++;
+        kept.push(f);
+      } else if (f.origine === 'Stima_Auto' || autoDeleteManual) {
+        removedCount++;
+      } else {
+        missedManualCount++;
+        kept.push(f);
+      }
+    });
+    state.futureExpenses = kept;
+    saveDemoState(state);
+    return { verifiedCount, removedCount, missedManualCount, dashboard: computeDashboardFromState(state, 'demo') };
+  }
+  return callBackendPost(settings, 'reconcileFutureExpenses', { autoDeleteManual });
 }
 
 export async function saveConfigValues(settings, payload) {

@@ -1,18 +1,22 @@
 import {
-  ALL_CATEGORIES,
   CATEGORIES_IN,
+  CATEGORIES_INTERNAL,
   CATEGORIES_OUT,
-  CATEGORY_COLORS,
   SILO_META,
+  getCategoryColor,
 } from './constants.js';
 import {
+  addDaysIso,
+  addMonthsIso,
   escapeHtml,
   formatDateIT,
   formatEur,
   formatPct,
+  formatTokenCount,
   loadSettings,
   loadUiPrefs,
   moneySpan,
+  round2,
   saveSettings,
   saveUiPrefs,
   showToast,
@@ -22,15 +26,21 @@ import {
 import {
   addCashTransaction,
   categorizePendingAI,
+  confirmPredictedExpense,
   deleteFutureExpense,
+  dismissPredictedExpense,
+  fetchAccountDetail,
   fetchDashboard,
   fetchTransactions,
   generateWeeklyReport,
   pingBackend,
   reconcileCashBalance,
+  reconcileFutureExpenses,
   resetDemoState,
+  resolveCategoryProposal,
   saveConfigValues,
   saveFutureExpense,
+  sendAiChat,
   syncDrive,
   updateTransactionCategory,
 } from './api.js';
@@ -39,6 +49,7 @@ import {
   renderCategoriesChart,
   renderFlowsBarChart,
   renderFlowsSankeyChart,
+  renderIncomeBarChart,
   resizeAllCharts,
 } from './charts.js';
 
@@ -50,10 +61,29 @@ const state = {
   cashDirection: 'Uscita',
   reviewItems: [],
   reviewTotal: 0,
+  reviewPage: 1,
+  reviewPageSize: 40,
   reviewSearch: '',
   pendingRuleChange: null,
   recentCashItems: [],
+  detailResult: null,
+  detailSeq: 0,
+  detailLoading: false,
+  chatHistory: [],
+  chatSending: false,
+  aiLoopRunning: false,
+  aiStopRequested: false,
 };
+
+function activeOutCategories() {
+  return (state.dashboard && state.dashboard.categories && Array.isArray(state.dashboard.categories.out))
+    ? state.dashboard.categories.out
+    : CATEGORIES_OUT;
+}
+
+function activeAllCategories() {
+  return [...activeOutCategories(), ...CATEGORIES_IN, ...CATEGORIES_INTERNAL];
+}
 
 function currentView() {
   if (!state.dashboard) return null;
@@ -118,6 +148,36 @@ function applyPrivacyClass() {
   }
 }
 
+function renderTokenUsageBar(tokenUsageOverride) {
+  const usage = tokenUsageOverride || (state.dashboard && state.dashboard.meta && state.dashboard.meta.tokenUsage) || {
+    total: 0,
+    bySource: { categorizzazione: 0, chat: 0, report: 0 },
+  };
+  const cat = Number((usage.bySource && usage.bySource.categorizzazione) || 0);
+  const chat = Number((usage.bySource && usage.bySource.chat) || 0);
+  const rep = Number((usage.bySource && usage.bySource.report) || 0);
+  const tot = Math.max(Number(usage.total) || 0, cat + chat + rep);
+
+  const txt = document.getElementById('tokenUsageText');
+  if (txt) {
+    txt.textContent = `AI Token: ${formatTokenCount(tot)} (Cat ${formatTokenCount(cat)} · Chat ${formatTokenCount(chat)} · Report ${formatTokenCount(rep)})`;
+  }
+  const segCat = document.getElementById('tokSegCat');
+  const segChat = document.getElementById('tokSegChat');
+  const segRep = document.getElementById('tokSegRep');
+  if (segCat && segChat && segRep) {
+    if (tot <= 0) {
+      segCat.style.width = '0%';
+      segChat.style.width = '0%';
+      segRep.style.width = '0%';
+    } else {
+      segCat.style.width = `${(cat / tot) * 100}%`;
+      segChat.style.width = `${(chat / tot) * 100}%`;
+      segRep.style.width = `${(rep / tot) * 100}%`;
+    }
+  }
+}
+
 function renderHeader() {
   const dash = state.dashboard;
   const view = currentView();
@@ -140,7 +200,7 @@ function renderHeader() {
 
   const dot = document.getElementById('navReviewDot');
   if (dot && dash) {
-    const cnt = dash.meta.verificaOnlyCount + dash.meta.pendingAICount;
+    const cnt = (dash.meta.verificaOnlyCount || 0) + (dash.meta.pendingAICount || 0);
     if (cnt > 0) {
       dot.style.display = 'inline-flex';
       dot.textContent = cnt > 99 ? '99+' : String(cnt);
@@ -148,12 +208,132 @@ function renderHeader() {
       dot.style.display = 'none';
     }
   }
+  renderTokenUsageBar();
 }
 
 function renderPeriodButtons() {
   document.querySelectorAll('[data-period]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.period === state.ui.period);
   });
+}
+
+function renderCategoryBarsHtml(categories) {
+  if (!categories || categories.length === 0) {
+    return '<div class="empty-state">Nessuna spesa nel periodo selezionato.</div>';
+  }
+  return categories.map((c) => {
+    const color = getCategoryColor(c.name);
+    return `
+      <div class="cat-row">
+        <div class="cat-row-top">
+          <span class="cat-row-name">
+            <span class="dot" style="background:${escapeHtml(color)};"></span>
+            <span>${escapeHtml(c.name)}</span>
+          </span>
+          <span class="cat-row-right">
+            ${moneySpan(c.amount)}
+            <span class="cat-row-pct">${escapeHtml(formatPct(c.pct, { decimals: 1 }))}</span>
+          </span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" style="width:${Math.min(100, c.pct)}%;background:${escapeHtml(color)};"></div>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function renderIncomeSection(view) {
+  const dash = state.dashboard;
+  if (!dash || !view) return;
+
+  const filter = state.ui.incomeFilter || 'all';
+  document.querySelectorAll('[data-income-filter]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.incomeFilter === filter);
+  });
+
+  const revFactor = state.ui.shareMode === '50' ? 0.5 : 1.0;
+  const allInc = (dash.incomeItems || []).filter(
+    (it) => it.date >= view.startDate && it.date <= view.endDate
+  );
+
+  const filtered = allInc.filter((it) => {
+    if (filter === 'salary_only') return it.isSalary;
+    if (filter === 'no_salary') return !it.isSalary;
+    if (filter === 'extra') {
+      return (it.isSalary && it.extraPart > 0) ||
+        it.category === 'Extra (13ª / 14ª / Regali)' ||
+        it.category === 'Extra (Interessi/Cashback)';
+    }
+    if (filter === 'refunds') {
+      return it.type === 'Entrata_Rimborso' || it.category === 'Rimborsi';
+    }
+    return true;
+  }).map((it) => {
+    const scale = it.account === 'Revolut' ? revFactor : 1.0;
+    const rawAmt = (filter === 'extra' && it.isSalary) ? it.extraPart : it.amount;
+    return { ...it, displayAmount: round2(rawAmt * scale) };
+  });
+
+  const totalAmt = round2(filtered.reduce((s, it) => s + it.displayAmount, 0));
+  const monthlyAvg = round2(totalAmt / Math.max(1, view.monthsSpan || 1));
+
+  const sumGrid = document.getElementById('incomeSummaryGrid');
+  if (sumGrid) {
+    sumGrid.innerHTML = `
+      <div class="mini-stat">
+        <div class="mini-stat-label"><span class="dot" style="background:var(--contanti);"></span>Totale filtrato</div>
+        <div class="mini-stat-val" style="color:var(--contanti);">${moneySpan(totalAmt)}</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">Movimenti</div>
+        <div class="mini-stat-val mono">${escapeHtml(String(filtered.length))}</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">Media mensile</div>
+        <div class="mini-stat-val">${moneySpan(monthlyAvg)}</div>
+      </div>
+    `;
+  }
+
+  const byMonth = {};
+  filtered.forEach((it) => {
+    const ym = it.date.slice(0, 7);
+    byMonth[ym] = round2((byMonth[ym] || 0) + it.displayAmount);
+  });
+  const monthlySeries = Object.keys(byMonth).sort().map((ym) => ({ month: ym, amount: byMonth[ym] }));
+
+  const chartEl = document.getElementById('incomeChartEl');
+  if (chartEl && state.ui.activeTab === 'silos') {
+    requestAnimationFrame(() => renderIncomeBarChart(chartEl, monthlySeries, state.ui.privacyMode));
+  }
+
+  const listEl = document.getElementById('incomeListEl');
+  if (listEl) {
+    if (filtered.length === 0) {
+      listEl.innerHTML = '<div class="empty-state">Nessuna entrata corrisponde al filtro selezionato.</div>';
+    } else {
+      listEl.innerHTML = filtered.slice(0, 60).map((it) => {
+        const extraTag = it.isSalary && it.extraPart > 0
+          ? `<span class="badge annuale">Quota extra ${moneySpan(it.extraPart)}</span>`
+          : '';
+        return `
+          <div class="tx-row">
+            <div class="tx-main">
+              <div class="tx-desc">${escapeHtml(it.desc)}</div>
+              <div class="tx-meta">
+                <span class="mono">${escapeHtml(formatDateIT(it.date))}</span>
+                <span class="badge">${escapeHtml(it.account)}</span>
+                <span class="badge manuale">${escapeHtml(it.category)}</span>
+                ${extraTag}
+              </div>
+            </div>
+            <div class="tx-amt pos">${moneySpan(it.displayAmount, { signed: true })}</div>
+          </div>
+        `;
+      }).join('');
+    }
+  }
 }
 
 function renderSilosView() {
@@ -194,14 +374,19 @@ function renderSilosView() {
     }).join('');
   }
 
-  // Toggle esplorazione
-  const isFlows = state.ui.exploreMode === 'flows';
-  document.getElementById('exploreFlowsBtn')?.classList.toggle('active', isFlows);
-  document.getElementById('exploreSpendingBtn')?.classList.toggle('active', !isFlows);
-  document.getElementById('flowsSection').style.display = isFlows ? 'block' : 'none';
-  document.getElementById('spendingSection').style.display = isFlows ? 'none' : 'block';
-  document.getElementById('flowsChartToggle').style.display = isFlows ? 'inline-flex' : 'none';
-  document.getElementById('catChartToggle').style.display = isFlows ? 'none' : 'inline-flex';
+  const mode = state.ui.exploreMode === 'spending'
+    ? 'spending'
+    : (state.ui.exploreMode === 'income' ? 'income' : 'flows');
+
+  document.getElementById('exploreFlowsBtn')?.classList.toggle('active', mode === 'flows');
+  document.getElementById('exploreSpendingBtn')?.classList.toggle('active', mode === 'spending');
+  document.getElementById('exploreIncomeBtn')?.classList.toggle('active', mode === 'income');
+
+  document.getElementById('flowsSection').style.display = mode === 'flows' ? 'block' : 'none';
+  document.getElementById('spendingSection').style.display = mode === 'spending' ? 'block' : 'none';
+  document.getElementById('incomeSection').style.display = mode === 'income' ? 'block' : 'none';
+  document.getElementById('flowsChartToggle').style.display = mode === 'flows' ? 'inline-flex' : 'none';
+  document.getElementById('catChartToggle').style.display = mode === 'spending' ? 'inline-flex' : 'none';
 
   document.querySelectorAll('[data-flow-chart]').forEach((b) => {
     b.classList.toggle('active', b.dataset.flowChart === state.ui.flowsChartType);
@@ -210,7 +395,7 @@ function renderSilosView() {
     b.classList.toggle('active', b.dataset.catChart === state.ui.categoryChartType);
   });
 
-  if (isFlows) {
+  if (mode === 'flows') {
     const fGrid = document.getElementById('flowsSummaryGrid');
     if (fGrid) {
       fGrid.innerHTML = `
@@ -238,7 +423,7 @@ function renderSilosView() {
         }
       });
     }
-  } else {
+  } else if (mode === 'spending') {
     const chartEl = document.getElementById('categoriesChartEl');
     if (chartEl && state.ui.activeTab === 'silos') {
       requestAnimationFrame(() => {
@@ -246,36 +431,337 @@ function renderSilosView() {
       });
     }
     const listEl = document.getElementById('categoriesListEl');
-    if (listEl) {
-      listEl.innerHTML = renderCategoryBarsHtml(view.categories);
+    if (listEl) listEl.innerHTML = renderCategoryBarsHtml(view.categories);
+  } else {
+    renderIncomeSection(view);
+  }
+}
+
+function renderAiChatMessages() {
+  const box = document.getElementById('aiChatMessages');
+  if (!box) return;
+  if (state.chatHistory.length === 0) {
+    box.innerHTML = `
+      <div class="chat-msg model">
+        Ciao! Sono l'assistente di <strong>Finanze Silos</strong>. Conosco i tuoi 4 silos (BBVA, Revolut, PAC solo versato, Contanti), le spese nette per anno, le ricorrenze e gli ultimi movimenti. Fammi pure una domanda!
+      </div>
+    `;
+    return;
+  }
+  box.innerHTML = state.chatHistory.map((m) => {
+    const meta = m.tokens ? `<span class="chat-msg-meta">${escapeHtml(formatTokenCount(m.tokens))} tok${m.isDemo ? ' · Demo' : ''}</span>` : '';
+    return `<div class="chat-msg ${m.role === 'user' ? 'user' : 'model'}">${escapeHtml(m.text)}${meta}</div>`;
+  }).join('');
+  box.scrollTop = box.scrollHeight;
+}
+
+function resolveDetailDateRange() {
+  const dash = state.dashboard;
+  const lastDate = (dash && dash.meta.lastDate) || todayIso();
+  const earliestDate = (dash && dash.meta.earliestDate) || lastDate;
+  const preset = state.ui.detailPreset || '12m';
+
+  if (preset === 'custom') {
+    return {
+      startDate: state.ui.detailStartDate || earliestDate,
+      endDate: state.ui.detailEndDate || lastDate,
+    };
+  }
+  if (/^year:\d{4}$/.test(preset)) {
+    const yr = preset.slice(5);
+    return { startDate: `${yr}-01-01`, endDate: `${yr}-12-31` };
+  }
+  let start = earliestDate;
+  if (preset === '3d') start = addDaysIso(lastDate, -2);
+  else if (preset === '7d') start = addDaysIso(lastDate, -6);
+  else if (preset === '1m') start = addMonthsIso(lastDate, -1);
+  else if (preset === '3m') start = addMonthsIso(lastDate, -3);
+  else if (preset === '6m') start = addMonthsIso(lastDate, -6);
+  else if (preset === '12m') start = addMonthsIso(lastDate, -12);
+  if (start < earliestDate) start = earliestDate;
+  return { startDate: start, endDate: lastDate };
+}
+
+function populateDetailFilterControls() {
+  const dash = state.dashboard;
+  if (!dash) return;
+
+  // Dynamic year pills
+  const yearWrap = document.getElementById('detailYearPills');
+  const years = dash.meta.availableYears || [];
+  if (yearWrap) {
+    yearWrap.innerHTML = years.map((yr) => {
+      const key = `year:${yr}`;
+      return `<button type="button" data-detail-preset="${escapeHtml(key)}" class="${state.ui.detailPreset === key ? 'active' : ''}">${escapeHtml(yr)}</button>`;
+    }).join('');
+    yearWrap.style.display = years.length > 0 ? 'inline-flex' : 'none';
+    yearWrap.querySelectorAll('[data-detail-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.ui.detailPreset = btn.dataset.detailPreset;
+        const r = resolveDetailDateRange();
+        state.ui.detailStartDate = r.startDate;
+        state.ui.detailEndDate = r.endDate;
+        saveUiPrefs(state.ui);
+        loadDetailAccountData();
+      });
+    });
+  }
+
+  document.querySelectorAll('#detailPresetBar [data-detail-preset]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.detailPreset === state.ui.detailPreset);
+  });
+
+  const range = resolveDetailDateRange();
+  const sEl = document.getElementById('detailStartDate');
+  const eEl = document.getElementById('detailEndDate');
+  if (sEl && document.activeElement !== sEl) sEl.value = range.startDate;
+  if (eEl && document.activeElement !== eEl) eEl.value = range.endDate;
+
+  const catSel = document.getElementById('detailCategorySelect');
+  if (catSel) {
+    const outCats = activeOutCategories();
+    const cur = state.ui.detailCategory || 'all';
+    catSel.innerHTML = `<option value="all"${cur === 'all' ? ' selected' : ''}>Tutte le categorie</option>` +
+      outCats.map((c) => `<option value="${escapeHtml(c)}"${cur === c ? ' selected' : ''}>${escapeHtml(c)}</option>`).join('');
+  }
+}
+
+function renderDetailSection() {
+  const dash = state.dashboard;
+  const view = currentView();
+  if (!dash || !view) return;
+
+  populateDetailFilterControls();
+  document.querySelectorAll('[data-detail-account]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.detailAccount === state.ui.detailAccount);
+  });
+
+  const det = state.detailResult;
+  const range = resolveDetailDateRange();
+  const subEl = document.getElementById('detailRangeSubtitle');
+  if (subEl) {
+    const catLbl = state.ui.detailCategory && state.ui.detailCategory !== 'all' ? ` · ${state.ui.detailCategory}` : '';
+    subEl.textContent = `Dal ${formatDateIT(range.startDate)} al ${formatDateIT(range.endDate)}${catLbl} (${state.ui.shareMode === '50' ? '50% Mio' : '100% Coppia'})`;
+  }
+
+  // Fallback immediato alla vista precalcolata mentre carica
+  const fallbackAcc = view.accountDetails[state.ui.detailAccount] || view.accountDetails.all;
+  const perAcc = det ? det.perAccountNet : {
+    BBVA: { gross: view.accountDetails.BBVA.expenses, refunds: view.accountDetails.BBVA.refunds || 0, net: view.accountDetails.BBVA.netExpenses || view.accountDetails.BBVA.expenses, count: view.accountDetails.BBVA.txCount },
+    Revolut: { gross: view.accountDetails.Revolut.expenses, refunds: view.accountDetails.Revolut.refunds || 0, net: view.accountDetails.Revolut.netExpenses || view.accountDetails.Revolut.expenses, count: view.accountDetails.Revolut.txCount },
+    Contanti: { gross: view.accountDetails.Contanti.expenses, refunds: view.accountDetails.Contanti.refunds || 0, net: view.accountDetails.Contanti.netExpenses || view.accountDetails.Contanti.expenses, count: view.accountDetails.Contanti.txCount },
+  };
+
+  const strip = document.getElementById('detailPerAccountNet');
+  if (strip) {
+    strip.innerHTML = ['BBVA', 'Revolut', 'Contanti'].map((acc) => {
+      const d = perAcc[acc] || { gross: 0, refunds: 0, net: 0, count: 0 };
+      const refNote = d.refunds > 0 ? `Lordo ${formatEur(d.gross)} · Rimb. ${formatEur(d.refunds)}` : `${d.count} mov.`;
+      const colorVar = acc === 'BBVA' ? 'var(--bbva)' : (acc === 'Revolut' ? 'var(--revolut)' : 'var(--contanti)');
+      return `
+        <div class="net-acc-chip">
+          <span>Spese nette ${escapeHtml(acc)}</span>
+          <strong style="color:${colorVar};">${moneySpan(d.net)}</strong>
+          <small>${escapeHtml(refNote)}</small>
+        </div>
+      `;
+    }).join('');
+  }
+
+  const avgBalance = det ? det.avgBalance : fallbackAcc.avgBalance;
+  const netExpenses = det ? det.netExpenses : (fallbackAcc.netExpenses || fallbackAcc.expenses);
+  const grossExpenses = det ? det.grossExpenses : fallbackAcc.expenses;
+  const refunds = det ? det.refunds : (fallbackAcc.refunds || 0);
+  const txCount = det ? det.txCount : fallbackAcc.txCount;
+  const categories = det ? det.categories : fallbackAcc.categories;
+  const topExpenses = det ? det.topExpenses : fallbackAcc.topExpenses;
+  const txRows = det ? det.transactions : [];
+
+  const detSummary = document.getElementById('detailAccountSummary');
+  if (detSummary) {
+    const netNote = refunds > 0
+      ? `<div class="kpi-note">Lordi ${moneySpan(grossExpenses)} − Rimb. ${moneySpan(refunds)}</div>`
+      : '';
+    detSummary.innerHTML = `
+      <div class="mini-stat">
+        <div class="mini-stat-label">Saldo medio ponderato</div>
+        <div class="mini-stat-val">${moneySpan(avgBalance)}</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">Spese nette filtrate</div>
+        <div class="mini-stat-val">${moneySpan(netExpenses)}</div>
+        ${netNote}
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">Movimenti spesa</div>
+        <div class="mini-stat-val mono">${escapeHtml(String(txCount))}</div>
+      </div>
+    `;
+  }
+
+  const detCats = document.getElementById('detailCategoryList');
+  if (detCats) detCats.innerHTML = renderCategoryBarsHtml(categories);
+
+  const detTop = document.getElementById('detailTopExpenses');
+  if (detTop) {
+    if (!topExpenses || topExpenses.length === 0) {
+      detTop.innerHTML = '<div class="empty-state">Nessuna spesa nel filtro selezionato.</div>';
+    } else {
+      detTop.innerHTML = topExpenses.map((e) => `
+        <div class="tx-row">
+          <div class="tx-main">
+            <div class="tx-desc">${escapeHtml(e.desc)}</div>
+            <div class="tx-meta">
+              <span class="mono">${escapeHtml(formatDateIT(e.date))}</span>
+              <span class="badge">${escapeHtml(e.account)}</span>
+              <span class="badge">${escapeHtml(e.category)}</span>
+            </div>
+          </div>
+          <div class="tx-amt neg">${moneySpan(-e.amount)}</div>
+        </div>
+      `).join('');
+    }
+  }
+
+  const txCntLbl = document.getElementById('detailTxCountLabel');
+  if (txCntLbl) txCntLbl.textContent = String(txRows.length);
+
+  const txListEl = document.getElementById('detailTxList');
+  if (txListEl) {
+    if (state.detailLoading) {
+      txListEl.innerHTML = '<div class="empty-state">Aggiornamento dettaglio...</div>';
+    } else if (!txRows || txRows.length === 0) {
+      txListEl.innerHTML = '<div class="empty-state">Nessun movimento di spesa in questo intervallo.</div>';
+    } else {
+      txListEl.innerHTML = txRows.map((e) => `
+        <div class="tx-row">
+          <div class="tx-main">
+            <div class="tx-desc">${escapeHtml(e.desc)}</div>
+            <div class="tx-meta">
+              <span class="mono">${escapeHtml(formatDateIT(e.date))}</span>
+              <span class="badge">${escapeHtml(e.account)}</span>
+              <span class="badge">${escapeHtml(e.category)}</span>
+            </div>
+          </div>
+          <div class="tx-amt neg">${moneySpan(-e.amount)}</div>
+        </div>
+      `).join('');
     }
   }
 }
 
-function renderCategoryBarsHtml(categories) {
-  if (!categories || categories.length === 0) {
-    return '<div class="empty-state">Nessuna spesa nel periodo selezionato.</div>';
+async function loadDetailAccountData() {
+  if (!state.dashboard) return;
+  const range = resolveDetailDateRange();
+  const seq = ++state.detailSeq;
+  state.detailLoading = true;
+  renderDetailSection();
+  try {
+    const res = await fetchAccountDetail(state.settings, {
+      startDate: range.startDate,
+      endDate: range.endDate,
+      account: state.ui.detailAccount || 'all',
+      shareMode: state.ui.shareMode || '50',
+      category: state.ui.detailCategory || 'all',
+    });
+    if (seq !== state.detailSeq) return;
+    state.detailResult = res;
+  } catch (err) {
+    if (seq === state.detailSeq) showToast(err.message, 'error');
+  } finally {
+    if (seq === state.detailSeq) {
+      state.detailLoading = false;
+      renderDetailSection();
+    }
   }
-  return categories.map((c) => {
-    const color = CATEGORY_COLORS[c.name] || '#94a3b8';
-    return `
-      <div class="cat-row">
-        <div class="cat-row-top">
-          <span class="cat-row-name">
-            <span class="dot" style="background:${escapeHtml(color)};"></span>
-            <span>${escapeHtml(c.name)}</span>
-          </span>
-          <span class="cat-row-right">
-            ${moneySpan(c.amount)}
-            <span class="cat-row-pct">${escapeHtml(formatPct(c.pct, { decimals: 1 }))}</span>
-          </span>
-        </div>
-        <div class="progress-track">
-          <div class="progress-fill" style="width:${Math.min(100, c.pct)}%;background:${escapeHtml(color)};"></div>
-        </div>
+}
+
+function renderProjectionSection() {
+  const dash = state.dashboard;
+  if (!dash) return;
+
+  const projBase = dash.projectionBase[state.ui.shareMode];
+  const refYear = parseInt(String(projBase.referenceDate || todayIso()).slice(0, 4), 10) || 2026;
+  const targetYearRaw = String(state.ui.projTargetYear || '').trim();
+  const targetYearNum = targetYearRaw ? parseInt(targetYearRaw, 10) : NaN;
+  const useYear = Number.isFinite(targetYearNum) && targetYearNum > refYear;
+  const horizonMonths = useYear
+    ? Math.max(1, Math.min(600, (targetYearNum - refYear) * 12))
+    : Math.max(1, Number(state.ui.horizonMonths) || 12);
+
+  document.querySelectorAll('[data-horizon]').forEach((b) => {
+    b.classList.toggle('active', !useYear && Number(b.dataset.horizon) === horizonMonths);
+  });
+
+  const targetEl = document.getElementById('projTargetYear');
+  if (targetEl && document.activeElement !== targetEl) {
+    targetEl.value = useYear ? String(targetYearNum) : '';
+  }
+
+  const retVal = Number(state.ui.projExpectedReturn);
+  const expectedReturnPct = Number.isFinite(retVal) ? retVal : 0;
+  const retEl = document.getElementById('projExpectedReturn');
+  if (retEl && document.activeElement !== retEl) {
+    retEl.value = String(expectedReturnPct);
+  }
+
+  const proj = computeFutureProjection(projBase, dash.futureExpenses, horizonMonths, expectedReturnPct);
+
+  const sub = document.getElementById('projectionSubtitle');
+  if (sub) {
+    const yrsText = useYear ? `Fino al ${targetYearNum} (${horizonMonths} mesi)` : `${horizonMonths} mesi`;
+    sub.textContent = Math.abs(expectedReturnPct) < 1e-6
+      ? `${yrsText} · PAC 0% (solo capitale versato), spese future detratte`
+      : `${yrsText} · PAC con rendimento atteso ${formatPct(expectedReturnPct, { signed: true })}/anno`;
+  }
+
+  const projGrid = document.getElementById('projectionGrid');
+  if (projGrid) {
+    const deltaCls = proj.liquidityDeltaPct >= 0 ? 'pos' : 'neg';
+    const yieldNote = Math.abs(proj.expectedReturnPct) < 1e-6
+      ? `+${moneySpan(proj.pacAdded)} solo versati`
+      : `Versato ${moneySpan(proj.pacContributedTotal)} · Rend. ${moneySpan(proj.pacYield, { signed: true })}`;
+
+    projGrid.innerHTML = `
+      <div class="mini-stat">
+        <div class="mini-stat-label"><span class="dot" style="background:var(--pac);"></span>PAC stimato</div>
+        <div class="mini-stat-val" style="color:var(--pac);">${moneySpan(proj.pacEstimated)}</div>
+        <div class="kpi-note">${yieldNote}</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label"><span class="dot" style="background:var(--bbva);"></span>Liquidità stimata</div>
+        <div class="mini-stat-val">${moneySpan(proj.liquidityEstimated)}</div>
+        <span class="delta-pill ${deltaCls}">${escapeHtml(formatPct(proj.liquidityDeltaPct, { signed: true }))} vs oggi</span>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label"><span class="dot" style="background:var(--danger);"></span>Spese future detratte</div>
+        <div class="mini-stat-val" style="color:var(--danger);">${moneySpan(proj.futureTotal)}</div>
+        <div class="kpi-note">Orizzonte fino al ${escapeHtml(formatDateIT(proj.endDate))}</div>
       </div>
     `;
-  }).join('');
+  }
+
+  const formulaEl = document.getElementById('projectionFormula');
+  if (formulaEl) {
+    const coupleNote = state.ui.shareMode === '100'
+      ? ' · Nota: in 100% Coppia le entrate includono solo il tuo stipendio (usa 50% Mio per proiezione personale)'
+      : '';
+    formulaEl.innerHTML = `Formula mensile (ultimi 12M): Entrate medie <strong>${moneySpan(proj.avgMonthlyIncome)}</strong> − Spese medie <strong>${moneySpan(proj.avgMonthlyExpenses)}</strong> − PAC <strong>${moneySpan(proj.pacMonthly)}</strong> = Flusso liquido <strong>${moneySpan(proj.netLiquidSavingsMonthly, { signed: true })}/mese</strong> · Totale stimato (PAC + Liquidità): <strong>${moneySpan(proj.netWorthEstimated)}</strong>${escapeHtml(coupleNote)}`;
+  }
+
+  const projMatched = document.getElementById('projectionMatched');
+  if (projMatched) {
+    const parts = [];
+    if (proj.matched.length === 0) {
+      parts.push('Nessuna spesa extra programmata in questo orizzonte.');
+    } else {
+      parts.push(`Spese detratte: ${proj.matched.map((m) => `${escapeHtml(m.titolo)} (${moneySpan(m.total)})`).join(' · ')}`);
+    }
+    if (proj.includedInAvg && proj.includedInAvg.length > 0) {
+      parts.push(`Già incluse nella media mensile (zero doppio conteggio): ${proj.includedInAvg.map((x) => escapeHtml(x.titolo)).join(', ')}`);
+    }
+    projMatched.innerHTML = `<p class="helper-text">${parts.join('<br/>')}</p>`;
+  }
 }
 
 function renderAnalisiView() {
@@ -287,6 +773,13 @@ function renderAnalisiView() {
   if (pLbl) {
     pLbl.textContent = `Dal ${formatDateIT(view.startDate)} al ${formatDateIT(view.endDate)} (${state.ui.shareMode === '50' ? '50% Mio' : '100% Coppia'})`;
   }
+
+  const isCouple = state.ui.shareMode === '100';
+  const srVal = isCouple ? (view.kpis.personalSavingsRate ?? view.kpis.savingsRate) : view.kpis.savingsRate;
+  const srLabel = isCouple ? 'Savings Rate (quota 50%)' : 'Savings Rate';
+  const srNote = isCouple
+    ? `Calcolato sulla tua quota 50%`
+    : `Spese nette: ${moneySpan(view.kpis.netExpenses)}`;
 
   const kpiGrid = document.getElementById('kpiGrid');
   if (kpiGrid) {
@@ -312,9 +805,9 @@ function renderAnalisiView() {
         <div class="kpi-note">13ª/14ª: ${moneySpan(view.kpis.extraAnnual13_14)} · Altro: ${moneySpan(view.kpis.extraAnnualOther)}</div>
       </div>
       <div class="kpi-tile">
-        <div class="kpi-label">Savings Rate</div>
-        <div class="kpi-value" style="color:${view.kpis.savingsRate >= 0 ? 'var(--contanti)' : 'var(--danger)'};">${escapeHtml(formatPct(view.kpis.savingsRate))}</div>
-        <div class="kpi-note">Spese nette: ${moneySpan(view.kpis.netExpenses)}</div>
+        <div class="kpi-label">${escapeHtml(srLabel)}</div>
+        <div class="kpi-value" style="color:${srVal >= 0 ? 'var(--contanti)' : 'var(--danger)'};">${escapeHtml(formatPct(srVal))}</div>
+        <div class="kpi-note">${srNote}</div>
       </div>
       <div class="kpi-tile">
         <div class="kpi-label">Autonomia / Runway</div>
@@ -339,8 +832,15 @@ function renderAnalisiView() {
     }
   }
 
-  // AI Coach Reports
+  // AI Coach tabs (Report vs Chat)
+  const coachTab = state.ui.coachTab === 'chat' ? 'chat' : 'report';
+  document.getElementById('coachReportTabBtn')?.classList.toggle('active', coachTab === 'report');
+  document.getElementById('coachChatTabBtn')?.classList.toggle('active', coachTab === 'chat');
   const coachBox = document.getElementById('aiCoachBox');
+  const chatBox = document.getElementById('aiChatBox');
+  if (coachBox) coachBox.style.display = coachTab === 'report' ? 'block' : 'none';
+  if (chatBox) chatBox.style.display = coachTab === 'chat' ? 'flex' : 'none';
+
   const reports = dash.reports || [];
   if (coachBox) {
     if (reports.length === 0) {
@@ -372,102 +872,38 @@ function renderAnalisiView() {
       });
     }
   }
-
-  // Prospetto Futuro
-  document.querySelectorAll('[data-horizon]').forEach((b) => {
-    b.classList.toggle('active', Number(b.dataset.horizon) === state.ui.horizonMonths);
-  });
-  const projBase = dash.projectionBase[state.ui.shareMode];
-  const proj = computeFutureProjection(projBase, dash.futureExpenses, state.ui.horizonMonths);
-  const projGrid = document.getElementById('projectionGrid');
-  if (projGrid) {
-    const deltaCls = proj.liquidityDeltaPct >= 0 ? 'pos' : 'neg';
-    projGrid.innerHTML = `
-      <div class="mini-stat">
-        <div class="mini-stat-label"><span class="dot" style="background:var(--pac);"></span>PAC accumulato stimato</div>
-        <div class="mini-stat-val" style="color:var(--pac);">${moneySpan(proj.pacEstimated)}</div>
-        <div class="kpi-note">+${moneySpan(proj.pacAdded)} solo versati</div>
-      </div>
-      <div class="mini-stat">
-        <div class="mini-stat-label"><span class="dot" style="background:var(--bbva);"></span>Liquidità stimata</div>
-        <div class="mini-stat-val">${moneySpan(proj.liquidityEstimated)}</div>
-        <span class="delta-pill ${deltaCls}">${escapeHtml(formatPct(proj.liquidityDeltaPct, { signed: true }))} vs oggi</span>
-      </div>
-      <div class="mini-stat">
-        <div class="mini-stat-label"><span class="dot" style="background:var(--danger);"></span>Spese future detratte</div>
-        <div class="mini-stat-val" style="color:var(--danger);">${moneySpan(proj.futureTotal)}</div>
-        <div class="kpi-note">Orizzonte fino al ${escapeHtml(formatDateIT(proj.endDate))}</div>
-      </div>
-    `;
-  }
-  const projMatched = document.getElementById('projectionMatched');
-  if (projMatched) {
-    if (proj.matched.length === 0) {
-      projMatched.innerHTML = '<p class="helper-text">Nessuna spesa futura programmata in questo orizzonte.</p>';
-    } else {
-      projMatched.innerHTML = `<p class="helper-text">Incluse: ${proj.matched.map((m) => `${escapeHtml(m.titolo)} (${moneySpan(m.total)})`).join(' · ')}</p>`;
-    }
+  if (coachTab === 'chat') {
+    renderAiChatMessages();
   }
 
-  // Dettaglio Conti
-  document.querySelectorAll('[data-detail-account]').forEach((b) => {
-    b.classList.toggle('active', b.dataset.detailAccount === state.ui.detailAccount);
-  });
-  const accStats = view.accountDetails[state.ui.detailAccount] || view.accountDetails.all;
-  const detSummary = document.getElementById('detailAccountSummary');
-  if (detSummary) {
-    detSummary.innerHTML = `
-      <div class="mini-stat">
-        <div class="mini-stat-label">Saldo medio ponderato</div>
-        <div class="mini-stat-val">${moneySpan(accStats.avgBalance)}</div>
-      </div>
-      <div class="mini-stat">
-        <div class="mini-stat-label">Totale uscite</div>
-        <div class="mini-stat-val">${moneySpan(accStats.expenses)}</div>
-      </div>
-      <div class="mini-stat">
-        <div class="mini-stat-label">Movimenti spesa</div>
-        <div class="mini-stat-val mono">${escapeHtml(String(accStats.txCount))}</div>
-      </div>
-    `;
-  }
-  const detCats = document.getElementById('detailCategoryList');
-  if (detCats) detCats.innerHTML = renderCategoryBarsHtml(accStats.categories);
-
-  const detTop = document.getElementById('detailTopExpenses');
-  if (detTop) {
-    if (!accStats.topExpenses || accStats.topExpenses.length === 0) {
-      detTop.innerHTML = '<div class="empty-state">Nessuna spesa nel conto selezionato.</div>';
-    } else {
-      detTop.innerHTML = accStats.topExpenses.map((e) => `
-        <div class="tx-row">
-          <div class="tx-main">
-            <div class="tx-desc">${escapeHtml(e.desc)}</div>
-            <div class="tx-meta">
-              <span class="mono">${escapeHtml(formatDateIT(e.date))}</span>
-              <span class="badge">${escapeHtml(e.account)}</span>
-              <span class="badge">${escapeHtml(e.category)}</span>
-            </div>
-          </div>
-          <div class="tx-amt neg">${moneySpan(-e.amount)}</div>
-        </div>
-      `).join('');
-    }
-  }
+  renderProjectionSection();
+  renderDetailSection();
 }
 
 function populateCashCategorySelect() {
+  const outCats = activeOutCategories();
   const sel = document.getElementById('cashCategory');
   if (sel) {
-    const list = state.cashDirection === 'Entrata' ? CATEGORIES_IN : CATEGORIES_OUT;
+    const prev = sel.value;
+    const list = state.cashDirection === 'Entrata' ? CATEGORIES_IN : outCats;
     sel.innerHTML = list.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+    if (prev && list.includes(prev)) sel.value = prev;
   }
   const reconSel = document.getElementById('reconcileCashCategory');
-  if (reconSel && reconSel.options.length === 0) {
-    reconSel.innerHTML = CATEGORIES_OUT.map((c) =>
-      `<option value="${escapeHtml(c)}" ${c === 'Regali & Altro' ? 'selected' : ''}>${escapeHtml(c)}</option>`
+  if (reconSel) {
+    const prev = reconSel.value || 'Regali & Altro';
+    reconSel.innerHTML = outCats.map((c) =>
+      `<option value="${escapeHtml(c)}" ${c === prev ? 'selected' : ''}>${escapeHtml(c)}</option>`
     ).join('');
   }
+}
+
+function recurrenceLabel(ric) {
+  const r = String(ric || 'singola').toLowerCase();
+  if (r === 'mensile') return 'Mensile';
+  if (r === 'bimestrale') return 'Bimestrale';
+  if (r === 'annuale') return 'Annuale';
+  return 'Singola';
 }
 
 function renderContantiView() {
@@ -504,61 +940,248 @@ function renderContantiView() {
     }
   }
 
-  // Lista Spese Future
+  // Sub-tabs Spese Future
+  const allFuture = dash.futureExpenses || [];
+  const confirmed = allFuture.filter((e) => e.attiva !== false && e.stato !== 'Avvenuta' && e.stato !== 'Scartata')
+    .sort((a, b) => a.dataPrevista.localeCompare(b.dataPrevista));
+  const verified = allFuture.filter((e) => e.attiva === false || e.stato === 'Avvenuta')
+    .sort((a, b) => b.dataPrevista.localeCompare(a.dataPrevista));
+  const predicted = dash.predictedFutureExpenses || [];
+
+  const subTab = ['predicted', 'verified'].includes(state.ui.futureSubTab) ? state.ui.futureSubTab : 'confirmed';
+  const btnConf = document.getElementById('futureTabConfirmedBtn');
+  const btnPred = document.getElementById('futureTabPredictedBtn');
+  const btnVer = document.getElementById('futureTabVerifiedBtn');
+  if (btnConf) { btnConf.textContent = `Confermate (${confirmed.length})`; btnConf.classList.toggle('active', subTab === 'confirmed'); }
+  if (btnPred) { btnPred.textContent = `Stime da confermare (${predicted.length})`; btnPred.classList.toggle('active', subTab === 'predicted'); }
+  if (btnVer) { btnVer.textContent = `Storico verificate (${verified.length})`; btnVer.classList.toggle('active', subTab === 'verified'); }
+
   const fList = document.getElementById('futureExpensesList');
-  const expenses = (dash.futureExpenses || []).slice().sort((a, b) => a.dataPrevista.localeCompare(b.dataPrevista));
-  if (fList) {
-    if (expenses.length === 0) {
-      fList.innerHTML = '<div class="empty-state">Nessuna spesa futura configurata.</div>';
-    } else {
-      fList.innerHTML = expenses.map((e) => `
-        <div class="tx-row">
-          <div class="tx-main">
-            <div class="tx-desc">${escapeHtml(e.titolo)}</div>
-            <div class="tx-meta">
-              <span class="mono">${escapeHtml(formatDateIT(e.dataPrevista))}</span>
-              <span class="badge ${e.ricorrenza === 'annuale' ? 'annuale' : ''}">${e.ricorrenza === 'annuale' ? 'Annuale' : 'Singola'}</span>
-              ${e.note ? `<span>${escapeHtml(e.note)}</span>` : ''}
+  if (!fList) return;
+
+  if (subTab === 'predicted') {
+    if (predicted.length === 0) {
+      fList.innerHTML = '<div class="empty-state">Nessuna nuova spesa ricorrente stimata dallo storico.</div>';
+      return;
+    }
+    fList.innerHTML = predicted.map((p) => {
+      const amt = state.ui.shareMode === '50' ? p.medianAmount50 : p.medianAmount100;
+      return `
+        <div class="tx-row stacked">
+          <div class="review-row-top">
+            <div class="tx-main">
+              <div class="tx-desc">${escapeHtml(p.titolo)}</div>
+              <div class="tx-meta">
+                <span class="mono">Prossima: ${escapeHtml(formatDateIT(p.nextDate))}</span>
+                <span class="badge annuale">${escapeHtml(recurrenceLabel(p.ricorrenza))}</span>
+                <span class="badge">${escapeHtml(p.account)}</span>
+                <span class="badge ai">${escapeHtml(p.category)}</span>
+                <span>(${escapeHtml(String(p.count))} mov. in ${escapeHtml(String(p.monthsCount))} mesi)</span>
+              </div>
             </div>
+            <div class="tx-amt neg">${moneySpan(amt)}</div>
           </div>
-          <div style="display:flex;align-items:center;gap:6px;">
-            <span class="tx-amt neg">${moneySpan(e.importo)}</span>
-            <button class="btn btn-secondary btn-sm" type="button" data-edit-future="${escapeHtml(e.id)}" aria-label="Modifica ${escapeHtml(e.titolo)}">Mod</button>
-            <button class="btn btn-danger btn-sm" type="button" data-del-future="${escapeHtml(e.id)}" aria-label="Elimina ${escapeHtml(e.titolo)}">✕</button>
+          <div class="btn-row">
+            <button class="btn btn-primary btn-sm" type="button" data-confirm-pred="${escapeHtml(p.patternKey)}">Conferma</button>
+            <button class="btn btn-secondary btn-sm" type="button" data-dismiss-pred="${escapeHtml(p.patternKey)}">Scarta</button>
           </div>
         </div>
-      `).join('');
+      `;
+    }).join('');
 
-      fList.querySelectorAll('[data-edit-future]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const item = expenses.find((x) => x.id === btn.dataset.editFuture);
-          if (!item) return;
-          document.getElementById('futureEditId').value = item.id;
-          document.getElementById('futureTitle').value = item.titolo;
-          document.getElementById('futureAmount').value = String(item.importo);
-          document.getElementById('futureDate').value = item.dataPrevista;
-          document.getElementById('futureRecurrence').value = item.ricorrenza;
-          document.getElementById('futureNote').value = item.note || '';
-          document.getElementById('futureSubmitBtn').textContent = 'Aggiorna spesa';
-          document.getElementById('futureCancelBtn').style.display = 'inline-flex';
-          document.getElementById('futureTitle').focus();
-        });
+    fList.querySelectorAll('[data-confirm-pred]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const p = predicted.find((x) => x.patternKey === btn.dataset.confirmPred);
+        if (!p) return;
+        const amt = state.ui.shareMode === '50' ? p.medianAmount50 : p.medianAmount100;
+        btn.disabled = true;
+        try {
+          const res = await confirmPredictedExpense(state.settings, {
+            patternKey: p.patternKey,
+            titolo: p.titolo,
+            importo: amt,
+            dataPrevista: p.nextDate,
+            ricorrenza: p.ricorrenza,
+            account: p.account,
+            category: p.category,
+          });
+          state.dashboard = res.dashboard;
+          renderAll();
+          showToast(`"${p.titolo}" aggiunta alle confermate.`, 'success');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
       });
+    });
 
-      fList.querySelectorAll('[data-del-future]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          try {
-            const res = await deleteFutureExpense(state.settings, btn.dataset.delFuture);
-            state.dashboard = res.dashboard;
-            renderAll();
-            showToast('Spesa futura eliminata.', 'success');
-          } catch (err) {
-            showToast(err.message, 'error');
-          }
-        });
+    fList.querySelectorAll('[data-dismiss-pred]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          const res = await dismissPredictedExpense(state.settings, btn.dataset.dismissPred);
+          state.dashboard = res.dashboard;
+          renderAll();
+          showToast('Stima scartata.', 'info');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
       });
-    }
+    });
+    return;
   }
+
+  const targetList = subTab === 'verified' ? verified : confirmed;
+  if (targetList.length === 0) {
+    fList.innerHTML = `<div class="empty-state">${subTab === 'verified' ? 'Nessuna spesa verificata nello storico.' : 'Nessuna spesa futura confermata.'}</div>`;
+    return;
+  }
+
+  fList.innerHTML = targetList.map((e) => {
+    const autoBadge = e.origine === 'Stima_Auto' ? '<span class="badge ai">Stima auto</span>' : '';
+    const stateBadge = e.stato === 'Avvenuta' ? '<span class="badge manuale">Avvenuta</span>' : '';
+    return `
+      <div class="tx-row">
+        <div class="tx-main">
+          <div class="tx-desc">${escapeHtml(e.titolo)}</div>
+          <div class="tx-meta">
+            <span class="mono">${escapeHtml(formatDateIT(e.dataPrevista))}</span>
+            <span class="badge ${e.ricorrenza !== 'singola' ? 'annuale' : ''}">${escapeHtml(recurrenceLabel(e.ricorrenza))}</span>
+            ${autoBadge}${stateBadge}
+            ${e.note ? `<span>${escapeHtml(e.note)}</span>` : ''}
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span class="tx-amt neg">${moneySpan(e.importo)}</span>
+          ${subTab === 'confirmed' ? `<button class="btn btn-secondary btn-sm" type="button" data-edit-future="${escapeHtml(e.id)}" aria-label="Modifica ${escapeHtml(e.titolo)}">Mod</button>` : ''}
+          <button class="btn btn-danger btn-sm" type="button" data-del-future="${escapeHtml(e.id)}" aria-label="Elimina ${escapeHtml(e.titolo)}">✕</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  fList.querySelectorAll('[data-edit-future]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const item = targetList.find((x) => x.id === btn.dataset.editFuture);
+      if (!item) return;
+      document.getElementById('futureEditId').value = item.id;
+      document.getElementById('futureTitle').value = item.titolo;
+      document.getElementById('futureAmount').value = String(item.importo);
+      document.getElementById('futureDate').value = item.dataPrevista;
+      document.getElementById('futureRecurrence').value = item.ricorrenza;
+      document.getElementById('futureNote').value = item.note || '';
+      document.getElementById('futureSubmitBtn').textContent = 'Aggiorna spesa';
+      document.getElementById('futureCancelBtn').style.display = 'inline-flex';
+      document.getElementById('futureTitle').focus();
+    });
+  });
+
+  fList.querySelectorAll('[data-del-future]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        const res = await deleteFutureExpense(state.settings, btn.dataset.delFuture);
+        state.dashboard = res.dashboard;
+        renderAll();
+        showToast('Spesa futura eliminata.', 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  });
+}
+
+function renderAiProgressBar() {
+  const dash = state.dashboard;
+  if (!dash) return;
+  const prog = dash.meta.categorizationProgress || {
+    totalExpenses: 0,
+    categorizedExpenses: 0,
+    pendingAI: dash.meta.pendingAICount || 0,
+    pct: 100,
+  };
+  const pct = Math.max(0, Math.min(100, Number(prog.pct) || 0));
+  const lbl = document.getElementById('aiProgressLabel');
+  const pctEl = document.getElementById('aiProgressPct');
+  const fill = document.getElementById('aiProgressFill');
+  if (lbl) {
+    lbl.textContent = prog.pendingAI === 0
+      ? `Categorizzazione completata ✓ (${prog.categorizedExpenses}/${prog.totalExpenses} uscite)`
+      : `Categorizzazione: ${prog.categorizedExpenses}/${prog.totalExpenses} uscite · ${prog.pendingAI} in attesa AI`;
+  }
+  if (pctEl) pctEl.textContent = `${pct}%`;
+  if (fill) {
+    fill.style.width = `${pct}%`;
+    fill.classList.toggle('done', prog.pendingAI === 0);
+  }
+}
+
+function renderCategoryProposals() {
+  const box = document.getElementById('categoryProposalsBox');
+  if (!box) return;
+  const proposals = (state.dashboard && state.dashboard.categoryProposals) || [];
+  if (proposals.length === 0) {
+    box.style.display = 'none';
+    box.innerHTML = '';
+    return;
+  }
+  box.style.display = 'block';
+  box.innerHTML = `
+    <div class="card-header">
+      <div>
+        <h2 class="card-title">Proposte Nuove Categorie AI (${proposals.length})</h2>
+        <p class="card-subtitle">Approva per creare la categoria personalizzata e riassignare i movimenti</p>
+      </div>
+    </div>
+    <div class="tx-list">
+      ${proposals.map((p) => `
+        <div class="proposal-item">
+          <div style="flex:1;min-width:200px;">
+            <strong style="font-size:13px;">${escapeHtml(p.nome)}</strong>
+            <p class="helper-text" style="margin-top:2px;">${escapeHtml(p.motivo || '')}</p>
+            ${p.esempi && p.esempi.length ? `<div class="tx-meta" style="margin-top:5px;">${p.esempi.map((ex) => `<span class="badge">${escapeHtml(ex)}</span>`).join('')}</div>` : ''}
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-primary btn-sm" type="button" data-prop-approve="${escapeHtml(p.id)}">Approva</button>
+            <button class="btn btn-secondary btn-sm" type="button" data-prop-reject="${escapeHtml(p.id)}">Rifiuta</button>
+          </div>
+        </div>
+      `).join('')}
+    </div>
+  `;
+
+  box.querySelectorAll('[data-prop-approve]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        const res = await resolveCategoryProposal(state.settings, {
+          id: btn.dataset.propApprove,
+          decision: 'approve',
+        });
+        state.dashboard = res.dashboard;
+        await loadReviewList({ resetPage: true });
+        renderAll();
+        showToast(`Categoria "${res.approvedName}" approvata (${res.updatedTx} mov.).`, 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  });
+
+  box.querySelectorAll('[data-prop-reject]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        const res = await resolveCategoryProposal(state.settings, {
+          id: btn.dataset.propReject,
+          decision: 'reject',
+        });
+        state.dashboard = res.dashboard;
+        renderAll();
+        showToast('Proposta rifiutata.', 'info');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  });
 }
 
 function renderSyncStatsBox(stats, targetEl) {
@@ -571,6 +1194,9 @@ function renderSyncStatsBox(stats, targetEl) {
   const trInfo = stats.trNonDepositSkipped > 0
     ? ` · Righe TR trading/interessi ignorate: <strong>${escapeHtml(String(stats.trNonDepositSkipped))}</strong>`
     : '';
+  const futInfo = (stats.futureVerified || stats.futureRemoved)
+    ? ` · Spese future verificate: <strong>${escapeHtml(String(stats.futureVerified || 0))}</strong>, rimosse: <strong>${escapeHtml(String(stats.futureRemoved || 0))}</strong>`
+    : '';
   targetEl.innerHTML = `
     <div class="sync-stats-grid">
       <div class="sync-stat"><span>File</span><strong>${escapeHtml(String(stats.filesProcessed || 0))}</strong></div>
@@ -581,7 +1207,7 @@ function renderSyncStatsBox(stats, targetEl) {
     <p class="helper-text" style="margin-top:8px;">
       Duplicati saltati: <strong>${escapeHtml(String(stats.duplicatesSkipped || 0))}</strong> ·
       In attesa AI: <strong>${escapeHtml(String(stats.pendingAI || 0))}</strong> ·
-      Report AI: <strong>${stats.reportGenerated ? 'Generato' : 'No'}</strong>${trInfo}
+      Report AI: <strong>${stats.reportGenerated ? 'Generato' : 'No'}</strong>${trInfo}${futInfo}
     </p>
     ${warns}
   `;
@@ -598,11 +1224,32 @@ function renderSyncView() {
       : `${dash.meta.totalTransactions} movimenti in storico`;
   }
 
+  renderAiProgressBar();
+  renderCategoryProposals();
   renderSyncStatsBox(dash.meta.lastSyncStats, document.getElementById('syncFeedbackBox'));
 
+  const counts = dash.meta.counts || {
+    pendingAI: dash.meta.pendingAICount || 0,
+    verifica: dash.meta.verificaOnlyCount || 0,
+    ai: 0,
+    total: dash.meta.totalTransactions || 0,
+  };
+  const labelMap = {
+    pending: `In attesa AI (${counts.pendingAI})`,
+    verifica: `Solo Verifica (${counts.verifica})`,
+    ai: `Da AI (${counts.ai})`,
+    all: `Tutti (${counts.total})`,
+  };
   document.querySelectorAll('[data-review-filter]').forEach((b) => {
-    b.classList.toggle('active', b.dataset.reviewFilter === state.ui.reviewFilter);
+    const k = b.dataset.reviewFilter;
+    if (labelMap[k]) b.textContent = labelMap[k];
+    b.classList.toggle('active', k === state.ui.reviewFilter);
   });
+
+  const moreWrap = document.getElementById('reviewLoadMoreWrap');
+  if (moreWrap) {
+    moreWrap.style.display = state.reviewItems.length < state.reviewTotal ? 'block' : 'none';
+  }
 
   const listEl = document.getElementById('reviewList');
   if (!listEl) return;
@@ -612,6 +1259,7 @@ function renderSyncView() {
     return;
   }
 
+  const allCats = activeAllCategories();
   listEl.innerHTML = state.reviewItems.map((tx) => {
     const flagBadge = tx.Flag_Verifica === 'Verifica'
       ? '<span class="badge verifica">Verifica</span>'
@@ -621,7 +1269,7 @@ function renderSyncView() {
           ? '<span class="badge verifica">Da cat.</span>'
           : (tx.Fonte_Categoria === 'Manuale' ? '<span class="badge manuale">Manuale</span>' : '')));
 
-    const opts = ALL_CATEGORIES.map((c) =>
+    const opts = allCats.map((c) =>
       `<option value="${escapeHtml(c)}" ${c === tx.Categoria ? 'selected' : ''}>${escapeHtml(c)}</option>`
     ).join('');
 
@@ -684,22 +1332,32 @@ function switchTab(tab) {
   if (tab === 'silos') {
     renderSilosView();
     setTimeout(resizeAllCharts, 40);
+  } else if (tab === 'analisi') {
+    loadDetailAccountData();
   } else if (tab === 'contanti') {
     loadRecentCash();
   } else if (tab === 'sync') {
-    loadReviewList();
+    loadReviewList({ resetPage: true });
   }
 }
 
-async function loadReviewList() {
+async function loadReviewList({ resetPage = false } = {}) {
   try {
+    if (resetPage) state.reviewPage = 1;
     const res = await fetchTransactions(state.settings, {
-      filter: state.ui.reviewFilter,
+      filter: state.ui.reviewFilter || 'pending',
       search: state.reviewSearch,
-      page: 1,
-      pageSize: 60,
+      page: state.reviewPage,
+      pageSize: state.reviewPageSize,
     });
-    state.reviewItems = res.items || [];
+    if (state.reviewPage === 1) {
+      state.reviewItems = res.items || [];
+    } else {
+      const seen = new Set(state.reviewItems.map((x) => x.ID_Hash));
+      (res.items || []).forEach((it) => {
+        if (!seen.has(it.ID_Hash)) state.reviewItems.push(it);
+      });
+    }
     state.reviewTotal = res.total || 0;
     renderSyncView();
   } catch (err) {
@@ -723,14 +1381,14 @@ async function loadAllData() {
   try {
     state.dashboard = await fetchDashboard(state.settings);
     renderAll();
-    await Promise.all([loadRecentCash(), loadReviewList()]);
+    await Promise.all([loadRecentCash(), loadReviewList({ resetPage: true }), loadDetailAccountData()]);
   } catch (err) {
     showToast(`Errore caricamento: ${err.message}`, 'error');
     if (state.settings.mode === 'live') {
-      // Fallback visivo chiaro alla Demo senza sovrascrivere le credenziali salvate
       const demoDash = await fetchDashboard({ mode: 'demo' });
       state.dashboard = demoDash;
       renderAll();
+      loadDetailAccountData();
     }
   }
 }
@@ -766,10 +1424,104 @@ function openSettingsModal() {
   document.getElementById('settingsModal').classList.add('open');
 }
 
+async function handleSendChatMessage(textOverride) {
+  if (state.chatSending) return;
+  const input = document.getElementById('aiChatInput');
+  const sendBtn = document.getElementById('aiChatSendBtn');
+  const message = String(textOverride !== undefined ? textOverride : (input ? input.value : '')).trim();
+  if (!message) return;
+  if (input && textOverride === undefined) input.value = '';
+
+  const historySnapshot = state.chatHistory.slice(-8).map((m) => ({ role: m.role, text: m.text }));
+  state.chatHistory.push({ role: 'user', text: message });
+  state.chatSending = true;
+  if (sendBtn) { sendBtn.disabled = true; sendBtn.textContent = '...'; }
+  renderAiChatMessages();
+
+  try {
+    const res = await sendAiChat(state.settings, {
+      message,
+      history: historySnapshot,
+      shareMode: state.ui.shareMode || '50',
+    });
+    const tok = (res.usage && res.usage.totalTokenCount) || 0;
+    state.chatHistory.push({ role: 'model', text: res.reply, tokens: tok, isDemo: Boolean(res.isDemo) });
+    if (state.chatHistory.length > 24) state.chatHistory = state.chatHistory.slice(-24);
+    if (res.tokenUsage && state.dashboard) {
+      state.dashboard.meta.tokenUsage = res.tokenUsage;
+      renderTokenUsageBar(res.tokenUsage);
+    }
+  } catch (err) {
+    state.chatHistory.push({ role: 'model', text: `Errore: ${err.message}` });
+    showToast(err.message, 'error');
+  } finally {
+    state.chatSending = false;
+    if (sendBtn) { sendBtn.disabled = false; sendBtn.textContent = 'Invia'; }
+    renderAiChatMessages();
+  }
+}
+
+async function runCategorizeAILoop() {
+  if (state.aiLoopRunning) return;
+  const btn = document.getElementById('categorizeAIBtn');
+  const stopBtn = document.getElementById('stopAIBtn');
+  state.aiLoopRunning = true;
+  state.aiStopRequested = false;
+  if (btn) { btn.disabled = true; btn.textContent = 'Categorizzazione...'; }
+  if (stopBtn) stopBtn.style.display = 'inline-flex';
+
+  let totalCat = 0;
+  let lastWarning = '';
+  try {
+    for (let step = 0; step < 30; step++) {
+      if (state.aiStopRequested) {
+        lastWarning = 'Interrotto dall’utente.';
+        break;
+      }
+      const res = await categorizePendingAI(state.settings, 1);
+      totalCat += res.categorized || 0;
+      if (res.dashboard) state.dashboard = res.dashboard;
+      renderHeader();
+      renderAiProgressBar();
+      renderCategoryProposals();
+      if (res.warning) lastWarning = res.warning;
+      if (!res.remaining || res.remaining <= 0) break;
+      if (!res.categorized || res.categorized <= 0) break;
+      if (res.warning && /errore/i.test(res.warning)) break;
+    }
+    await loadReviewList({ resetPage: true });
+    renderAll();
+    const rem = (state.dashboard && state.dashboard.meta.pendingAICount) || 0;
+    const msg = rem === 0
+      ? `Categorizzazione completata! (${totalCat} movimenti aggiornati)`
+      : `AI: ${totalCat} categorizzati (${rem} residui). ${lastWarning || ''}`.trim();
+    showToast(msg, rem === 0 ? 'success' : 'info');
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    state.aiLoopRunning = false;
+    state.aiStopRequested = false;
+    if (btn) { btn.disabled = false; btn.textContent = 'Categorizza residui AI'; }
+    if (stopBtn) stopBtn.style.display = 'none';
+  }
+}
+
 function bindEvents() {
   // Bottom Nav
   document.querySelectorAll('.nav-btn').forEach((btn) => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+
+  // Header shortcut Chat AI
+  document.getElementById('openChatBtn')?.addEventListener('click', () => {
+    state.ui.coachTab = 'chat';
+    saveUiPrefs(state.ui);
+    switchTab('analisi');
+    renderAnalisiView();
+    setTimeout(() => {
+      document.getElementById('aiCoachCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      document.getElementById('aiChatInput')?.focus();
+    }, 60);
   });
 
   // Switch 50% / 100%
@@ -778,10 +1530,11 @@ function bindEvents() {
       state.ui.shareMode = btn.dataset.share;
       saveUiPrefs(state.ui);
       renderAll();
+      loadDetailAccountData();
     });
   });
 
-  // Theme toggle rapido in header
+  // Theme toggle
   document.getElementById('themeToggleBtn')?.addEventListener('click', () => {
     const next = resolveTheme(state.ui.theme) === 'light' ? 'dark' : 'light';
     state.ui.theme = next;
@@ -789,7 +1542,6 @@ function bindEvents() {
     applyTheme({ redrawCharts: true });
   });
 
-  // Theme selector in Settings modal
   document.querySelectorAll('[data-theme-pref]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.ui.theme = btn.dataset.themePref;
@@ -812,7 +1564,7 @@ function bindEvents() {
     renderSilosView();
   });
 
-  // Period buttons (shared between Silos and Analisi)
+  // Period buttons (shared Silos & Analisi)
   document.querySelectorAll('[data-period]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.ui.period = btn.dataset.period;
@@ -821,13 +1573,22 @@ function bindEvents() {
     });
   });
 
-  // Explore toggle
+  // Explore toggle (flows / spending / income)
   document.querySelectorAll('[data-explore]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.ui.exploreMode = btn.dataset.explore;
       saveUiPrefs(state.ui);
       renderSilosView();
       setTimeout(resizeAllCharts, 40);
+    });
+  });
+
+  // Income filters
+  document.querySelectorAll('[data-income-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.ui.incomeFilter = btn.dataset.incomeFilter;
+      saveUiPrefs(state.ui);
+      renderIncomeSection(currentView());
     });
   });
 
@@ -847,22 +1608,87 @@ function bindEvents() {
     });
   });
 
-  // Horizon selector
-  document.querySelectorAll('[data-horizon]').forEach((btn) => {
+  // AI Coach Tabs (Report vs Chat)
+  document.querySelectorAll('[data-coach-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.ui.horizonMonths = Number(btn.dataset.horizon);
+      state.ui.coachTab = btn.dataset.coachTab;
       saveUiPrefs(state.ui);
       renderAnalisiView();
     });
   });
 
-  // Detail Account filter
+  document.querySelectorAll('[data-quick-prompt]').forEach((btn) => {
+    btn.addEventListener('click', () => handleSendChatMessage(btn.dataset.quickPrompt));
+  });
+
+  document.getElementById('aiChatForm')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    handleSendChatMessage();
+  });
+
+  // Projection horizon, target year & expected return
+  document.querySelectorAll('[data-horizon]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.ui.horizonMonths = Number(btn.dataset.horizon);
+      state.ui.projTargetYear = '';
+      saveUiPrefs(state.ui);
+      renderProjectionSection();
+    });
+  });
+
+  document.getElementById('projTargetYear')?.addEventListener('input', (e) => {
+    state.ui.projTargetYear = String(e.target.value || '').trim();
+    saveUiPrefs(state.ui);
+    renderProjectionSection();
+  });
+
+  document.getElementById('projExpectedReturn')?.addEventListener('input', (e) => {
+    const val = parseFloat(e.target.value);
+    state.ui.projExpectedReturn = Number.isFinite(val) ? val : 0;
+    saveUiPrefs(state.ui);
+    renderProjectionSection();
+  });
+
+  // Dettaglio Conti account, quick presets, calendar & category
   document.querySelectorAll('[data-detail-account]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.ui.detailAccount = btn.dataset.detailAccount;
       saveUiPrefs(state.ui);
-      renderAnalisiView();
+      loadDetailAccountData();
     });
+  });
+
+  document.querySelectorAll('#detailPresetBar [data-detail-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.ui.detailPreset = btn.dataset.detailPreset;
+      const r = resolveDetailDateRange();
+      state.ui.detailStartDate = r.startDate;
+      state.ui.detailEndDate = r.endDate;
+      saveUiPrefs(state.ui);
+      loadDetailAccountData();
+    });
+  });
+
+  document.getElementById('detailStartDate')?.addEventListener('change', (e) => {
+    state.ui.detailPreset = 'custom';
+    state.ui.detailStartDate = e.target.value;
+    if (!state.ui.detailEndDate) state.ui.detailEndDate = (state.dashboard && state.dashboard.meta.lastDate) || todayIso();
+    saveUiPrefs(state.ui);
+    loadDetailAccountData();
+  });
+
+  document.getElementById('detailEndDate')?.addEventListener('change', (e) => {
+    state.ui.detailPreset = 'custom';
+    state.ui.detailEndDate = e.target.value;
+    if (!state.ui.detailStartDate) state.ui.detailStartDate = (state.dashboard && state.dashboard.meta.earliestDate) || todayIso();
+    saveUiPrefs(state.ui);
+    loadDetailAccountData();
+  });
+
+  document.getElementById('detailCategorySelect')?.addEventListener('change', (e) => {
+    state.ui.detailCategory = e.target.value || 'all';
+    saveUiPrefs(state.ui);
+    loadDetailAccountData();
   });
 
   // Quick-Add Cash
@@ -891,7 +1717,7 @@ function bindEvents() {
       state.dashboard = res.dashboard;
       document.getElementById('cashAmount').value = '';
       document.getElementById('cashNote').value = '';
-      await loadRecentCash();
+      await Promise.all([loadRecentCash(), loadDetailAccountData()]);
       renderAll();
       showToast('Movimento contanti salvato.', 'success');
     } catch (err) {
@@ -916,7 +1742,7 @@ function bindEvents() {
       const res = await reconcileCashBalance(state.settings, payload);
       state.dashboard = res.dashboard;
       document.getElementById('reconcileCashTarget').value = '';
-      await loadRecentCash();
+      await Promise.all([loadRecentCash(), loadDetailAccountData()]);
       renderAll();
       if (Math.abs(res.adjusted || 0) < 0.01) {
         showToast('Saldo contanti già allineato.', 'info');
@@ -930,7 +1756,30 @@ function bindEvents() {
     }
   });
 
-  // Future Expenses CRUD
+  // Future Expenses CRUD & Sub-tabs
+  document.querySelectorAll('[data-future-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.ui.futureSubTab = btn.dataset.futureTab;
+      saveUiPrefs(state.ui);
+      renderContantiView();
+    });
+  });
+
+  document.getElementById('reconcileFutureBtn')?.addEventListener('click', async () => {
+    const btn = document.getElementById('reconcileFutureBtn');
+    btn.disabled = true;
+    try {
+      const res = await reconcileFutureExpenses(state.settings, false);
+      state.dashboard = res.dashboard;
+      renderAll();
+      showToast(`Verifica: ${res.verifiedCount} confermate, ${res.removedCount} stime rimosse, ${res.missedManualCount} manuali scadute.`, 'info');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   document.getElementById('futureCancelBtn')?.addEventListener('click', () => {
     document.getElementById('futureEditId').value = '';
     document.getElementById('futureForm').reset();
@@ -958,6 +1807,8 @@ function bindEvents() {
       document.getElementById('futureForm').reset();
       document.getElementById('futureSubmitBtn').textContent = 'Salva spesa futura';
       document.getElementById('futureCancelBtn').style.display = 'none';
+      state.ui.futureSubTab = 'confirmed';
+      saveUiPrefs(state.ui);
       renderAll();
       showToast('Spesa futura salvata.', 'success');
     } catch (err) {
@@ -976,7 +1827,7 @@ function bindEvents() {
     try {
       const res = await syncDrive(state.settings);
       state.dashboard = res.dashboard;
-      await Promise.all([loadReviewList(), loadRecentCash()]);
+      await Promise.all([loadReviewList({ resetPage: true }), loadRecentCash(), loadDetailAccountData()]);
       renderAll();
       showToast(`Sync completato: ${res.sync.imported} nuovi movimenti.`, 'success');
     } catch (err) {
@@ -987,20 +1838,9 @@ function bindEvents() {
     }
   });
 
-  document.getElementById('categorizeAIBtn')?.addEventListener('click', async () => {
-    const btn = document.getElementById('categorizeAIBtn');
-    btn.disabled = true;
-    try {
-      const res = await categorizePendingAI(state.settings);
-      state.dashboard = res.dashboard;
-      await loadReviewList();
-      renderAll();
-      showToast(`AI: ${res.categorized} movimenti categorizzati (${res.remaining} residui).`, 'success');
-    } catch (err) {
-      showToast(err.message, 'error');
-    } finally {
-      btn.disabled = false;
-    }
+  document.getElementById('categorizeAIBtn')?.addEventListener('click', runCategorizeAILoop);
+  document.getElementById('stopAIBtn')?.addEventListener('click', () => {
+    state.aiStopRequested = true;
   });
 
   document.getElementById('regenReportBtn')?.addEventListener('click', async () => {
@@ -1019,13 +1859,18 @@ function bindEvents() {
     }
   });
 
-  // Review Filters & Search
+  // Review Filters, Search & Pagination
   document.querySelectorAll('[data-review-filter]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.ui.reviewFilter = btn.dataset.reviewFilter;
       saveUiPrefs(state.ui);
-      loadReviewList();
+      loadReviewList({ resetPage: true });
     });
+  });
+
+  document.getElementById('reviewLoadMoreBtn')?.addEventListener('click', () => {
+    state.reviewPage++;
+    loadReviewList({ resetPage: false });
   });
 
   let searchTimer = null;
@@ -1033,7 +1878,7 @@ function bindEvents() {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
       state.reviewSearch = e.target.value;
-      loadReviewList();
+      loadReviewList({ resetPage: true });
     }, 220);
   });
 
@@ -1062,7 +1907,7 @@ function bindEvents() {
     status.textContent = 'Verifica...';
     try {
       const res = await pingBackend(url);
-      status.textContent = `OK (v${res.version || '2'})`;
+      status.textContent = `OK (v${res.version || '2.1'})`;
       status.style.color = 'var(--contanti)';
     } catch (err) {
       status.textContent = `Errore: ${err.message}`;
@@ -1082,7 +1927,6 @@ function bindEvents() {
     saveSettings(nextSettings);
 
     try {
-      // Evita di sovrascrivere i saldi Live del foglio Config con i valori precompilati della modalità Demo
       if (prevMode === nextSettings.mode) {
         const configPayload = {
           pac_capitale_iniziale: document.getElementById('cfgPacInit').value,
@@ -1105,6 +1949,7 @@ function bindEvents() {
 
   document.getElementById('resetDemoBtn')?.addEventListener('click', async () => {
     resetDemoState();
+    state.chatHistory = [];
     state.settings = { ...state.settings, mode: 'demo' };
     saveSettings(state.settings);
     document.getElementById('settingsModal').classList.remove('open');
@@ -1116,7 +1961,7 @@ function bindEvents() {
   const closeRuleModal = () => {
     document.getElementById('ruleModal').classList.remove('open');
     state.pendingRuleChange = null;
-    loadReviewList();
+    loadReviewList({ resetPage: false });
   };
   document.getElementById('closeRuleModalBtn')?.addEventListener('click', closeRuleModal);
   document.getElementById('ruleModal')?.addEventListener('click', (e) => {
@@ -1131,7 +1976,7 @@ function bindEvents() {
       state.dashboard = res.dashboard;
       document.getElementById('ruleModal').classList.remove('open');
       state.pendingRuleChange = null;
-      await loadReviewList();
+      await Promise.all([loadReviewList({ resetPage: false }), loadDetailAccountData()]);
       renderAll();
       showToast('Categoria aggiornata.', 'success');
     } catch (err) {
@@ -1157,7 +2002,7 @@ function bindEvents() {
       state.dashboard = res.dashboard;
       document.getElementById('ruleModal').classList.remove('open');
       state.pendingRuleChange = null;
-      await loadReviewList();
+      await Promise.all([loadReviewList({ resetPage: false }), loadDetailAccountData()]);
       renderAll();
       showToast(`Regola salvata (${res.updatedCount} movimenti aggiornati).`, 'success');
     } catch (err) {

@@ -12,7 +12,7 @@
  *   USER_CARD_LAST4, PARTNER_CARD_LAST4, USER_NAME_MATCH, PARTNER_NAME_MATCH
  */
 
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.1.0';
 const MAX_EXEC_MS = 230000; // Margine di sicurezza rispetto al limite di 6 min di Apps Script
 const GEMINI_CHUNK_SIZE = 60;
 
@@ -35,6 +35,7 @@ const HEADERS = {
   ],
   FUTURE: [
     'ID', 'Titolo', 'Importo', 'Data_Prevista', 'Ricorrenza', 'Note', 'Attiva',
+    'Origine', 'Stato', 'Pattern_Match', 'Conto_Previsto',
   ],
   REPORTS: [
     'ID', 'Data_Generazione', 'Periodo_Da', 'Periodo_A', 'Riepilogo', 'Consigli_JSON', 'Alert_AI_JSON',
@@ -47,6 +48,7 @@ const HEADERS = {
 const CATEGORIES_OUT = [
   'Supermercato',
   'Bar & Ristoranti',
+  'Casa',
   'Casa & Bollette',
   'Auto & Trasporti',
   'Shopping Online',
@@ -70,6 +72,15 @@ const CATEGORIES_INTERNAL = [
   'Prelievo Contanti',
 ];
 
+const DEFAULT_TOKEN_USAGE = {
+  total: 0,
+  input: 0,
+  output: 0,
+  bySource: { categorizzazione: 0, chat: 0, report: 0 },
+  calls: 0,
+  updatedAt: '',
+};
+
 const DEFAULT_CONFIG = [
   ['pac_capitale_iniziale', '0', 'Capitale già versato nel PAC / Conto Titoli prima dei file importati (EUR)'],
   ['contanti_iniziali', '0', 'Contanti posseduti prima dei file importati (EUR)'],
@@ -77,6 +88,10 @@ const DEFAULT_CONFIG = [
   ['override_saldo_revolut', '', 'Override manuale opzionale saldo Revolut (lasciare vuoto per calcolo automatico)'],
   ['ultimo_sync', '', 'Data/ora ISO ultimo sync da Google Drive'],
   ['ultimo_sync_stats', '', 'JSON statistiche ultimo sync'],
+  ['categorie_custom', '[]', 'JSON array categorie di spesa personalizzate approvate dall’utente'],
+  ['proposte_categorie_ai', '[]', 'JSON array proposte nuove categorie AI in attesa di conferma'],
+  ['stime_scartate', '[]', 'JSON array patternKey ricorrenti scartati nelle stime future'],
+  ['ai_token_usage', JSON.stringify(DEFAULT_TOKEN_USAGE), 'Statistiche cumulative token Gemini AI consumati'],
 ];
 
 /**
@@ -89,8 +104,10 @@ const DEFAULT_RULES = [
   ['R002', 'caseificio|pescheria|macelleria|fruttivendolo|ortofrutta|salumeria|alimentari|forno\\b|panificio|casa\\s+del\\s+pane|bottega\\s+del\\s+vino|enoteca|bifulco|minimarket', 'Supermercato', '', '', 'Default'],
   // Bar & Ristoranti
   ['R003', '\\bbar\\b|caffetteria|caf[eè]|pizzeria|trattoria|ristorante|osteria|bistrot|pub\\b|public\\s+h|burger|mcdonald|kfc|sushi|asian\\s+kitchen|kebab|poke|piadineria|focacceria|gelat|pasticceria|cornetter|autogrill|glovo|deliveroo|just\\s*eat|take\\s*away|cantina|terrazza|osteria|paninoteca', 'Bar & Ristoranti', '', '', 'Default'],
-  // Casa & Bollette
-  ['R004', 'octopus\\s*energy|enel|eni\\s*plenitude|a2a\\b|hera\\b|iren\\b|edison|acea\\b|sorgenia|illumia|ne\\s*n|acqua|abc\\s+napoli|tari\\b|affitto|condomini|ferramenta|leroy\\s*merlin|bricoman|brico|ikea|casalinghi|arredo|lavanderia|elettric|idraulic', 'Casa & Bollette', '', '', 'Default'],
+  // Casa (affitto / condominio)
+  ['R014', 'affitto|canone\\s*locazione|locatore|condomini|mutuo\\s*casa', 'Casa', '', '', 'Default'],
+  // Casa & Bollette (utenze e manutenzione)
+  ['R004', 'octopus\\s*energy|enel|eni\\s*plenitude|a2a\\b|hera\\b|iren\\b|edison|acea\\b|sorgenia|illumia|ne\\s*n|acqua|abc\\s+napoli|tari\\b|ferramenta|leroy\\s*merlin|bricoman|brico|ikea|casalinghi|arredo|lavanderia|elettric|idraulic', 'Casa & Bollette', '', '', 'Default'],
   ['R005', '\\btim\\b|iliad|vodafone|wind\\s*tre|windtre|fastweb|ho\\.?\\s*mobile|very\\s*mobile|kena|poste\\s*mobile|fibra|sky\\s+wifi', 'Casa & Bollette', '', '', 'Default'],
   // Auto & Trasporti
   ['R006', '\\beni\\b|\\besso\\b|\\bq8\\b|tamoil|ip\\s+italiana|flama\\s+petroli|petroli|carburant|benzina|gasolio|gpl|service\\s+station|parchegg|garage|sosta', 'Auto & Trasporti', '', '', 'Default'],
@@ -124,7 +141,97 @@ function getScriptConfig() {
     PARTNER_CARD_LAST4: (props.getProperty('PARTNER_CARD_LAST4') || '').trim(),
     USER_NAME_MATCH: (props.getProperty('USER_NAME_MATCH') || '').trim(),
     PARTNER_NAME_MATCH: (props.getProperty('PARTNER_NAME_MATCH') || '').trim(),
+    RENT_MATCH: (props.getProperty('RENT_MATCH') || '').trim(),
   };
+}
+
+function getCustomCategories(configMap) {
+  try {
+    const arr = JSON.parse(String((configMap && configMap.categorie_custom) || '[]'));
+    return Array.isArray(arr) ? arr.map((x) => String(x || '').trim()).filter(Boolean) : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function getActiveOutCategories(configMap) {
+  const seen = {};
+  const list = [];
+  CATEGORIES_OUT.concat(getCustomCategories(configMap)).forEach((c) => {
+    const clean = String(c || '').trim();
+    const key = clean.toLowerCase();
+    if (clean && !seen[key]) {
+      seen[key] = true;
+      list.push(clean);
+    }
+  });
+  return list;
+}
+
+function getCategoryProposals(configMap) {
+  try {
+    const arr = JSON.parse(String((configMap && configMap.proposte_categorie_ai) || '[]'));
+    return Array.isArray(arr) ? arr : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function getDismissedPredictions(configMap) {
+  try {
+    const arr = JSON.parse(String((configMap && configMap.stime_scartate) || '[]'));
+    return Array.isArray(arr) ? arr.map((x) => normalizeDesc(x)).filter(Boolean) : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function readTokenUsage(configMap) {
+  const base = {
+    total: 0,
+    input: 0,
+    output: 0,
+    bySource: { categorizzazione: 0, chat: 0, report: 0 },
+    calls: 0,
+    updatedAt: '',
+  };
+  try {
+    const raw = JSON.parse(String((configMap && configMap.ai_token_usage) || '{}'));
+    if (raw && typeof raw === 'object') {
+      base.total = Number(raw.total) || 0;
+      base.input = Number(raw.input) || 0;
+      base.output = Number(raw.output) || 0;
+      base.calls = Number(raw.calls) || 0;
+      base.updatedAt = String(raw.updatedAt || '');
+      if (raw.bySource && typeof raw.bySource === 'object') {
+        base.bySource.categorizzazione = Number(raw.bySource.categorizzazione) || 0;
+        base.bySource.chat = Number(raw.bySource.chat) || 0;
+        base.bySource.report = Number(raw.bySource.report) || 0;
+      }
+    }
+  } catch (_) {}
+  return base;
+}
+
+function recordTokenUsage(ss, source, usageMeta) {
+  if (!usageMeta) return readTokenUsage(readConfigMap(ss));
+  const inputTok = Number(usageMeta.promptTokenCount || usageMeta.inputTokens || 0) || 0;
+  const outputTok = Number(usageMeta.candidatesTokenCount || usageMeta.outputTokens || 0) || 0;
+  const totalTok = Number(usageMeta.totalTokenCount || (inputTok + outputTok) || 0) || 0;
+  const cfgMap = readConfigMap(ss);
+  const current = readTokenUsage(cfgMap);
+  current.input += inputTok;
+  current.output += outputTok;
+  current.total += totalTok;
+  if (current.bySource[source] !== undefined) {
+    current.bySource[source] += totalTok;
+  } else {
+    current.bySource[source] = totalTok;
+  }
+  current.calls += 1;
+  current.updatedAt = new Date().toISOString();
+  setConfigValues(ss, { ai_token_usage: JSON.stringify(current) });
+  return current;
 }
 
 function constantTimeEquals(a, b) {
@@ -241,12 +348,20 @@ function doPost(e) {
     switch (action) {
       case 'getDashboard':
         return jsonResponse(handleGetDashboard());
+      case 'getAccountDetail':
+        return jsonResponse(handleGetAccountDetail(payload));
       case 'syncDrive':
         return jsonResponse(handleSyncDrive());
       case 'categorizePendingAI':
-        return jsonResponse(handleCategorizePendingAI());
+        return jsonResponse(handleCategorizePendingAI(payload));
+      case 'resolveCategoryProposal':
+        return jsonResponse(handleResolveCategoryProposal(payload));
+      case 'addCustomCategory':
+        return jsonResponse(handleAddCustomCategory(payload));
       case 'generateWeeklyReport':
         return jsonResponse(handleGenerateWeeklyReport());
+      case 'aiChat':
+        return jsonResponse(handleAiChat(payload));
       case 'getTransactions':
         return jsonResponse(handleGetTransactions(payload));
       case 'addCashTransaction':
@@ -259,6 +374,12 @@ function doPost(e) {
         return jsonResponse(handleSaveFutureExpense(payload));
       case 'deleteFutureExpense':
         return jsonResponse(handleDeleteFutureExpense(payload));
+      case 'confirmPredictedExpense':
+        return jsonResponse(handleConfirmPredictedExpense(payload));
+      case 'dismissPredictedExpense':
+        return jsonResponse(handleDismissPredictedExpense(payload));
+      case 'reconcileFutureExpenses':
+        return jsonResponse(handleReconcileFutureExpenses(payload));
       case 'saveConfig':
         return jsonResponse(handleSaveConfig(payload));
       case 'deleteRule':
@@ -357,23 +478,60 @@ function readRules(ss) {
     }));
 }
 
+function ensureFutureHeaders(sheet) {
+  if (!sheet) return;
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, HEADERS.FUTURE.length).setValues([HEADERS.FUTURE]);
+    sheet.getRange(1, 1, 1, HEADERS.FUTURE.length).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+    return;
+  }
+  const existingHdr = sheet.getRange(1, 1, 1, HEADERS.FUTURE.length).getValues()[0];
+  let changed = false;
+  const merged = HEADERS.FUTURE.map((h, i) => {
+    const cur = String(existingHdr[i] || '').trim();
+    if (!cur) {
+      changed = true;
+      return h;
+    }
+    return cur;
+  });
+  if (changed) {
+    sheet.getRange(1, 1, 1, HEADERS.FUTURE.length).setValues([merged]);
+    sheet.getRange(1, 1, 1, HEADERS.FUTURE.length).setFontWeight('bold');
+  }
+}
+
+function normalizeRecurrence(raw) {
+  const s = String(raw || 'singola').trim().toLowerCase();
+  if (s === 'mensile' || s === 'bimestrale' || s === 'annuale') return s;
+  return 'singola';
+}
+
 function readFutureExpenses(ss) {
   const sheet = ss.getSheetByName(SHEET_NAMES.FUTURE);
+  ensureFutureHeaders(sheet);
   return readSheetObjects(sheet, HEADERS.FUTURE)
     .filter((r) => String(r.ID || '').trim() !== '')
     .map((r) => {
       const dt = parseDateFlexible(r.Data_Prevista);
       const attivaRaw = r.Attiva;
       const attiva = attivaRaw === '' ? true : (attivaRaw === true || String(attivaRaw).toLowerCase() !== 'false');
+      const origine = String(r.Origine || '').trim() || 'Manuale';
+      const stato = String(r.Stato || '').trim() || (attiva ? 'Confermata' : 'Avvenuta');
       return {
         _row: r._row,
         id: String(r.ID).trim(),
         titolo: String(r.Titolo || '').trim(),
         importo: round2(Math.abs(parseNumberEU(r.Importo))),
         dataPrevista: dt ? dt.isoDate : String(r.Data_Prevista || '').slice(0, 10),
-        ricorrenza: String(r.Ricorrenza || 'singola').toLowerCase() === 'annuale' ? 'annuale' : 'singola',
+        ricorrenza: normalizeRecurrence(r.Ricorrenza),
         note: String(r.Note || '').trim(),
         attiva: attiva,
+        origine: origine,
+        stato: stato,
+        patternMatch: String(r.Pattern_Match || '').trim(),
+        contoPrevisto: String(r.Conto_Previsto || '').trim(),
       };
     });
 }
@@ -786,6 +944,11 @@ function parseBbvaMatrix(matrix, rules, scriptCfg) {
         tx.Conto_Destinazione = 'Revolut';
         tx.Categoria = 'Giroconto Revolut';
         tx.Fonte_Categoria = 'Regola_BBVA';
+      } else if (scriptCfg.RENT_MATCH && matchesAnyName(kw + ' ' + mov + ' ' + obs, scriptCfg.RENT_MATCH)) {
+        tx.Tipo = 'Uscita';
+        tx.Categoria = 'Casa';
+        tx.Fonte_Categoria = 'Regola_Affitto';
+        tx.Flag_Verifica = '';
       } else {
         const rule = findRuleMatch(mov + ' ' + obs, rules);
         if (rule) {
@@ -818,9 +981,16 @@ function parseBbvaMatrix(matrix, rules, scriptCfg) {
         if (importo >= 250) tx.Flag_Verifica = 'Verifica';
       }
     } else if (importo < 0) {
-      const rule = findRuleMatch(kw + ' ' + mov + ' ' + obs, rules);
-      if (rule) {
-        applyRuleOverride(tx, rule);
+      if (scriptCfg.RENT_MATCH && matchesAnyName(kw + ' ' + mov + ' ' + obs, scriptCfg.RENT_MATCH)) {
+        tx.Tipo = 'Uscita';
+        tx.Categoria = 'Casa';
+        tx.Fonte_Categoria = 'Regola_Affitto';
+        tx.Flag_Verifica = '';
+      } else {
+        const rule = findRuleMatch(kw + ' ' + mov + ' ' + obs, rules);
+        if (rule) {
+          applyRuleOverride(tx, rule);
+        }
       }
     } else {
       tx.Tipo = 'Entrata';
@@ -953,9 +1123,14 @@ function parseRevolutCsv(csvText, rules, scriptCfg) {
       } else {
         tx.Tipo = 'Entrata_Rimborso';
         tx.Categoria = 'Rimborsi';
-        tx.Fonte_Categoria = 'Da_Categorizzare';
+        tx.Fonte_Categoria = 'Regola_Revolut';
         tx.Flag_Verifica = 'Verifica';
       }
+    } else if (scriptCfg.RENT_MATCH && matchesAnyName(desc, scriptCfg.RENT_MATCH)) {
+      tx.Tipo = 'Uscita';
+      tx.Categoria = 'Casa';
+      tx.Fonte_Categoria = 'Regola_Affitto';
+      tx.Flag_Verifica = '';
     } else {
       const rule = findRuleMatch(desc, rules);
       if (rule) {
@@ -1295,12 +1470,22 @@ function handleSyncDrive() {
 
   // Categorizzazione Livello 2 (Gemini batch a chunk)
   if (cfg.GEMINI_API_KEY && (Date.now() - startMs) < MAX_EXEC_MS - 30000) {
-    const aiRes = runGeminiCategorizationChunks(ss, cfg, startMs);
+    const aiRes = runGeminiCategorizationChunks(ss, cfg, startMs, 3);
     stats.categorizedByAI = aiRes.categorized;
     stats.pendingAI = aiRes.remaining;
+    stats.newProposals = aiRes.newProposals || 0;
     if (aiRes.warning) stats.warnings.push(aiRes.warning);
   } else {
     stats.pendingAI = countPendingAI(readTransactions(ss));
+  }
+
+  // Verifica/riconciliazione automatica spese future confermate
+  try {
+    const recRes = reconcileFutureExpenses(ss);
+    stats.futureVerified = recRes.verifiedCount;
+    stats.futureRemoved = recRes.removedCount;
+  } catch (recErr) {
+    stats.warnings.push('Verifica spese future: ' + (recErr && recErr.message ? recErr.message : String(recErr)));
   }
 
   // Resoconto settimanale AI automatico solo se ci sono nuovi movimenti importati
@@ -1326,14 +1511,14 @@ function handleSyncDrive() {
 }
 
 // ---------------------------------------------------------------------------
-// 9. Gemini AI — Categorizzazione a Chunk & Report Settimanale
+// 9. Gemini AI — Categorizzazione a Chunk, Proposte Categorie, Report & Chat
 // ---------------------------------------------------------------------------
 
 function countPendingAI(transactions) {
-  return transactions.filter((t) => t.Fonte_Categoria === 'Da_Categorizzare').length;
+  return transactions.filter((t) => t.Fonte_Categoria === 'Da_Categorizzare' && t.Importo_Netto < 0).length;
 }
 
-function callGeminiJson(cfg, prompt, temperature) {
+function callGeminiRaw(cfg, { prompt, contents, systemInstruction, temperature, responseMimeType }) {
   if (!cfg.GEMINI_API_KEY) {
     throw new Error('GEMINI_API_KEY non configurata nelle Script Properties.');
   }
@@ -1341,12 +1526,17 @@ function callGeminiJson(cfg, prompt, temperature) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cfg.GEMINI_API_KEY)}`;
 
   const reqBody = {
-    contents: [{ parts: [{ text: prompt }] }],
+    contents: contents || [{ parts: [{ text: String(prompt || '') }] }],
     generationConfig: {
-      responseMimeType: 'application/json',
       temperature: temperature === undefined ? 0.1 : temperature,
     },
   };
+  if (responseMimeType) {
+    reqBody.generationConfig.responseMimeType = responseMimeType;
+  }
+  if (systemInstruction) {
+    reqBody.systemInstruction = { parts: [{ text: String(systemInstruction) }] };
+  }
 
   const resp = UrlFetchApp.fetch(url, {
     method: 'post',
@@ -1358,7 +1548,7 @@ function callGeminiJson(cfg, prompt, temperature) {
   const code = resp.getResponseCode();
   const text = resp.getContentText();
   if (code < 200 || code >= 300) {
-    throw new Error(`Gemini API HTTP ${code}: ${text.slice(0, 200)}`);
+    throw new Error(`Gemini API HTTP ${code}: ${text.slice(0, 220)}`);
   }
 
   const data = JSON.parse(text);
@@ -1368,15 +1558,44 @@ function callGeminiJson(cfg, prompt, temperature) {
   if (!candidateText) {
     throw new Error('Risposta Gemini vuota.');
   }
-  return JSON.parse(candidateText);
+  return {
+    text: candidateText,
+    usage: data.usageMetadata || null,
+  };
 }
 
-function runGeminiCategorizationChunks(ss, cfg, startMs) {
+function callGeminiJson(cfg, prompt, temperature, opts) {
+  const raw = callGeminiRaw(cfg, {
+    prompt: prompt,
+    temperature: temperature === undefined ? 0.1 : temperature,
+    responseMimeType: 'application/json',
+  });
+  if (opts && opts.ss && opts.source && raw.usage) {
+    recordTokenUsage(opts.ss, opts.source, raw.usage);
+  }
+  return JSON.parse(raw.text);
+}
+
+function runGeminiCategorizationChunks(ss, cfg, startMs, maxChunks) {
   const txSheet = ss.getSheetByName(SHEET_NAMES.TX);
+  const configMap = readConfigMap(ss);
+  const activeCategories = getActiveOutCategories(configMap);
   const allTx = readTransactions(ss);
+  const expenseRows = allTx.filter((t) => t.Tipo === 'Uscita' && t.Importo_Netto < 0);
   const pending = allTx.filter((t) => t.Fonte_Categoria === 'Da_Categorizzare' && t.Importo_Netto < 0);
+
   if (pending.length === 0) {
-    return { categorized: 0, remaining: countPendingAI(allTx), warning: '' };
+    const totExp = expenseRows.length;
+    return {
+      categorized: 0,
+      remaining: 0,
+      totalExpenses: totExp,
+      categorizedExpenses: totExp,
+      pctComplete: 100,
+      newProposals: 0,
+      warning: '',
+      tokenUsage: readTokenUsage(configMap),
+    };
   }
 
   // Deduplica per descrizione normalizzata
@@ -1391,13 +1610,24 @@ function runGeminiCategorizationChunks(ss, cfg, startMs) {
 
   const keys = Object.keys(groupMap);
   const allowedSet = {};
-  CATEGORIES_OUT.forEach((c) => { allowedSet[c] = true; });
+  const allowedNormMap = {};
+  activeCategories.forEach((c) => {
+    allowedSet[c] = true;
+    allowedNormMap[normalizeDesc(c)] = c;
+  });
+  const existingProposals = getCategoryProposals(configMap);
+  const proposalNamesSet = {};
+  existingProposals.forEach((p) => { proposalNamesSet[normalizeDesc(p.nome)] = true; });
 
+  const limitChunks = maxChunks && maxChunks > 0 ? Math.floor(maxChunks) : 99;
+  let chunksRun = 0;
   let categorizedRows = 0;
-  let processedKeys = 0;
+  let dirtySheet = false;
+  let newProposalsCount = 0;
   let warning = '';
 
   for (let i = 0; i < keys.length; i += GEMINI_CHUNK_SIZE) {
+    if (chunksRun >= limitChunks) break;
     if ((Date.now() - startMs) >= MAX_EXEC_MS) {
       warning = 'Limite tempo raggiunto: premi "Categorizza residui AI" per completare.';
       break;
@@ -1408,61 +1638,156 @@ function runGeminiCategorizationChunks(ss, cfg, startMs) {
     const prompt = [
       'Sei un classificatore di spese bancarie personali italiane.',
       'Assegna a ciascuna voce ESATTAMENTE una categoria tra questa lista:',
-      JSON.stringify(CATEGORIES_OUT),
-      'Rispondi solo con un array JSON del formato: [{"id":0,"categoria":"Supermercato"}].',
-      'Se una voce è ambigua usa "Regali & Altro".',
+      JSON.stringify(activeCategories),
+      'Usa "Casa" per affitto, canone locazione, condominio, mutuo casa.',
+      'Usa "Casa & Bollette" per luce, gas, acqua, internet, telefonia, manutenzione casa.',
+      'SOLO se un gruppo di spese NON rientra chiaramente in nessuna categoria esistente, puoi proporre al massimo 2 nuove categorie brevi (max 2 parole) in "proposte_nuove_categorie", assegnando intanto una categoria esistente di fallback.',
+      'Rispondi SOLO con un oggetto JSON con questo formato:',
+      '{"assegnazioni":[{"id":0,"categoria":"Supermercato"}],"proposte_nuove_categorie":[{"nome":"Animali","motivo":"Spese veterinarie ricorrenti","ids":[3]}]}',
       'Voci da classificare:',
       JSON.stringify(items),
     ].join('\n');
 
     try {
-      const result = callGeminiJson(cfg, prompt, 0.1);
-      const list = Array.isArray(result) ? result : (result.items || result.results || []);
-      const updates = [];
+      const result = callGeminiJson(cfg, prompt, 0.1, { ss: ss, source: 'categorizzazione' });
+      const list = Array.isArray(result)
+        ? result
+        : (result.assegnazioni || result.items || result.results || []);
+      const proposals = (!Array.isArray(result) && Array.isArray(result.proposte_nuove_categorie))
+        ? result.proposte_nuove_categorie
+        : [];
 
+      const matchedChunkKeys = {};
       list.forEach((entry) => {
         const idx = Number(entry.id);
-        const cat = String(entry.categoria || '').trim();
-        if (!isNaN(idx) && chunkKeys[idx] && allowedSet[cat]) {
+        const rawCat = String(entry.categoria || '').trim();
+        const cat = allowedSet[rawCat] ? rawCat : allowedNormMap[normalizeDesc(rawCat)];
+        if (!isNaN(idx) && chunkKeys[idx] && cat) {
+          matchedChunkKeys[chunkKeys[idx]] = true;
           const group = groupMap[chunkKeys[idx]];
           group.rows.forEach((tx) => {
             tx.Categoria = cat;
             tx.Fonte_Categoria = 'AI';
             tx.Flag_Verifica = tx.Flag_Verifica || 'AI';
-            updates.push(tx);
+            categorizedRows++;
+            dirtySheet = true;
           });
         }
       });
 
-      // Scrittura batch per colonna Categoria / Fonte_Categoria / Flag_Verifica
-      updates.forEach((tx) => {
-        txSheet.getRange(tx._row, 13, 1, 3).setValues([[tx.Categoria, tx.Fonte_Categoria, tx.Flag_Verifica]]);
-        categorizedRows++;
+      // Fallback sicuro: se il chunk ha risposto, eventuali voci omesse o con categoria non valida passano a Regali & Altro con flag Verifica così il loop 0-100% non si blocca mai
+      if (list.length > 0) {
+        chunkKeys.forEach((ck) => {
+          if (matchedChunkKeys[ck]) return;
+          const group = groupMap[ck];
+          group.rows.forEach((tx) => {
+            tx.Categoria = 'Regali & Altro';
+            tx.Fonte_Categoria = 'AI';
+            tx.Flag_Verifica = 'Verifica';
+            categorizedRows++;
+            dirtySheet = true;
+          });
+        });
+      }
+
+      proposals.forEach((prop) => {
+        if (existingProposals.length >= 10) return;
+        const nome = String(prop.nome || '').trim().slice(0, 32);
+        const nomeKey = normalizeDesc(nome);
+        if (!nome || nome.length < 3 || allowedSet[nome] || proposalNamesSet[nomeKey]) return;
+        // Controlla anche case-insensitive contro categorie attive
+        const alreadyActive = activeCategories.some((c) => normalizeDesc(c) === nomeKey);
+        if (alreadyActive) return;
+
+        const propIds = Array.isArray(prop.ids) ? prop.ids : [];
+        const txHashes = [];
+        const esempi = [];
+        propIds.forEach((rawId) => {
+          const idx = Number(rawId);
+          if (!isNaN(idx) && chunkKeys[idx]) {
+            const g = groupMap[chunkKeys[idx]];
+            if (esempi.length < 4) esempi.push(g.sampleDesc);
+            g.rows.forEach((tx) => txHashes.push(tx.ID_Hash));
+          }
+        });
+        if (txHashes.length === 0) return;
+        existingProposals.push({
+          id: 'PROP_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+          nome: nome,
+          motivo: String(prop.motivo || 'Nuova categoria suggerita da AI').trim().slice(0, 140),
+          esempi: esempi,
+          txHashes: txHashes,
+          createdAt: todayIso(),
+        });
+        proposalNamesSet[nomeKey] = true;
+        newProposalsCount++;
       });
-      processedKeys += chunkKeys.length;
+
+      chunksRun++;
     } catch (err) {
       warning = 'Errore chunk Gemini: ' + (err && err.message ? err.message : String(err));
       break;
     }
   }
 
-  const remaining = countPendingAI(readTransactions(ss));
-  return { categorized: categorizedRows, remaining: remaining, warning: warning };
+  // Scrittura bulk singola su Foglio Transazioni (enorme speedup rispetto a loop riga-per-riga)
+  if (dirtySheet && allTx.length > 0) {
+    const lastRow = txSheet.getLastRow();
+    if (lastRow >= 2) {
+      const colRange = txSheet.getRange(2, 13, lastRow - 1, 3);
+      const colValues = colRange.getValues();
+      allTx.forEach((tx) => {
+        const arrIdx = tx._row - 2;
+        if (arrIdx >= 0 && arrIdx < colValues.length) {
+          colValues[arrIdx][0] = tx.Categoria;
+          colValues[arrIdx][1] = tx.Fonte_Categoria;
+          colValues[arrIdx][2] = tx.Flag_Verifica;
+        }
+      });
+      colRange.setValues(colValues);
+    }
+  }
+
+  if (newProposalsCount > 0) {
+    setConfigValues(ss, { proposte_categorie_ai: JSON.stringify(existingProposals.slice(0, 10)) });
+  }
+
+  const remaining = countPendingAI(allTx);
+  const totalExpenses = expenseRows.length;
+  const categorizedExpenses = Math.max(0, totalExpenses - remaining);
+  const pctComplete = totalExpenses > 0 ? Math.round((categorizedExpenses / totalExpenses) * 100) : 100;
+
+  return {
+    categorized: categorizedRows,
+    remaining: remaining,
+    totalExpenses: totalExpenses,
+    categorizedExpenses: categorizedExpenses,
+    pctComplete: pctComplete,
+    newProposals: newProposalsCount,
+    warning: warning,
+    tokenUsage: readTokenUsage(readConfigMap(ss)),
+  };
 }
 
-function handleCategorizePendingAI() {
+function handleCategorizePendingAI(payload) {
   const startMs = Date.now();
   const cfg = getScriptConfig();
   if (!cfg.GEMINI_API_KEY) {
     throw new Error('GEMINI_API_KEY non configurata nelle Script Properties.');
   }
+  const maxChunks = payload && payload.maxChunks ? Number(payload.maxChunks) : 2;
   const ss = getSpreadsheet();
-  const res = runGeminiCategorizationChunks(ss, cfg, startMs);
+  const res = runGeminiCategorizationChunks(ss, cfg, startMs, maxChunks);
   return {
     ok: true,
     categorized: res.categorized,
     remaining: res.remaining,
+    totalExpenses: res.totalExpenses,
+    categorizedExpenses: res.categorizedExpenses,
+    pctComplete: res.pctComplete,
+    newProposals: res.newProposals,
     warning: res.warning,
+    tokenUsage: res.tokenUsage,
     dashboard: buildDashboardResponse(ss).dashboard,
   };
 }
@@ -1491,13 +1816,14 @@ function generateAndSaveWeeklyReport(ss, cfg) {
   const prompt = [
     'Sei un financial coach personale pragmatico, diretto e sintetico.',
     'Analizza i seguenti dati aggregati settimanali (tutti in EUR, vista personale 50% Revolut; il PAC è solo capitale versato senza rendimenti).',
+    'Non segnalare l’affitto ricorrente in categoria "Casa" come spesa anomala.',
     'Rispondi SOLO con un oggetto JSON con questa struttura esatta:',
     '{"riepilogo":"2-3 frasi concrete con numeri","consigli":["max 3 consigli pratici e specifici"],"alert_ai":["eventuali note sintetiche su categorie in sforamento o spese anomale"]}',
     'Dati:',
     JSON.stringify(summaryInput),
   ].join('\n');
 
-  const aiObj = callGeminiJson(cfg, prompt, 0.35);
+  const aiObj = callGeminiJson(cfg, prompt, 0.35, { ss: ss, source: 'report' });
   const report = {
     id: 'REP_' + Date.now(),
     dataGenerazione: new Date().toISOString().replace('T', ' ').slice(0, 19),
@@ -1576,9 +1902,14 @@ function handleGetTransactions(payload) {
     txs = txs.filter((t) => t.Conto === account);
   }
   if (filter === 'review') {
-    txs = txs.filter((t) => t.Flag_Verifica === 'Verifica' || t.Flag_Verifica === 'AI' || t.Fonte_Categoria === 'AI' || t.Fonte_Categoria === 'Da_Categorizzare');
+    txs = txs.filter((t) =>
+      t.Flag_Verifica === 'Verifica' ||
+      t.Flag_Verifica === 'AI' ||
+      t.Fonte_Categoria === 'AI' ||
+      (t.Fonte_Categoria === 'Da_Categorizzare' && t.Importo_Netto < 0)
+    );
   } else if (filter === 'pending') {
-    txs = txs.filter((t) => t.Fonte_Categoria === 'Da_Categorizzare');
+    txs = txs.filter((t) => t.Fonte_Categoria === 'Da_Categorizzare' && t.Importo_Netto < 0);
   } else if (filter === 'ai') {
     txs = txs.filter((t) => t.Fonte_Categoria === 'AI');
   } else if (filter === 'verifica') {
@@ -1798,12 +2129,17 @@ function handleUpdateTransaction(payload) {
 function handleSaveFutureExpense(payload) {
   const ss = getSpreadsheet();
   const sheet = ss.getSheetByName(SHEET_NAMES.FUTURE);
+  ensureFutureHeaders(sheet);
   const titolo = String(payload.titolo || '').trim();
   const importo = round2(Math.abs(parseNumberEU(payload.importo)));
   const parsedDate = parseDateFlexible(payload.dataPrevista || todayIso());
-  const ricorrenza = String(payload.ricorrenza || 'singola').toLowerCase() === 'annuale' ? 'annuale' : 'singola';
+  const ricorrenza = normalizeRecurrence(payload.ricorrenza);
   const note = String(payload.note || '').trim();
   const attiva = payload.attiva === undefined ? true : Boolean(payload.attiva);
+  const origine = String(payload.origine || '').trim() || 'Manuale';
+  const stato = String(payload.stato || '').trim() || (attiva ? 'Confermata' : 'Avvenuta');
+  const patternMatch = String(payload.patternMatch || '').trim();
+  const contoPrevisto = String(payload.contoPrevisto || '').trim();
 
   if (!titolo) throw new Error('Inserisci un titolo per la spesa futura.');
   if (importo <= 0) throw new Error('Inserisci un importo valido.');
@@ -1814,14 +2150,27 @@ function handleSaveFutureExpense(payload) {
     const existing = readFutureExpenses(ss).find((x) => x.id === id);
     if (existing) {
       sheet.getRange(existing._row, 1, 1, HEADERS.FUTURE.length).setValues([[
-        id, titolo, importo, parsedDate.isoDate, ricorrenza, note, attiva,
+        id,
+        titolo,
+        importo,
+        parsedDate.isoDate,
+        ricorrenza,
+        note,
+        attiva,
+        payload.origine !== undefined ? origine : existing.origine,
+        payload.stato !== undefined ? stato : existing.stato,
+        payload.patternMatch !== undefined ? patternMatch : existing.patternMatch,
+        payload.contoPrevisto !== undefined ? contoPrevisto : existing.contoPrevisto,
       ]]);
       return { ok: true, id: id, dashboard: buildDashboardResponse(ss).dashboard };
     }
   }
 
   const newId = 'SF_' + Date.now();
-  sheet.appendRow([newId, titolo, importo, parsedDate.isoDate, ricorrenza, note, attiva]);
+  sheet.appendRow([
+    newId, titolo, importo, parsedDate.isoDate, ricorrenza, note, attiva,
+    origine, stato, patternMatch, contoPrevisto,
+  ]);
   return { ok: true, id: newId, dashboard: buildDashboardResponse(ss).dashboard };
 }
 
@@ -1833,6 +2182,550 @@ function handleDeleteFutureExpense(payload) {
     ss.getSheetByName(SHEET_NAMES.FUTURE).deleteRow(existing._row);
   }
   return { ok: true, dashboard: buildDashboardResponse(ss).dashboard };
+}
+
+function handleConfirmPredictedExpense(payload) {
+  const ss = getSpreadsheet();
+  const sheet = ss.getSheetByName(SHEET_NAMES.FUTURE);
+  ensureFutureHeaders(sheet);
+  const titolo = String(payload.titolo || '').trim();
+  const importo = round2(Math.abs(parseNumberEU(payload.importo)));
+  const parsedDate = parseDateFlexible(payload.dataPrevista || todayIso());
+  const ricorrenza = normalizeRecurrence(payload.ricorrenza || 'mensile');
+  const patternMatch = String(payload.patternKey || payload.patternMatch || normalizeDesc(titolo)).trim();
+  const contoPrevisto = String(payload.account || payload.contoPrevisto || '').trim();
+  const note = String(payload.note || ('Stima confermata da storico (' + (payload.category || 'Spesa ricorrente') + ')')).trim();
+
+  if (!titolo || importo <= 0 || !parsedDate) {
+    throw new Error('Dati stima incompleti (titolo, importo o data mancanti).');
+  }
+
+  // Evita duplicati sulla stessa chiave ricorrente
+  const existing = readFutureExpenses(ss).find((x) =>
+    x.stato !== 'Scartata' && normalizeDesc(x.patternMatch || x.titolo) === normalizeDesc(patternMatch)
+  );
+  if (existing) {
+    return { ok: true, id: existing.id, dashboard: buildDashboardResponse(ss).dashboard };
+  }
+
+  const newId = 'SF_AUTO_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
+  sheet.appendRow([
+    newId, titolo, importo, parsedDate.isoDate, ricorrenza, note, true,
+    'Stima_Auto', 'Confermata', patternMatch, contoPrevisto,
+  ]);
+  return { ok: true, id: newId, dashboard: buildDashboardResponse(ss).dashboard };
+}
+
+function handleDismissPredictedExpense(payload) {
+  const ss = getSpreadsheet();
+  const patternKey = normalizeDesc(payload.patternKey || '');
+  if (!patternKey) throw new Error('patternKey mancante.');
+  const cfgMap = readConfigMap(ss);
+  const dismissed = getDismissedPredictions(cfgMap);
+  if (dismissed.indexOf(patternKey) === -1) {
+    dismissed.push(patternKey);
+    setConfigValues(ss, { stime_scartate: JSON.stringify(dismissed) });
+  }
+  return { ok: true, dashboard: buildDashboardResponse(ss).dashboard };
+}
+
+function reconcileFutureExpenses(ss, opts) {
+  const sheet = ss.getSheetByName(SHEET_NAMES.FUTURE);
+  ensureFutureHeaders(sheet);
+  const futureList = readFutureExpenses(ss);
+  const allTx = readTransactions(ss);
+  const bankTx = allTx.filter((t) => t.Conto === 'BBVA' || t.Conto === 'Revolut');
+  if (bankTx.length === 0 || futureList.length === 0) {
+    return { verifiedCount: 0, removedCount: 0, missedManualCount: 0 };
+  }
+
+  const refDate = bankTx.reduce((maxD, t) => (t.Data > maxD ? t.Data : maxD), '');
+  if (!refDate) return { verifiedCount: 0, removedCount: 0, missedManualCount: 0 };
+
+  const autoDeleteManual = Boolean(opts && opts.autoDeleteManual);
+  const rowsToDelete = [];
+  let verifiedCount = 0;
+  let removedCount = 0;
+  let missedManualCount = 0;
+
+  futureList.forEach((f) => {
+    if (f.attiva === false || f.stato !== 'Confermata' || !f.dataPrevista) return;
+    if (refDate < addDaysIso(f.dataPrevista, 3)) return;
+
+    const winStart = addDaysIso(f.dataPrevista, -4);
+    const winEnd = addDaysIso(f.dataPrevista, 4);
+    const patNorm = normalizeDesc(f.patternMatch || f.titolo);
+    const titleTokens = normalizeDesc(f.titolo).split(/\s+/).filter((w) => w.length >= 4);
+    const tolerance = Math.max(5, round2(f.importo * 0.15));
+
+    const match = allTx.find((t) => {
+      if (t.Tipo !== 'Uscita') return false;
+      if (t.Data < winStart || t.Data > winEnd) return false;
+      if (f.contoPrevisto && t.Conto !== f.contoPrevisto) return false;
+      const amtAbs = Math.abs(t.Importo_Netto);
+      const amtMatch = Math.abs(amtAbs - f.importo) <= tolerance ||
+        (t.Conto === 'Revolut' && Math.abs(round2(amtAbs * 0.5) - f.importo) <= tolerance);
+      if (!amtMatch) return false;
+
+      const dNorm = normalizeDesc(t.Descrizione);
+      if (f.patternMatch) {
+        return dNorm.indexOf(patNorm) !== -1 || patNorm.indexOf(dNorm) !== -1;
+      }
+      if (dNorm.indexOf(patNorm) !== -1) return true;
+      return titleTokens.some((tok) => dNorm.indexOf(tok) !== -1);
+    });
+
+    if (match) {
+      const cleanNote = String(f.note || '').replace(/\s*·?\s*✓\s*(Verificata|Avvenuta).*$/i, '').trim();
+      if (f.ricorrenza === 'mensile' || f.ricorrenza === 'bimestrale' || f.ricorrenza === 'annuale') {
+        const stepMonths = f.ricorrenza === 'mensile' ? 1 : (f.ricorrenza === 'bimestrale' ? 2 : 12);
+        let nextDate = addMonthsIso(f.dataPrevista, stepMonths);
+        let guard = 0;
+        while (nextDate <= refDate && guard < 24) {
+          nextDate = addMonthsIso(nextDate, stepMonths);
+          guard++;
+        }
+        const nextNote = [cleanNote, '✓ Verificata il ' + match.Data].filter(Boolean).join(' · ');
+        sheet.getRange(f._row, 4, 1, 6).setValues([[
+          nextDate, f.ricorrenza, nextNote, true, f.origine, 'Confermata',
+        ]]);
+      } else {
+        const nextNote = [cleanNote, '✓ Avvenuta il ' + match.Data].filter(Boolean).join(' · ');
+        sheet.getRange(f._row, 6, 1, 4).setValues([[
+          nextNote, false, f.origine, 'Avvenuta',
+        ]]);
+      }
+      verifiedCount++;
+    } else {
+      if (f.origine === 'Stima_Auto' || autoDeleteManual) {
+        rowsToDelete.push(f._row);
+        removedCount++;
+      } else {
+        missedManualCount++;
+      }
+    }
+  });
+
+  // Cancella in ordine decrescente di riga per evitare shift degli indici
+  rowsToDelete.sort((a, b) => b - a).forEach((rowIdx) => {
+    sheet.deleteRow(rowIdx);
+  });
+
+  return { verifiedCount: verifiedCount, removedCount: removedCount, missedManualCount: missedManualCount };
+}
+
+function handleReconcileFutureExpenses(payload) {
+  const ss = getSpreadsheet();
+  const res = reconcileFutureExpenses(ss, { autoDeleteManual: Boolean(payload && payload.autoDeleteManual) });
+  return {
+    ok: true,
+    verifiedCount: res.verifiedCount,
+    removedCount: res.removedCount,
+    missedManualCount: res.missedManualCount,
+    dashboard: buildDashboardResponse(ss).dashboard,
+  };
+}
+
+function handleAddCustomCategory(payload) {
+  const ss = getSpreadsheet();
+  const name = String(payload.name || '').trim().slice(0, 32);
+  if (!name || name.length < 2) throw new Error('Nome categoria non valido.');
+  const cfgMap = readConfigMap(ss);
+  const custom = getCustomCategories(cfgMap);
+  const exists = getActiveOutCategories(cfgMap).some((c) => normalizeDesc(c) === normalizeDesc(name));
+  if (!exists) {
+    custom.push(name);
+    setConfigValues(ss, { categorie_custom: JSON.stringify(custom) });
+  }
+  return { ok: true, name: name, dashboard: buildDashboardResponse(ss).dashboard };
+}
+
+function handleResolveCategoryProposal(payload) {
+  const ss = getSpreadsheet();
+  const id = String(payload.id || '').trim();
+  const decision = String(payload.decision || '').trim().toLowerCase();
+  const cfgMap = readConfigMap(ss);
+  const proposals = getCategoryProposals(cfgMap);
+  const target = proposals.find((p) => p.id === id);
+  if (!target) throw new Error('Proposta categoria non trovata.');
+
+  let updatedTx = 0;
+  let approvedName = '';
+
+  if (decision === 'approve') {
+    approvedName = String(payload.customName || target.nome || '').trim().slice(0, 32);
+    if (!approvedName) throw new Error('Nome categoria non valido.');
+
+    const custom = getCustomCategories(cfgMap);
+    const exists = getActiveOutCategories(cfgMap).some((c) => normalizeDesc(c) === normalizeDesc(approvedName));
+    if (!exists) {
+      custom.push(approvedName);
+      setConfigValues(ss, { categorie_custom: JSON.stringify(custom) });
+    }
+
+    const hashSet = {};
+    (target.txHashes || []).forEach((h) => { hashSet[String(h)] = true; });
+    if (Object.keys(hashSet).length > 0) {
+      const txSheet = ss.getSheetByName(SHEET_NAMES.TX);
+      const allTx = readTransactions(ss);
+      const lastRow = txSheet.getLastRow();
+      if (lastRow >= 2) {
+        const colRange = txSheet.getRange(2, 13, lastRow - 1, 3);
+        const colValues = colRange.getValues();
+        let dirty = false;
+        allTx.forEach((tx) => {
+          if (hashSet[tx.ID_Hash]) {
+            const idx = tx._row - 2;
+            if (idx >= 0 && idx < colValues.length) {
+              colValues[idx][0] = approvedName;
+              colValues[idx][1] = 'AI_Approvata';
+              colValues[idx][2] = '';
+              dirty = true;
+              updatedTx++;
+            }
+          }
+        });
+        if (dirty) colRange.setValues(colValues);
+      }
+    }
+  }
+
+  const remainingProposals = proposals.filter((p) => p.id !== id);
+  setConfigValues(ss, { proposte_categorie_ai: JSON.stringify(remainingProposals) });
+
+  return {
+    ok: true,
+    decision: decision,
+    approvedName: approvedName,
+    updatedTx: updatedTx,
+    dashboard: buildDashboardResponse(ss).dashboard,
+  };
+}
+
+function handleGetAccountDetail(payload) {
+  const ss = getSpreadsheet();
+  const allTx = readTransactions(ss);
+  const configMap = readConfigMap(ss);
+  const cashInit = round2(parseNumberEU(configMap.contanti_iniziali || 0));
+  const sortedAll = allTx.slice().sort((a, b) => String(a.Timestamp || a.Data).localeCompare(String(b.Timestamp || b.Data)));
+  const earliestDate = sortedAll.length > 0 ? sortedAll[0].Data : todayIso();
+  const lastDate = sortedAll.length > 0 ? sortedAll[sortedAll.length - 1].Data : todayIso();
+
+  const startIso = payload.startDate ? String(payload.startDate).slice(0, 10) : earliestDate;
+  const endIso = payload.endDate ? String(payload.endDate).slice(0, 10) : lastDate;
+  const account = String(payload.account || 'all');
+  const category = String(payload.category || 'all');
+  const shareMode = String(payload.shareMode || '50') === '100' ? '100' : '50';
+  const revFactor = shareMode === '50' ? 0.5 : 1.0;
+
+  const bbvaTxAll = sortedAll.filter((t) => t.Conto === 'BBVA');
+  const revTxAll = sortedAll.filter((t) => t.Conto === 'Revolut');
+  const cashEvents = [];
+  sortedAll.forEach((t) => {
+    if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'Contanti') {
+      cashEvents.push({ Data: t.Data, Timestamp: t.Timestamp, _cashDelta: Math.abs(t.Importo_Lordo) });
+    } else if (t.Conto === 'Contanti') {
+      cashEvents.push({ Data: t.Data, Timestamp: t.Timestamp, _cashDelta: t.Importo_Netto });
+    }
+  });
+
+  const bbvaDaily = computeAccountDailySeries(bbvaTxAll, startIso, endIso, false, 0);
+  const revDaily = computeAccountDailySeries(revTxAll, startIso, endIso, false, 0);
+  const cashDaily = computeAccountDailySeries(cashEvents, startIso, endIso, true, cashInit);
+
+  let avgBalance = 0;
+  if (account === 'BBVA') avgBalance = bbvaDaily.avgBalance;
+  else if (account === 'Revolut') avgBalance = round2(revDaily.avgBalance * revFactor);
+  else if (account === 'Contanti') avgBalance = cashDaily.avgBalance;
+  else {
+    let sum = 0;
+    let days = 0;
+    for (let ms = parseIsoToUtcMs(startIso); ms <= parseIsoToUtcMs(endIso); ms += 86400000) {
+      const iso = msToIsoUtc(ms);
+      if (bbvaDaily.dailyMap[iso] === undefined && revDaily.dailyMap[iso] === undefined) continue;
+      sum += (bbvaDaily.dailyMap[iso] || 0)
+        + ((revDaily.dailyMap[iso] || 0) * revFactor)
+        + (cashDaily.dailyMap[iso] !== undefined ? cashDaily.dailyMap[iso] : cashInit);
+      days++;
+    }
+    avgBalance = days > 0 ? round2(sum / days) : 0;
+  }
+
+  const perAccountNet = {
+    BBVA: { gross: 0, refunds: 0, net: 0, count: 0 },
+    Revolut: { gross: 0, refunds: 0, net: 0, count: 0 },
+    Contanti: { gross: 0, refunds: 0, net: 0, count: 0 },
+  };
+
+  let grossExpenses = 0;
+  let refunds = 0;
+  let txCount = 0;
+  const catMap = {};
+  const matchingTx = [];
+
+  sortedAll.forEach((t) => {
+    if (t.Data < startIso || t.Data > endIso) return;
+    if (t.Tipo === 'Versamento_PAC' || t.Tipo === 'Giroconto_In' || t.Tipo === 'Entrata_Partner' || t.Tipo === 'Entrata_AltraCarta') return;
+    const factor = t.Conto === 'Revolut' ? revFactor : 1.0;
+
+    if (t.Tipo === 'Entrata_Rimborso' || (t.Tipo === 'Entrata' && t.Categoria === 'Rimborsi')) {
+      const refAmt = round2(Math.abs(t.Importo_Netto) * factor);
+      if (category === 'all') {
+        if (perAccountNet[t.Conto]) {
+          perAccountNet[t.Conto].refunds = round2(perAccountNet[t.Conto].refunds + refAmt);
+        }
+        if (account === 'all' || t.Conto === account) {
+          refunds = round2(refunds + refAmt);
+        }
+      }
+      return;
+    }
+
+    let effAmt = 0;
+    let effCat = t.Categoria;
+    if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'Contanti' && t.Costo > 0) {
+      effAmt = round2(t.Costo * factor);
+      effCat = 'Regali & Altro';
+    } else if (t.Tipo === 'Uscita') {
+      effAmt = round2(Math.abs(t.Importo_Netto) * factor);
+    } else {
+      return;
+    }
+
+    if (category === 'all' || effCat === category) {
+      if (perAccountNet[t.Conto]) {
+        perAccountNet[t.Conto].gross = round2(perAccountNet[t.Conto].gross + effAmt);
+        perAccountNet[t.Conto].count++;
+      }
+    }
+
+    if (account !== 'all' && t.Conto !== account) return;
+    catMap[effCat] = round2((catMap[effCat] || 0) + effAmt);
+
+    if (category !== 'all' && effCat !== category) return;
+    grossExpenses = round2(grossExpenses + effAmt);
+    txCount++;
+    matchingTx.push({
+      id: t.ID_Hash,
+      date: t.Data,
+      desc: t.Descrizione,
+      account: t.Conto,
+      category: effCat,
+      amount: effAmt,
+    });
+  });
+
+  ['BBVA', 'Revolut', 'Contanti'].forEach((k) => {
+    perAccountNet[k].net = round2(Math.max(0, perAccountNet[k].gross - perAccountNet[k].refunds));
+  });
+
+  const netExpenses = round2(Math.max(0, grossExpenses - refunds));
+  const totalCatRef = Object.keys(catMap).reduce((s, k) => s + catMap[k], 0);
+  const categories = Object.keys(catMap)
+    .map((k) => ({ name: k, amount: catMap[k], pct: totalCatRef > 0 ? round2((catMap[k] / totalCatRef) * 100) : 0 }))
+    .sort((a, b) => b.amount - a.amount);
+
+  const topExpenses = matchingTx.slice().sort((a, b) => b.amount - a.amount).slice(0, 15);
+  const transactions = matchingTx.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 100);
+
+  return {
+    ok: true,
+    detail: {
+      startDate: startIso,
+      endDate: endIso,
+      account: account,
+      category: category,
+      shareMode: shareMode,
+      avgBalance: avgBalance,
+      grossExpenses: grossExpenses,
+      refunds: refunds,
+      netExpenses: netExpenses,
+      txCount: txCount,
+      perAccountNet: perAccountNet,
+      categories: categories,
+      topExpenses: topExpenses,
+      transactions: transactions,
+    },
+  };
+}
+
+function buildAiChatContext(allTx, analytics, shareMode, userMessage) {
+  const mode = String(shareMode) === '100' ? '100' : '50';
+  const revFactor = mode === '50' ? 0.5 : 1.0;
+  const sortedDesc = allTx.slice().sort((a, b) => String(b.Timestamp || b.Data).localeCompare(String(a.Timestamp || a.Data)));
+
+  // Spese nette per anno e per conto
+  const yearlyByAccount = {};
+  const merchantTotals = {};
+  sortedDesc.forEach((t) => {
+    const yr = String(t.Data || '').slice(0, 4);
+    if (!yr) return;
+    if (!yearlyByAccount[yr]) {
+      yearlyByAccount[yr] = {
+        BBVA: { gross: 0, refunds: 0, net: 0 },
+        Revolut: { gross: 0, refunds: 0, net: 0 },
+        Contanti: { gross: 0, refunds: 0, net: 0 },
+      };
+    }
+    const factor = t.Conto === 'Revolut' ? revFactor : 1.0;
+    if (t.Tipo === 'Entrata_Rimborso' || (t.Tipo === 'Entrata' && t.Categoria === 'Rimborsi')) {
+      if (yearlyByAccount[yr][t.Conto]) {
+        yearlyByAccount[yr][t.Conto].refunds = round2(yearlyByAccount[yr][t.Conto].refunds + Math.abs(t.Importo_Netto) * factor);
+      }
+    } else if (t.Tipo === 'Uscita') {
+      const amt = round2(Math.abs(t.Importo_Netto) * factor);
+      if (yearlyByAccount[yr][t.Conto]) {
+        yearlyByAccount[yr][t.Conto].gross = round2(yearlyByAccount[yr][t.Conto].gross + amt);
+      }
+      const mk = String(t.Descrizione || '').trim().slice(0, 40);
+      if (mk) {
+        if (!merchantTotals[mk]) merchantTotals[mk] = { desc: mk, count: 0, total: 0, category: t.Categoria };
+        merchantTotals[mk].count++;
+        merchantTotals[mk].total = round2(merchantTotals[mk].total + amt);
+      }
+    }
+  });
+  Object.keys(yearlyByAccount).forEach((yr) => {
+    ['BBVA', 'Revolut', 'Contanti'].forEach((acc) => {
+      const o = yearlyByAccount[yr][acc];
+      o.net = round2(Math.max(0, o.gross - o.refunds));
+    });
+  });
+
+  const topMerchants = Object.keys(merchantTotals)
+    .map((k) => merchantTotals[k])
+    .sort((a, b) => b.total - a.total)
+    .slice(0, 25);
+
+  // Match mirato per parole chiave, categoria o anno citati nella domanda
+  const msgNorm = normalizeDesc(userMessage || '');
+  const tokens = msgNorm.split(/[^a-z0-9àèéìòù]+/).filter((w) => w.length >= 3);
+  const yearMatches = msgNorm.match(/20\d{2}/g) || [];
+  const matchedTx = [];
+  if (tokens.length > 0 || yearMatches.length > 0) {
+    for (let i = 0; i < sortedDesc.length && matchedTx.length < 40; i++) {
+      const t = sortedDesc[i];
+      const hay = normalizeDesc([t.Descrizione, t.Categoria, t.Conto, t.Tipo].join(' '));
+      const yrHit = yearMatches.length > 0 && yearMatches.indexOf(String(t.Data || '').slice(0, 4)) !== -1;
+      const tokHit = tokens.some((tok) => hay.indexOf(tok) !== -1);
+      if (tokHit && (yearMatches.length === 0 || yrHit)) {
+        matchedTx.push({
+          d: t.Data,
+          c: t.Conto,
+          t: t.Tipo,
+          cat: t.Categoria,
+          desc: String(t.Descrizione || '').slice(0, 45),
+          eur: round2(t.Importo_Netto * (t.Conto === 'Revolut' ? revFactor : 1.0)),
+        });
+      }
+    }
+  }
+
+  const recentTx = sortedDesc.slice(0, 50).map((t) => ({
+    d: t.Data,
+    c: t.Conto,
+    t: t.Tipo,
+    cat: t.Categoria,
+    desc: String(t.Descrizione || '').slice(0, 45),
+    eur: round2(t.Importo_Netto * (t.Conto === 'Revolut' ? revFactor : 1.0)),
+  }));
+
+  const summaryViews = {};
+  ['3m', '6m', '12m', 'all'].forEach((pk) => {
+    const v = analytics.views[mode][pk];
+    summaryViews[pk] = {
+      startDate: v.startDate,
+      endDate: v.endDate,
+      kpis: v.kpis,
+      flows: { toRevolut: v.flows.toRevolut, toPac: v.flows.toPac, toCash: v.flows.toCash, bbvaDirectOut: v.flows.bbvaDirectOut },
+      categories: v.categories.slice(0, 12),
+    };
+  });
+
+  return {
+    vista_attiva: mode === '50' ? '50% personale (Revolut dimezzato, BBVA/Contanti 100%)' : '100% Coppia (Revolut intero)',
+    data_aggiornamento: analytics.meta.lastDate,
+    totale_movimenti: analytics.meta.totalTransactions,
+    silos_attuali: analytics.silosBase,
+    proiezione_base: analytics.projectionBase[mode],
+    kpi_periodi: summaryViews,
+    spese_nette_annuali_per_conto: yearlyByAccount,
+    spese_ricorrenti_rilevate: (analytics.predictedFutureExpenses || []).slice(0, 15).map((p) => ({
+      titolo: p.titolo,
+      cat: p.category,
+      conto: p.account,
+      ricorrenza: p.ricorrenza,
+      importo_eur: mode === '50' ? p.medianAmount50 : p.medianAmount100,
+      prossima_data: p.nextDate,
+    })),
+    spese_future_confermate: (analytics.futureExpenses || []).filter((f) => f.attiva !== false).slice(0, 20).map((f) => ({
+      titolo: f.titolo,
+      importo: f.importo,
+      data: f.dataPrevista,
+      ricorrenza: f.ricorrenza,
+      stato: f.stato,
+    })),
+    top_25_esercenti: topMerchants,
+    ultimi_50_movimenti: recentTx,
+    movimenti_match_richiesta: matchedTx,
+  };
+}
+
+function handleAiChat(payload) {
+  const cfg = getScriptConfig();
+  if (!cfg.GEMINI_API_KEY) {
+    throw new Error('GEMINI_API_KEY non configurata nelle Script Properties.');
+  }
+  const message = String(payload.message || '').trim();
+  if (!message) throw new Error('Scrivi una domanda prima di inviare.');
+  const shareMode = String(payload.shareMode || '50') === '100' ? '100' : '50';
+  const history = Array.isArray(payload.history) ? payload.history.slice(-8) : [];
+
+  const ss = getSpreadsheet();
+  const allTx = readTransactions(ss);
+  const configMap = readConfigMap(ss);
+  const futureExpenses = readFutureExpenses(ss);
+  const analytics = computeDashboardPayload(allTx, configMap, futureExpenses, [], [], null);
+  const contextObj = buildAiChatContext(allTx, analytics, shareMode, message);
+
+  const systemInstruction = [
+    'Sei l’assistente finanziario personale integrato nella PWA "Finanze Silos".',
+    'Architettura del sistema: 4 silos — BBVA (conto personale hub dove arrivano stipendio, 13ª/14ª, interessi), Revolut (conto cointestato 50/50 di coppia; in vista 50% ogni movimento e saldo Revolut è dimezzato), PAC / Conto Titoli Trade Republic (storicamente solo capitale versato, zero rendimenti salvo proiezioni manuali dell’utente), Contanti (prelievi ATM da BBVA/Revolut + movimenti manuali).',
+    'Regole contabili: i giroconti BBVA→Revolut, BBVA→PAC e i prelievi ATM NON sono spese (evitano doppi conteggi). Le spese nette sono Uscite reali minus Rimborsi. In vista 100% Coppia, il Savings Rate personale resta riferito alla quota 50% dell’utente.',
+    'Dati a tua disposizione: hai accesso ai saldi attuali, ai KPI su 3m/6m/12m/all, alle spese nette annuali per conto, alle categorie, ai top 25 esercenti, alle spese ricorrenti e future, agli ultimi 50 movimenti e fino a 40 movimenti filtrati sulla richiesta corrente. Non inventare cifre non presenti nel contesto: se manca un dettaglio storico molto vecchio, dichiaralo chiaramente.',
+    'Rispondi sempre in italiano, in modo chiaro, sintetico, pratico e con numeri precisi in EUR. Usa elenchi puntati brevi quando utile. Non includere mai IBAN o dati sensibili esterni.',
+    'CONTESTO FINANZIARIO ATTUALE (JSON):',
+    JSON.stringify(contextObj),
+  ].join('\n\n');
+
+  const contents = [];
+  history.forEach((turn) => {
+    const role = turn && turn.role === 'model' ? 'model' : 'user';
+    const txt = String((turn && turn.text) || '').trim();
+    if (txt) contents.push({ role: role, parts: [{ text: txt.slice(0, 2000) }] });
+  });
+  contents.push({ role: 'user', parts: [{ text: message.slice(0, 2000) }] });
+
+  const raw = callGeminiRaw(cfg, {
+    contents: contents,
+    systemInstruction: systemInstruction,
+    temperature: 0.35,
+  });
+
+  const tokenUsage = raw.usage
+    ? recordTokenUsage(ss, 'chat', raw.usage)
+    : readTokenUsage(configMap);
+
+  return {
+    ok: true,
+    reply: raw.text,
+    usage: raw.usage ? {
+      promptTokenCount: Number(raw.usage.promptTokenCount || 0),
+      candidatesTokenCount: Number(raw.usage.candidatesTokenCount || 0),
+      totalTokenCount: Number(raw.usage.totalTokenCount || 0),
+    } : { promptTokenCount: 0, candidatesTokenCount: 0, totalTokenCount: 0 },
+    tokenUsage: tokenUsage,
+  };
 }
 
 function handleSaveConfig(payload) {
@@ -2034,6 +2927,104 @@ function computeCanonicalPacTransfers(sortedAll) {
   return { canonicalEvents: canonicalEvents, pairedBbvaHashes: pairedBbvaHashes };
 }
 
+function detectRecurringPatterns(sortedAll) {
+  const groups = {};
+  sortedAll.forEach((t) => {
+    if (t.Tipo !== 'Uscita') return;
+    const key = normalizeDesc(t.Descrizione);
+    if (!key) return;
+    if (!groups[key]) groups[key] = [];
+    groups[key].push(t);
+  });
+
+  const recurringKeySet = {};
+  const patterns = [];
+  const lastGlobalDate = sortedAll.length > 0 ? sortedAll[sortedAll.length - 1].Data : todayIso();
+
+  Object.keys(groups).forEach((key) => {
+    const items = groups[key].slice().sort((a, b) => a.Data.localeCompare(b.Data));
+    const byMonth = {};
+    items.forEach((x) => {
+      const ym = x.Data.slice(0, 7);
+      if (!byMonth[ym]) byMonth[ym] = { sum: 0, maxTx: x };
+      const amt = Math.abs(x.Importo_Netto);
+      byMonth[ym].sum = round2(byMonth[ym].sum + amt);
+      if (amt >= Math.abs(byMonth[ym].maxTx.Importo_Netto)) byMonth[ym].maxTx = x;
+    });
+    const monthsKeys = Object.keys(byMonth).sort();
+    const monthsCount = monthsKeys.length;
+    const monthlyAmounts = monthsKeys.map((ym) => byMonth[ym].sum);
+    const med = median(monthlyAmounts);
+    if (med <= 0) return;
+
+    const minM = Math.min.apply(null, monthlyAmounts);
+    const maxM = Math.max.apply(null, monthlyAmounts);
+    const withinBandMonths = monthlyAmounts.filter((a) => a >= med * 0.55 && a <= med * 1.85).length;
+    const varianceOk = (minM > 0 && (maxM / minM) <= 2.2) || withinBandMonths >= 3;
+    const tightLargeRecurring = monthsCount >= 2 && med >= 300 && minM > 0 && (maxM / minM) <= 1.25;
+
+    if (!((monthsCount >= 3 && varianceOk) || tightLargeRecurring)) return;
+
+    recurringKeySet[key] = true;
+
+    const distinctDates = monthsKeys.map((ym) => byMonth[ym].maxTx.Data).sort();
+    let totalDays = 0;
+    let intervals = 0;
+    for (let i = 1; i < distinctDates.length; i++) {
+      const d = Math.round((parseIsoToUtcMs(distinctDates[i]) - parseIsoToUtcMs(distinctDates[i - 1])) / 86400000);
+      if (d >= 10) {
+        totalDays += d;
+        intervals++;
+      }
+    }
+    const avgIntervalDays = intervals > 0 ? Math.round(totalDays / intervals) : 30;
+    let ricorrenza = 'mensile';
+    let stepMonths = 1;
+    if (avgIntervalDays >= 300 && avgIntervalDays <= 420) {
+      ricorrenza = 'annuale';
+      stepMonths = 12;
+    } else if (avgIntervalDays >= 43 && avgIntervalDays <= 80) {
+      ricorrenza = 'bimestrale';
+      stepMonths = 2;
+    } else if (avgIntervalDays < 20) {
+      return;
+    }
+
+    const latest = byMonth[monthsKeys[monthsKeys.length - 1]].maxTx;
+    let nextDate = addMonthsIso(latest.Data, stepMonths);
+    let guard = 0;
+    while (nextDate <= lastGlobalDate && guard < 24) {
+      nextDate = addMonthsIso(nextDate, stepMonths);
+      guard++;
+    }
+
+    const accCounts = {};
+    items.forEach((x) => { accCounts[x.Conto] = (accCounts[x.Conto] || 0) + 1; });
+    const topAccount = Object.keys(accCounts).sort((a, b) => accCounts[b] - accCounts[a])[0] || latest.Conto;
+
+    if (med < 15 && latest.Categoria === 'Bar & Ristoranti') return;
+
+    patterns.push({
+      patternKey: key,
+      titolo: latest.Descrizione,
+      account: topAccount,
+      category: latest.Categoria,
+      rawMedianAmount: round2(med),
+      medianAmount50: round2(med * (topAccount === 'Revolut' ? 0.5 : 1.0)),
+      medianAmount100: round2(med),
+      count: items.length,
+      monthsCount: monthsCount,
+      avgIntervalDays: avgIntervalDays,
+      ricorrenza: ricorrenza,
+      lastDate: latest.Data,
+      nextDate: nextDate,
+    });
+  });
+
+  patterns.sort((a, b) => b.rawMedianAmount - a.rawMedianAmount);
+  return { recurringKeySet: recurringKeySet, patterns: patterns };
+}
+
 function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rules, lastSyncStats) {
   const pacInit = round2(parseNumberEU(configMap.pac_capitale_iniziale || 0));
   const cashInit = round2(parseNumberEU(configMap.contanti_iniziali || 0));
@@ -2051,13 +3042,16 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
   // Deduplica automatica BBVA <-> Trade Republic (zero doppi conteggi)
   const pacCanonical = computeCanonicalPacTransfers(sortedAll);
   const pacContribTotal = round2(pacCanonical.canonicalEvents.reduce((s, e) => s + e.amount, 0));
+  const recurringInfo = detectRecurringPatterns(sortedAll);
 
   // Saldi attuali dei 4 silos
   let bbvaTip = 0;
   let revTip = 0;
   const cashEvents = [];
+  const yearsMap = {};
 
   sortedAll.forEach((t) => {
+    if (t.Data && /^\d{4}/.test(t.Data)) yearsMap[t.Data.slice(0, 4)] = true;
     if (t.Conto === 'BBVA' && t.Saldo_Dopo !== null) bbvaTip = t.Saldo_Dopo;
     if (t.Conto === 'Revolut' && t.Saldo_Dopo !== null) revTip = t.Saldo_Dopo;
     if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'Contanti') {
@@ -2068,6 +3062,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     }
   });
 
+  const availableYears = Object.keys(yearsMap).sort().reverse();
   const bbvaBalance = overrideBbva !== null ? overrideBbva : round2(bbvaTip);
   const revFullBalance = overrideRev !== null ? overrideRev : round2(revTip);
   const pacBalance = round2(pacInit + pacContribTotal);
@@ -2090,10 +3085,29 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
   const revTxAll = sortedAll.filter((t) => t.Conto === 'Revolut');
   const latestYear = lastDate.slice(0, 4);
 
-  // Extra annuale (anno più recente nei dati)
+  // Extra annuale (anno più recente nei dati) + elenco completo entrate
   let extraAnnual13_14 = 0;
   let extraAnnualOther = 0;
+  const incomeItems = [];
+
   sortedAll.forEach((t) => {
+    if (t.Tipo === 'Entrata' || t.Tipo === 'Entrata_Rimborso') {
+      const isSalary = t.Tipo === 'Entrata' && t.Categoria === 'Stipendio Base';
+      const basePart = isSalary ? (salaryInfo.totalBaseByHash[t.ID_Hash] || t.Importo_Netto) : 0;
+      const extraPart = isSalary ? (salaryInfo.extraByHash[t.ID_Hash] || 0) : 0;
+      incomeItems.push({
+        id: t.ID_Hash,
+        date: t.Data,
+        account: t.Conto,
+        type: t.Tipo,
+        category: t.Categoria,
+        desc: t.Descrizione,
+        amount: round2(Math.abs(t.Importo_Netto)),
+        isSalary: isSalary,
+        basePart: round2(basePart),
+        extraPart: round2(extraPart),
+      });
+    }
     if (t.Data.slice(0, 4) !== latestYear) return;
     if (t.Tipo === 'Entrata' && t.Categoria === 'Stipendio Base') {
       extraAnnual13_14 = round2(extraAnnual13_14 + (salaryInfo.extraByHash[t.ID_Hash] || 0));
@@ -2101,6 +3115,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       extraAnnualOther = round2(extraAnnualOther + Math.max(0, t.Importo_Netto));
     }
   });
+  incomeItems.sort((a, b) => b.date.localeCompare(a.date));
   const extraAnnualTotal = round2(extraAnnual13_14 + extraAnnualOther);
 
   function buildPeriodView(shareMode, periodKey) {
@@ -2168,10 +3183,10 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     });
 
     const accountStats = {
-      all: { avgBalance: avgAll, expenses: 0, txCount: 0, categories: {}, topExpenses: [] },
-      BBVA: { avgBalance: bbvaDaily.avgBalance, expenses: 0, txCount: 0, categories: {}, topExpenses: [] },
-      Revolut: { avgBalance: round2(revDaily.avgBalance * revFactor), expenses: 0, txCount: 0, categories: {}, topExpenses: [] },
-      Contanti: { avgBalance: cashDaily.avgBalance, expenses: 0, txCount: 0, categories: {}, topExpenses: [] },
+      all: { avgBalance: avgAll, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
+      BBVA: { avgBalance: bbvaDaily.avgBalance, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
+      Revolut: { avgBalance: round2(revDaily.avgBalance * revFactor), expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
+      Contanti: { avgBalance: cashDaily.avgBalance, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
     };
 
     pTx.forEach((t) => {
@@ -2194,7 +3209,6 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
           const atmLordo = round2(Math.abs(t.Importo_Lordo));
           flowToCash = round2(flowToCash + atmLordo);
           m.toCash = round2(m.toCash + atmLordo);
-          // Se su Revolut c'è una commissione ATM separata (Costo > 0), contala come spesa bancaria
           if (t.Costo > 0) {
             const feeScaled = round2(t.Costo * factor);
             totalExpenses = round2(totalExpenses + feeScaled);
@@ -2214,6 +3228,8 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       if (t.Tipo === 'Entrata_Rimborso' || (t.Tipo === 'Entrata' && t.Categoria === 'Rimborsi')) {
         const refAmt = round2(Math.abs(t.Importo_Netto) * factor);
         totalRefunds = round2(totalRefunds + refAmt);
+        if (accountStats[t.Conto]) accountStats[t.Conto].refunds = round2(accountStats[t.Conto].refunds + refAmt);
+        accountStats.all.refunds = round2(accountStats.all.refunds + refAmt);
         return;
       }
 
@@ -2268,12 +3284,10 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     const netExpenses = round2(Math.max(0, totalExpenses - totalRefunds));
     const avgMonthlyExp = round2(netExpenses / monthsSpan);
     const avgMonthlyIncome = round2(totalIncome / monthsSpan);
-    const avgMonthlyPac = round2(flowToPac / monthsSpan);
     const savingsRate = totalIncome > 0 ? round2(((totalIncome - netExpenses) / totalIncome) * 100) : 0;
     const liquidity = shareMode === '50' ? silosBase.liquidity50 : silosBase.liquidity100;
     const runwayMonths = avgMonthlyExp > 0 ? round2(liquidity / avgMonthlyExp) : 0;
 
-    // Formatta categorie ordinate
     function formatCats(mapObj, totalRef) {
       return Object.keys(mapObj)
         .map((k) => ({
@@ -2286,17 +3300,16 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
 
     const categoriesSorted = formatCats(catMap, totalExpenses);
     ['all', 'BBVA', 'Revolut', 'Contanti'].forEach((k) => {
+      accountStats[k].netExpenses = round2(Math.max(0, accountStats[k].expenses - accountStats[k].refunds));
       accountStats[k].categories = formatCats(accountStats[k].categories, accountStats[k].expenses);
       accountStats[k].topExpenses.sort((a, b) => b.amount - a.amount);
       accountStats[k].topExpenses = accountStats[k].topExpenses.slice(0, 10);
     });
 
-    // Serie mensile flussi ordinata
     const monthlySeries = Object.keys(monthlyFlows)
       .sort()
       .map((ym) => monthlyFlows[ym]);
 
-    // Sankey: Entrate BBVA -> Revolut / PAC (da BBVA) / Contanti / Spese dirette BBVA / Resta in BBVA
     const bbvaInTotal = round2(
       pTx
         .filter((t) => t.Conto === 'BBVA' && t.Tipo === 'Entrata')
@@ -2311,7 +3324,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     if (bbvaDirectOut > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Spese dirette BBVA', value: bbvaDirectOut });
     if (bbvaRetained > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Risparmio su BBVA', value: bbvaRetained });
 
-    // Alert automatici: ultimi 7gg vs media settimanale ultime 8 settimane precedenti
+    // Alert automatici: esclude spese ricorrenti (es. affitto) e categoria Casa
     const weekStart = addDaysIso(lastDate, -6);
     const prev8Start = addDaysIso(weekStart, -56);
     const prev8End = addDaysIso(weekStart, -1);
@@ -2349,7 +3362,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       const avgW = round2((prev8ByCat[cat] || 0) / 8);
       const deltaPct = avgW > 0 ? round2(((w7 - avgW) / avgW) * 100) : (w7 > 0 ? 100 : 0);
       weeklyComparison.push({ category: cat, last7: w7, weeklyAvg8: avgW, deltaPct: deltaPct });
-      if (avgW > 0 && w7 >= 15 && deltaPct >= 25) {
+      if (avgW > 0 && w7 >= 15 && deltaPct >= 25 && cat !== 'Casa') {
         alerts.push({
           type: 'spike',
           severity: deltaPct >= 60 ? 'high' : 'medium',
@@ -2360,8 +3373,10 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     });
     weeklyComparison.sort((a, b) => b.last7 - a.last7);
 
-    // Alert spese singole anomale ultimi 14gg
+    // Alert spese singole anomale ultimi 14gg (sopprime ricorrenze come affitto e categoria Casa)
     recent14Tx.forEach(({ tx, amt }) => {
+      const pKey = normalizeDesc(tx.Descrizione);
+      if (recurringInfo.recurringKeySet[pKey] || tx.Categoria === 'Casa') return;
       const medCat = median(allAmountsByCat[tx.Categoria] || []);
       if (amt >= 100 && ((medCat > 0 && amt >= medCat * 2.5) || amt >= 250)) {
         alerts.push({
@@ -2404,11 +3419,13 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
         avgMonthlyExpenses: avgMonthlyExp,
         avgMonthlyIncome: avgMonthlyIncome,
         savingsRate: savingsRate,
+        personalSavingsRate: savingsRate,
         runwayMonths: runwayMonths,
       },
       flows: {
         toRevolut: flowToRevolut,
         toPac: flowToPac,
+        bbvaToPac: bbvaToPac,
         toCash: flowToCash,
         bbvaDirectOut: bbvaDirectOut,
         bbvaInTotal: bbvaInTotal,
@@ -2438,7 +3455,10 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     },
   };
 
-  // Base per proiezioni future (su ultimi 12m disponibili o intero storico)
+  ['3m', '6m', '12m', 'all'].forEach((pk) => {
+    views['100'][pk].kpis.personalSavingsRate = views['50'][pk].kpis.savingsRate;
+  });
+
   function buildProjectionBase(shareMode) {
     const v12 = views[shareMode]['12m'];
     const m = Math.max(1, v12.monthsSpan);
@@ -2455,11 +3475,30 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     };
   }
 
-  const pendingAICount = countPendingAI(sortedAll);
-  const reviewCount = sortedAll.filter(
-    (t) => t.Flag_Verifica === 'Verifica' || t.Flag_Verifica === 'AI' || t.Fonte_Categoria === 'AI' || t.Fonte_Categoria === 'Da_Categorizzare'
-  ).length;
+  // Stime ricorrenti non ancora confermate né scartate
+  const dismissedList = getDismissedPredictions(configMap);
+  const dismissedMap = {};
+  dismissedList.forEach((k) => { dismissedMap[k] = true; });
+  const confirmedPatterns = futureExpenses
+    .filter((f) => f.stato !== 'Scartata')
+    .map((f) => normalizeDesc(f.patternMatch || f.titolo))
+    .filter(Boolean);
+  const predictedFutureExpenses = recurringInfo.patterns.filter((p) => {
+    if (dismissedMap[p.patternKey]) return false;
+    return !confirmedPatterns.some((cp) => cp === p.patternKey || p.patternKey.indexOf(cp) !== -1 || cp.indexOf(p.patternKey) !== -1);
+  });
+
+  // Conteggi precisi categorizzazione (solo uscite)
+  const expenseRows = sortedAll.filter((t) => t.Tipo === 'Uscita' && t.Importo_Netto < 0);
+  const pendingAICount = expenseRows.filter((t) => t.Fonte_Categoria === 'Da_Categorizzare').length;
+  const totalExpensesCount = expenseRows.length;
+  const categorizedExpenses = Math.max(0, totalExpensesCount - pendingAICount);
+  const catPct = totalExpensesCount > 0 ? Math.round((categorizedExpenses / totalExpensesCount) * 100) : 100;
   const verificaOnlyCount = sortedAll.filter((t) => t.Flag_Verifica === 'Verifica').length;
+  const aiOnlyCount = sortedAll.filter((t) => t.Fonte_Categoria === 'AI').length;
+  const reviewCount = sortedAll.filter(
+    (t) => t.Flag_Verifica === 'Verifica' || t.Flag_Verifica === 'AI' || t.Fonte_Categoria === 'AI' || (t.Fonte_Categoria === 'Da_Categorizzare' && t.Importo_Netto < 0)
+  ).length;
 
   return {
     meta: {
@@ -2468,10 +3507,25 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       earliestDate: earliestDate,
       lastDate: lastDate,
       latestYear: latestYear,
+      availableYears: availableYears,
       totalTransactions: sortedAll.length,
       pendingAICount: pendingAICount,
       reviewCount: reviewCount,
       verificaOnlyCount: verificaOnlyCount,
+      counts: {
+        pendingAI: pendingAICount,
+        verifica: verificaOnlyCount,
+        ai: aiOnlyCount,
+        review: reviewCount,
+        total: sortedAll.length,
+      },
+      categorizationProgress: {
+        totalExpenses: totalExpensesCount,
+        categorizedExpenses: categorizedExpenses,
+        pendingAI: pendingAICount,
+        pct: catPct,
+      },
+      tokenUsage: readTokenUsage(configMap),
       lastSync: configMap.ultimo_sync || '',
       lastSyncStats: lastSyncStats || null,
     },
@@ -2487,6 +3541,10 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       override_saldo_bbva: configMap.override_saldo_bbva || '',
       override_saldo_revolut: configMap.override_saldo_revolut || '',
     },
+    customCategories: getCustomCategories(configMap),
+    categoryProposals: getCategoryProposals(configMap),
+    predictedFutureExpenses: predictedFutureExpenses,
+    incomeItems: incomeItems,
     futureExpenses: futureExpenses,
     reports: reports,
     rules: rules.map((r) => ({
@@ -2496,7 +3554,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       origine: r.origine,
     })),
     categories: {
-      out: CATEGORIES_OUT,
+      out: getActiveOutCategories(configMap),
       in: CATEGORIES_IN,
       internal: CATEGORIES_INTERNAL,
     },

@@ -1,6 +1,7 @@
 export const CATEGORIES_OUT = [
   'Supermercato',
   'Bar & Ristoranti',
+  'Casa',
   'Casa & Bollette',
   'Auto & Trasporti',
   'Shopping Online',
@@ -33,6 +34,7 @@ export const ALL_CATEGORIES = [
 export const CATEGORY_COLORS = {
   'Supermercato': '#34d399',
   'Bar & Ristoranti': '#fb923c',
+  'Casa': '#0ea5e9',
   'Casa & Bollette': '#38bdf8',
   'Auto & Trasporti': '#60a5fa',
   'Shopping Online': '#f5c451',
@@ -49,6 +51,16 @@ export const CATEGORY_COLORS = {
   'Extra (Interessi/Cashback)': '#34d399',
   'Rimborsi': '#94a3b8',
 };
+
+const EXTRA_PALETTE = ['#14b8a6', '#eab308', '#f97316', '#ec4899', '#22c55e', '#3b82f6', '#ef4444', '#64748b'];
+
+export function getCategoryColor(name) {
+  if (CATEGORY_COLORS[name]) return CATEGORY_COLORS[name];
+  let hash = 0;
+  const s = String(name || '');
+  for (let i = 0; i < s.length; i++) hash = ((hash << 5) - hash) + s.charCodeAt(i);
+  return EXTRA_PALETTE[Math.abs(hash) % EXTRA_PALETTE.length];
+}
 
 export const SILO_META = {
   bbva: {

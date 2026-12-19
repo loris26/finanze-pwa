@@ -150,7 +150,7 @@ export function createInitialDemoState() {
       Descrizione: 'Canone locazione mensile',
       Importo_Lordo: -rent,
       Saldo_Dopo: revSaldo,
-      Categoria: 'Casa & Bollette',
+      Categoria: 'Casa',
       Fonte_Categoria: 'Regola',
     });
 
@@ -378,6 +378,25 @@ export function createInitialDemoState() {
       override_saldo_bbva: '',
       override_saldo_revolut: '',
       ultimo_sync: '2026-12-14T20:15:00.000Z',
+      categorie_custom: '[]',
+      proposte_categorie_ai: JSON.stringify([
+        {
+          id: 'PROP_DEMO_1',
+          nome: 'Animali Domestici',
+          motivo: 'Esempio di proposta AI: se hai spese ricorrenti per animali puoi approvarla.',
+          esempi: ['Esercente Locale Demo SRL'],
+          txHashes: [],
+        },
+      ]),
+      stime_scartate: '[]',
+      ai_token_usage: JSON.stringify({
+        total: 4280,
+        input: 3120,
+        output: 1160,
+        bySource: { categorizzazione: 2450, chat: 620, report: 1210 },
+        calls: 5,
+        updatedAt: '2026-12-14T20:16:00.000Z',
+      }),
       ultimo_sync_stats: JSON.stringify({
         filesProcessed: 2,
         fileNames: ['demo_bbva.xlsx', 'demo_revolut.csv'],
@@ -400,6 +419,10 @@ export function createInitialDemoState() {
         ricorrenza: 'annuale',
         note: 'Rinnovo annuale RC + furto/incendio',
         attiva: true,
+        origine: 'Manuale',
+        stato: 'Confermata',
+        patternMatch: '',
+        contoPrevisto: 'BBVA',
       },
       {
         id: 'SF_DEMO_2',
@@ -409,6 +432,10 @@ export function createInitialDemoState() {
         ricorrenza: 'singola',
         note: 'Manutenzione programmata',
         attiva: true,
+        origine: 'Manuale',
+        stato: 'Confermata',
+        patternMatch: '',
+        contoPrevisto: 'Revolut',
       },
       {
         id: 'SF_DEMO_3',
@@ -418,6 +445,10 @@ export function createInitialDemoState() {
         ricorrenza: 'singola',
         note: 'Quota personale stimata voli e alloggio',
         attiva: true,
+        origine: 'Manuale',
+        stato: 'Confermata',
+        patternMatch: '',
+        contoPrevisto: 'Revolut',
       },
     ],
     reports: [
@@ -465,7 +496,8 @@ export function createInitialDemoState() {
     rules: [
       { id: 'R_D1', pattern: 'supermercato verde|bottega alimentari', categoria: 'Supermercato', origine: 'Default' },
       { id: 'R_D2', pattern: 'caffè|trattoria|bistrot', categoria: 'Bar & Ristoranti', origine: 'Default' },
-      { id: 'R_D3', pattern: 'fornitore energia|canone locazione', categoria: 'Casa & Bollette', origine: 'Default' },
+      { id: 'R_D3', pattern: 'fornitore energia', categoria: 'Casa & Bollette', origine: 'Default' },
+      { id: 'R_D3B', pattern: 'canone locazione|affitto', categoria: 'Casa', origine: 'Default' },
       { id: 'R_D4', pattern: 'carburante|trasporti urbani', categoria: 'Auto & Trasporti', origine: 'Default' },
     ],
   };

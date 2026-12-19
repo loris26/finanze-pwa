@@ -157,10 +157,26 @@ export function loadUiPrefs() {
     categoryChartType: 'donut',
     privacyMode: false,
     horizonMonths: 12,
+    projExpectedReturn: 0,
+    projTargetYear: '',
     detailAccount: 'all',
-    reviewFilter: 'review',
+    detailPreset: '12m',
+    detailCategory: 'all',
+    detailStartDate: '',
+    detailEndDate: '',
+    incomeFilter: 'all',
+    futureSubTab: 'confirmed',
+    coachTab: 'report',
+    reviewFilter: 'pending',
     theme: 'dark',
   });
+}
+
+export function formatTokenCount(n) {
+  const num = Number(n) || 0;
+  if (num >= 1000000) return `${(num / 1000000).toFixed(2).replace('.', ',')}M`;
+  if (num >= 1000) return `${(num / 1000).toFixed(1).replace('.', ',')}k`;
+  return String(Math.round(num));
 }
 
 export function saveUiPrefs(prefs) {

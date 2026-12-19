@@ -58,6 +58,7 @@ In Apps Script vai su **Impostazioni progetto** (icona ⚙️ a sinistra) → sc
 | `PARTNER_CARD_LAST4` | Consigliata | `5678` | Ultime 4 cifre della carta della tua partner usata per ricaricare Revolut |
 | `USER_NAME_MATCH` | Consigliata | `MARIO ROSSI` | Testo (o più testi separati da virgola) per riconoscere i tuoi bonifici/ricariche verso Revolut |
 | `PARTNER_NAME_MATCH` | Consigliata | `ANNA BIANCHI` | Testo (o più testi separati da virgola) per riconoscere i versamenti della tua partner su Revolut |
+| `RENT_MATCH` | Opzionale | `LOCATORE CASA, AFFITTO` | Parole chiave (separate da virgola) per classificare automaticamente l'affitto nella categoria **`Casa`** ed escluderlo dagli alert |
 
 > **Come organizzare la cartella Drive:** puoi caricare i file direttamente nella cartella `DRIVE_FOLDER_ID` oppure in sottocartelle dedicate (es. `bbva/`, `revolut/` e `Trade republic/`). Lo script riconosce automaticamente i file `.xlsx`/`.xls` di **BBVA**, `.csv` di **Revolut** e `.csv` di **Trade Republic** (`Esportazione operazioni.csv`, importando **solo** i versamenti/prelievi di capitale con deduplica automatica rispetto ai bonifici BBVA e ignorando interessi, dividendi e ordini di trading). Dopo l'importazione riuscita, i file originali vengono spostati nella sottocartella **`Archivio`** (creandola se non esiste).
 
@@ -84,6 +85,18 @@ In Apps Script vai su **Impostazioni progetto** (icona ⚙️ a sinistra) → sc
 
 ---
 
+## Novità v2.1
+
+- **Dettaglio Conti con calendario custom:** selettore rapido (`3G`, `7G`, `1M`, `3M`, `6M`, `12M`, `Tutto`), pulsanti anno dinamici, calendario `Da` / `A`, filtro categoria e confronto immediato **Spese nette per conto** (`BBVA` · `Revolut` · `Contanti`).
+- **Esploratore Entrate:** vista dedicata in *Silos & Flussi* con filtri `Tutte`, `Solo Stipendio`, `Escludi Stipendio`, `Extra & Interessi` e `Rimborsi`.
+- **Categoria `Casa` e soppressione falsi alert:** le spese ricorrenti rilevate (es. affitto mensile) e la categoria `Casa` non generano alert `"Spesa elevata"`.
+- **Stime spese future & verifica automatica:** rileva ricorrenze storiche (`mensile`/`bimestrale`/`annuale`), permette di confermarle o scartarle nella scheda *Stime da confermare* e durante il sync verifica se si sono verificate (aggiornando la data o rimuovendo stime mancate).
+- **Categorizzazione AI con barra 0–100% e proposte categorie:** esecuzione automatica a chunk con barra di avanzamento live, scrittura batch veloce su Sheets e proposte di nuove categorie da approvare/rifiutare manualmente.
+- **Prospetto Futuro esteso:** anno obiettivo libero (es. `2037`) e campo opzionale **rendimento annuo atteso PAC (%)** (accetta anche valori negativi; `0%` = solo capitale versato), con formula esplicita del flusso liquido mensile.
+- **Chat AI & barra token:** scheda *Chat AI* in *Analisi* (RAG compatto sui tuoi dati aggregati e movimenti filtrati) e barra fissa in basso con i **token Gemini consumati** divisi tra categorizzazione, chat e report.
+
+---
+
 ## Primo Sync Domenicale e Verifica
 
 1. Carica i file scaricati dalle banche nella cartella Google Drive (es. `bbva/`, `revolut/` e `Trade republic/`).
@@ -92,10 +105,10 @@ In Apps Script vai su **Impostazioni progetto** (icona ⚙️ a sinistra) → sc
    - File processati (spostati in `Archivio`)
    - Nuovi movimenti importati e duplicati saltati
    - Righe `OPERAZIONE ANNULLATA` di Revolut scartate automaticamente e righe trading/interessi Trade Republic ignorate
-   - Movimenti categorizzati da AI e stato del report settimanale
+   - Movimenti categorizzati da AI, spese future verificate e stato del report settimanale
 4. Per allineare i contanti al portafoglio reale senza ricostruire ogni vecchia spesa, usa **`Allinea saldo reale contanti`** nella scheda **Quick-Add**.
-5. Se dopo il primo import corposo dovessero restare voci in attesa di AI, premi **`Categorizza residui AI`** fino a esaurirle (i chunk proteggono dal timeout di Apps Script).
-6. Apri il filtro **`Solo Verifica`** in **Revisione Rapida Categorie**: controlla eventuali bonifici con causale generica (es. `Nessuno`) o ricariche da altre carte non configurate. Cambiando la categoria di un movimento (incluso `Versamento PAC` o `Giroconto Revolut`), l'app ti propone di salvare una **regola permanente** nel foglio `Regole` così le domeniche successive saranno automatiche.
+5. Se dopo il primo import corposo dovessero restare voci in attesa di AI, premi **`Categorizza residui AI`**: l'app avanzerà automaticamente chunk dopo chunk aggiornando la barra **0–100%** (con pulsante **Ferma** per interrompere in sicurezza).
+6. Controlla eventuali **Proposte nuove categorie AI** in cima alla scheda Sync e il filtro **`Solo Verifica`** in **Revisione Rapida Categorie**: cambiando la categoria di un movimento (incluso `Versamento PAC`, `Giroconto Revolut` o `Casa`), l'app ti propone di salvare una **regola permanente** nel foglio `Regole` così le domeniche successive saranno automatiche.
 
 ---
 

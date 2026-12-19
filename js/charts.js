@@ -1,4 +1,4 @@
-import { CATEGORY_COLORS } from './constants.js';
+import { getCategoryColor } from './constants.js';
 import { escapeHtml, formatEur, formatMonthLabel, formatPct } from './utils.js';
 
 const chartInstances = new Map();
@@ -286,7 +286,7 @@ export function renderCategoriesChart(el, categories, chartType, privacyMode) {
         barMaxWidth: 18,
         data: revCats.map((c) => ({
           value: c.amount,
-          itemStyle: { color: CATEGORY_COLORS[c.name] || '#94a3b8', borderRadius: [0, 6, 6, 0] },
+          itemStyle: { color: getCategoryColor(c.name), borderRadius: [0, 6, 6, 0] },
         })),
         label: {
           show: true,
@@ -336,7 +336,7 @@ export function renderCategoriesChart(el, categories, chartType, privacyMode) {
       data: categories.map((c) => ({
         name: c.name,
         value: c.amount,
-        itemStyle: { color: CATEGORY_COLORS[c.name] || '#94a3b8' },
+        itemStyle: { color: getCategoryColor(c.name) },
       })),
     }],
     graphic: [{
@@ -366,6 +366,61 @@ export function renderCategoriesChart(el, categories, chartType, privacyMode) {
           top: 14,
         },
       ],
+    }],
+  }, true);
+}
+
+export function renderIncomeBarChart(el, monthlySeries, privacyMode) {
+  const chart = ensureInstance(el);
+  if (!chart) {
+    el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline.</div>';
+    return;
+  }
+  if (!monthlySeries || monthlySeries.length === 0) {
+    chart.clear();
+    return;
+  }
+  const t = getChartTheme();
+  const labels = monthlySeries.map((m) => formatMonthLabel(m.month));
+  const vals = monthlySeries.map((m) => m.amount);
+
+  chart.setOption({
+    backgroundColor: 'transparent',
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow' },
+      backgroundColor: t.tooltipBg,
+      borderColor: t.tooltipBorder,
+      textStyle: { color: t.tooltipText, fontFamily: 'Plus Jakarta Sans, sans-serif', fontSize: 12 },
+      formatter: (params) => {
+        const p = params[0];
+        return `<div><div style="color:${t.tooltipSub};font-size:11px;">${escapeHtml(p?.axisValue || '')}</div>
+          <strong style="font-family:JetBrains Mono,monospace;">${escapeHtml(moneyExactLabel(p?.value || 0, privacyMode))}</strong></div>`;
+      },
+    },
+    grid: { top: 14, left: 8, right: 8, bottom: 24, containLabel: true },
+    xAxis: {
+      type: 'category',
+      data: labels,
+      axisLine: { lineStyle: { color: t.axisLine } },
+      axisTick: { show: false },
+      axisLabel: { color: t.axisLabel, fontSize: 10 },
+    },
+    yAxis: {
+      type: 'value',
+      splitLine: { lineStyle: { color: t.splitLine } },
+      axisLabel: {
+        color: t.yAxisLabel,
+        fontSize: 10,
+        formatter: (v) => (privacyMode ? '••' : `${Math.round(v)}€`),
+      },
+    },
+    series: [{
+      name: 'Entrate',
+      type: 'bar',
+      data: vals,
+      barMaxWidth: 26,
+      itemStyle: { color: '#34d399', borderRadius: [4, 4, 0, 0] },
     }],
   }, true);
 }
