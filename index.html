@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="description" content="Progressive Web App personale mobile-first per tracciare i 4 silos finanziari (BBVA, Revolut cointestato, PAC solo capitale versato, Contanti) con Google Drive e Gemini AI." />
+  <meta name="theme-color" content="#090c10" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Finanze" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./assets/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./assets/apple-touch-icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+  <title>Finanze Silos — Dashboard Personale</title>
+</head>
+<body>
+  <!-- Header fisso globale -->
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="header-top">
+        <div class="brand-group">
+          <div class="brand-mark" aria-hidden="true">
+            <span></span><span></span><span></span><span></span>
+          </div>
+          <div style="min-width:0;">
+            <h1 class="brand-title">Finanze Silos</h1>
+            <div class="brand-sub">
+              <span id="connBadge" class="conn-badge demo">Demo</span>
+              <span id="lastDateLabel">Saldo al —</span>
+            </div>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button id="privacyToggleBtn" class="icon-btn" type="button" aria-label="Attiva o disattiva modalità privacy" title="Modalità privacy">
+            <svg id="privacyIcon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"></path>
+              <circle cx="12" cy="12" r="3"></circle>
+            </svg>
+          </button>
+          <button id="settingsBtn" class="icon-btn" type="button" aria-label="Apri impostazioni" title="Impostazioni">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01A1.65 1.65 0 0 0 10 3.09V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="header-controls">
+        <div class="segmented" role="group" aria-label="Quota Revolut">
+          <button id="share50Btn" type="button" class="active" data-share="50">50% Mio</button>
+          <button id="share100Btn" type="button" data-share="100">100% Coppia</button>
+        </div>
+        <div class="net-chip">
+          <span>Patrimonio</span>
+          <strong id="headerNetWorth" class="money">—</strong>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main -->
+  <main class="app-main">
+    <!-- VISTA 1: SILOS & FLUSSI -->
+    <section id="view-silos" class="view-panel active" aria-label="Silos e Flussi">
+      <div class="card">
+        <div class="silos-hero-top">
+          <div>
+            <div class="hero-amount-label">Totale 4 Silos</div>
+            <div id="silosTotalValue" class="hero-amount money">—</div>
+          </div>
+          <div class="segmented compact" role="group" aria-label="Selettore periodo">
+            <button type="button" data-period="3m">3M</button>
+            <button type="button" data-period="6m">6M</button>
+            <button type="button" data-period="12m" class="active">12M</button>
+            <button type="button" data-period="all">Tutto</button>
+          </div>
+        </div>
+        <div id="silosGrid" class="silos-grid"></div>
+      </div>
+
+      <div class="card">
+        <div class="toolbar-row" style="margin-bottom:14px;">
+          <div class="segmented" role="group" aria-label="Modalità esplorazione">
+            <button id="exploreFlowsBtn" type="button" class="active" data-explore="flows">Movimenti tra conti</button>
+            <button id="exploreSpendingBtn" type="button" data-explore="spending">Dove vanno i soldi</button>
+          </div>
+          <div id="flowsChartToggle" class="segmented compact" role="group" aria-label="Tipo grafico flussi">
+            <button type="button" class="active" data-flow-chart="bars">Barre</button>
+            <button type="button" data-flow-chart="sankey">Sankey</button>
+          </div>
+          <div id="catChartToggle" class="segmented compact" role="group" aria-label="Tipo grafico categorie" style="display:none;">
+            <button type="button" class="active" data-cat-chart="donut">Ciambella</button>
+            <button type="button" data-cat-chart="hbar">Barre</button>
+          </div>
+        </div>
+
+        <div id="flowsSection">
+          <div id="flowsSummaryGrid" class="flows-summary-grid"></div>
+          <div id="flowsChartEl" class="chart-box tall"></div>
+        </div>
+
+        <div id="spendingSection" style="display:none;">
+          <div id="categoriesChartEl" class="chart-box"></div>
+          <div id="categoriesListEl" class="cat-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VISTA 2: ANALISI & PATRIMONIO -->
+    <section id="view-analisi" class="view-panel" aria-label="Analisi e Patrimonio">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">KPI Patrimoniali</h2>
+            <p id="analisiPeriodLabel" class="card-subtitle">Basati sul periodo selezionato</p>
+          </div>
+          <div class="segmented compact" role="group" aria-label="Selettore periodo analisi">
+            <button type="button" data-period="3m">3M</button>
+            <button type="button" data-period="6m">6M</button>
+            <button type="button" data-period="12m" class="active">12M</button>
+            <button type="button" data-period="all">Tutto</button>
+          </div>
+        </div>
+        <div id="kpiGrid" class="kpi-grid"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Alert Automatici &amp; AI Coach</h2>
+            <p class="card-subtitle">Sforamenti ultimi 7 giorni vs media 8 settimane e report settimanale</p>
+          </div>
+        </div>
+        <div id="alertsContainer"></div>
+        <div id="aiCoachBox" class="ai-coach-box"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Prospetto Futuro</h2>
+            <p class="card-subtitle">PAC solo capitale versato (zero rendimenti), detratte spese future previste</p>
+          </div>
+          <div class="segmented compact" role="group" aria-label="Orizzonte temporale">
+            <button type="button" data-horizon="6">6M</button>
+            <button type="button" data-horizon="12" class="active">12M</button>
+            <button type="button" data-horizon="24">24M</button>
+            <button type="button" data-horizon="36">36M</button>
+          </div>
+        </div>
+        <div id="projectionGrid" class="projection-grid"></div>
+        <div id="projectionMatched" style="margin-top:10px;"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Dettaglio Conti</h2>
+            <p class="card-subtitle">Saldo medio giornaliero ponderato sui giorni effettivi del periodo</p>
+          </div>
+          <div class="segmented compact" role="group" aria-label="Filtro conto">
+            <button type="button" class="active" data-detail-account="all">Tutti</button>
+            <button type="button" data-detail-account="BBVA">BBVA</button>
+            <button type="button" data-detail-account="Revolut">Revolut</button>
+            <button type="button" data-detail-account="Contanti">Contanti</button>
+          </div>
+        </div>
+        <div id="detailAccountSummary" class="flows-summary-grid"></div>
+        <div id="detailCategoryList" class="cat-list"></div>
+        <h3 style="margin:18px 0 10px;font-size:13px;color:var(--text-secondary);">Top spese del periodo</h3>
+        <div id="detailTopExpenses" class="tx-list"></div>
+      </div>
+    </section>
+
+    <!-- VISTA 3: CONTANTI & SPESE FUTURE -->
+    <section id="view-contanti" class="view-panel" aria-label="Contanti e Spese Future">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Quick-Add Contanti</h2>
+            <p class="card-subtitle">Registra entrate o spese in contanti (es. regali o piccoli acquisti)</p>
+          </div>
+          <div id="cashBalancePill" class="badge manuale" style="font-size:11.5px;padding:4px 9px;">—</div>
+        </div>
+        <form id="cashForm" class="form-grid">
+          <div class="field full">
+            <div class="segmented" style="width:100%;" role="group" aria-label="Direzione movimento">
+              <button id="cashDirOutBtn" type="button" class="active" style="flex:1;" data-cash-dir="Uscita">Spesa (−)</button>
+              <button id="cashDirInBtn" type="button" style="flex:1;" data-cash-dir="Entrata">Entrata (+)</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="cashAmount">Importo (€)</label>
+            <input id="cashAmount" class="input mono" type="number" step="0.01" min="0.01" placeholder="25.00" required />
+          </div>
+          <div class="field">
+            <label for="cashDate">Data</label>
+            <input id="cashDate" class="input mono" type="date" required />
+          </div>
+          <div class="field">
+            <label for="cashCategory">Categoria</label>
+            <select id="cashCategory" class="select"></select>
+          </div>
+          <div class="field">
+            <label for="cashNote">Nota</label>
+            <input id="cashNote" class="input" type="text" maxlength="120" placeholder="Es. Mercato, regalo genitori..." />
+          </div>
+          <div class="field full">
+            <button id="cashSubmitBtn" class="btn btn-primary" type="submit">Aggiungi movimento contanti</button>
+          </div>
+        </form>
+        <h3 style="margin:18px 0 10px;font-size:13px;color:var(--text-secondary);">Ultimi movimenti contanti</h3>
+        <div id="recentCashList" class="tx-list"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Spese Future Previste</h2>
+            <p class="card-subtitle">Sottratte automaticamente dal Prospetto Futuro</p>
+          </div>
+        </div>
+        <form id="futureForm" class="form-grid">
+          <input id="futureEditId" type="hidden" value="" />
+          <div class="field">
+            <label for="futureTitle">Titolo</label>
+            <input id="futureTitle" class="input" type="text" maxlength="80" placeholder="Es. Assicurazione auto" required />
+          </div>
+          <div class="field">
+            <label for="futureAmount">Importo (€)</label>
+            <input id="futureAmount" class="input mono" type="number" step="0.01" min="0.01" placeholder="600.00" required />
+          </div>
+          <div class="field">
+            <label for="futureDate">Data prevista</label>
+            <input id="futureDate" class="input mono" type="date" required />
+          </div>
+          <div class="field">
+            <label for="futureRecurrence">Ricorrenza</label>
+            <select id="futureRecurrence" class="select">
+              <option value="singola">Singola</option>
+              <option value="annuale">Annuale</option>
+            </select>
+          </div>
+          <div class="field full">
+            <label for="futureNote">Note (opzionale)</label>
+            <input id="futureNote" class="input" type="text" maxlength="140" placeholder="Dettagli o promemoria..." />
+          </div>
+          <div class="field full btn-row">
+            <button id="futureSubmitBtn" class="btn btn-primary" type="submit" style="flex:1;">Salva spesa futura</button>
+            <button id="futureCancelBtn" class="btn btn-secondary" type="button" style="display:none;">Annulla</button>
+          </div>
+        </form>
+        <div id="futureExpensesList" class="tx-list" style="margin-top:16px;"></div>
+      </div>
+    </section>
+
+    <!-- VISTA 4: SYNC & REVISIONE -->
+    <section id="view-sync" class="view-panel" aria-label="Sync e Revisione">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Sincronizzazione Google Drive</h2>
+            <p id="lastSyncLabel" class="card-subtitle">Importa nuovi file BBVA (.xlsx) e Revolut (.csv) senza duplicati</p>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button id="syncDriveBtn" class="btn btn-primary" type="button">Sincronizza da Drive</button>
+          <button id="categorizeAIBtn" class="btn btn-secondary" type="button">Categorizza residui AI</button>
+          <button id="regenReportBtn" class="btn btn-secondary" type="button">Rigenera Report AI</button>
+        </div>
+        <div id="syncFeedbackBox"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Revisione Rapida Categorie</h2>
+            <p class="card-subtitle">Riclassifica voci AI o da verificare (incluso PAC / Revolut) e crea regole permanenti</p>
+          </div>
+        </div>
+        <div class="review-controls">
+          <input id="reviewSearchInput" class="input" type="search" placeholder="Cerca esercente, causale o categoria..." />
+          <div class="segmented compact" role="group" aria-label="Filtro revisione" style="align-self:flex-start;flex-wrap:wrap;">
+            <button type="button" class="active" data-review-filter="review">Da verificare / AI</button>
+            <button type="button" data-review-filter="verifica">Solo Verifica</button>
+            <button type="button" data-review-filter="pending">In attesa AI</button>
+            <button type="button" data-review-filter="all">Tutti</button>
+          </div>
+        </div>
+        <div id="reviewList" class="tx-list"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Barra di navigazione inferiore fissa -->
+  <nav class="bottom-nav" aria-label="Navigazione principale">
+    <div class="bottom-nav-inner">
+      <button class="nav-btn active" type="button" data-tab="silos" id="nav-silos">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="10" width="3.5" height="10" rx="1.5"></rect>
+          <rect x="8.5" y="13" width="3.5" height="7" rx="1.5"></rect>
+          <rect x="14" y="4" width="3.5" height="16" rx="1.5"></rect>
+          <rect x="19.5" y="15" width="2" height="5" rx="1"></rect>
+        </svg>
+        <span>Silos</span>
+      </button>
+      <button class="nav-btn" type="button" data-tab="analisi" id="nav-analisi">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+        </svg>
+        <span>Analisi</span>
+      </button>
+      <button class="nav-btn" type="button" data-tab="contanti" id="nav-contanti">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9"></circle>
+          <line x1="12" y1="8" x2="12" y2="16"></line>
+          <line x1="8" y1="12" x2="16" y2="12"></line>
+        </svg>
+        <span>Quick-Add</span>
+      </button>
+      <button class="nav-btn" type="button" data-tab="sync" id="nav-sync">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
+          <path d="M3 3v5h5"></path>
+          <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path>
+          <path d="M16 16h5v5"></path>
+        </svg>
+        <span>Sync</span>
+        <span id="navReviewDot" class="nav-dot" style="display:none;">0</span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- Modale Impostazioni -->
+  <div id="settingsModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="settingsModalTitle" class="modal-title">Impostazioni &amp; Connessione</h2>
+        <button id="closeSettingsBtn" class="icon-btn" type="button" aria-label="Chiudi">✕</button>
+      </div>
+
+      <div class="field">
+        <label>Modalità dati</label>
+        <div class="segmented" style="width:100%;">
+          <button id="modeDemoBtn" type="button" style="flex:1;" class="active" data-mode="demo">Demo locale</button>
+          <button id="modeLiveBtn" type="button" style="flex:1;" data-mode="live">Live (Apps Script)</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="cfgApiUrl">URL Web App Google Apps Script</label>
+        <input id="cfgApiUrl" class="input mono" type="url" placeholder="https://script.google.com/macros/s/.../exec" />
+      </div>
+
+      <div class="field">
+        <label for="cfgAppToken">App Token</label>
+        <input id="cfgAppToken" class="input mono" type="password" placeholder="Inserisci APP_TOKEN" autocomplete="off" />
+      </div>
+
+      <div class="btn-row">
+        <button id="testConnBtn" class="btn btn-secondary btn-sm" type="button">Testa connessione</button>
+        <span id="testConnStatus" class="helper-text"></span>
+      </div>
+
+      <div class="modal-divider"></div>
+      <p class="helper-text">Saldi iniziali e override (salvati in <strong>Config</strong> su Google Sheets in modalità Live).</p>
+
+      <div class="form-grid">
+        <div class="field">
+          <label for="cfgPacInit">PAC iniziale pre-storico (€)</label>
+          <input id="cfgPacInit" class="input mono" type="number" step="0.01" placeholder="0" />
+        </div>
+        <div class="field">
+          <label for="cfgCashInit">Contanti iniziali (€)</label>
+          <input id="cfgCashInit" class="input mono" type="number" step="0.01" placeholder="0" />
+        </div>
+        <div class="field">
+          <label for="cfgOverrideBbva">Override BBVA (opz.)</label>
+          <input id="cfgOverrideBbva" class="input mono" type="number" step="0.01" placeholder="Automatico" />
+        </div>
+        <div class="field">
+          <label for="cfgOverrideRev">Override Revolut (opz.)</label>
+          <input id="cfgOverrideRev" class="input mono" type="number" step="0.01" placeholder="Automatico" />
+        </div>
+      </div>
+
+      <div class="btn-row" style="margin-top:4px;">
+        <button id="saveSettingsBtn" class="btn btn-primary" type="button" style="flex:1;">Salva impostazioni</button>
+        <button id="resetDemoBtn" class="btn btn-secondary" type="button">Reset Demo</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modale Salva Regola Permanente -->
+  <div id="ruleModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="ruleModalTitle">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="ruleModalTitle" class="modal-title">Salva regola permanente?</h2>
+        <button id="closeRuleModalBtn" class="icon-btn" type="button" aria-label="Chiudi">✕</button>
+      </div>
+      <p id="ruleModalDesc" class="helper-text" style="font-size:12.5px;color:var(--text-secondary);"></p>
+      <div class="field">
+        <label for="rulePatternInput">Pattern regex (case-insensitive)</label>
+        <input id="rulePatternInput" class="input mono" type="text" placeholder="es. nome esercente" />
+      </div>
+      <label class="checkbox-row">
+        <input id="ruleApplyExisting" type="checkbox" checked />
+        <span>Applica subito anche agli altri movimenti non manuali simili</span>
+      </label>
+      <div class="btn-row">
+        <button id="confirmSaveRuleBtn" class="btn btn-primary" type="button" style="flex:1;">Salva regola + aggiorna</button>
+        <button id="skipSaveRuleBtn" class="btn btn-secondary" type="button">Solo questo</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js" defer></script>
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

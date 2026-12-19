@@ -1,0 +1,106 @@
+# Finanze Silos PWA
+
+Progressive Web App **mobile-first, dark mode e a costo zero** per monitorare dinamicamente le tue finanze personali su **4 silos**:
+
+1. **BBVA** — Conto personale hub (stipendio, interessi, cashback, giroconti verso Revolut e PAC).
+2. **Revolut** — Conto cointestato 50/50 (switch globale **`50% Mio` / `100% Coppia`**).
+3. **PAC / Conto Titoli** — **Solo capitale versato** (`pac_capitale_iniziale` + versamenti da BBVA). Nessun calcolo di rendimenti, prezzi di mercato o interessi composti.
+4. **Contanti** — `contanti_iniziali` + prelievi ATM rilevati automaticamente + entrate/uscite manuali inserite dall'app.
+
+L'app parte subito in **Modalità Demo** (dati fittizi e anonimizzati) così puoi esplorarla prima ancora di collegare Google Sheets e Google Drive.
+
+---
+
+## Architettura (Zero Costi)
+
+- **Frontend:** HTML/CSS/JS modulare statico (deploy diretto da `main` su **GitHub Pages**), icone PNG reali per iOS/Android, Service Worker che mette in cache **solo** gli asset statici (mai le chiamate a `script.google.com`).
+- **Database:** **Google Sheets** con 5 fogli creati automaticamente da `setupSheets()`:
+  - `Transazioni`
+  - `Regole`
+  - `Spese_Future`
+  - `Report_AI`
+  - `Config`
+- **Backend & AI:** **Google Apps Script** ([`backend/Code.gs`](backend/Code.gs)) collegato allo Spreadsheet, con lettura file da **Google Drive**, conversione temporanea `.xlsx` → Google Sheets tramite **Drive API** (cestinata subito in un blocco `finally`), deduplicazione deterministica **SHA-256**, categorizzazione ibrida (dizionario regole + batch **Gemini API** a chunk) e resoconto settimanale **AI Coach**.
+- **Privacy & Sicurezza:** nessun file bancario (`.xlsx`, `.xls`, `.csv`), chiave API o parametro personale è salvato nel repository GitHub. Tutti i segreti risiedono esclusivamente nelle **Script Properties** di Apps Script.
+
+---
+
+## Setup Passo-Passo
+
+### 1. Creare il Google Sheet e incollare il backend
+1. Crea un nuovo foglio Google vuoto (es. `Finanze Silos DB`).
+2. Apri **Estensioni → Apps Script**.
+3. Rinomina il file predefinito (o sostituiscine il contenuto) copiando tutto il codice di `backend/Code.gs`.
+4. Salva con `Ctrl+S` / `Cmd+S`.
+
+### 2. Attivare il servizio avanzato Drive API
+Necessario per convertire temporaneamente gli `.xlsx` di BBVA in Google Sheets durante la lettura:
+1. Nel menu laterale sinistro dell'editor Apps Script, clicca **`+`** accanto a **Servizi**.
+2. Seleziona **Drive API** (consigliata versione **v3**; lo script include fallback automatico anche per **v2**).
+3. Clicca **Aggiungi**.
+
+### 3. Eseguire `setupSheets()`
+1. Nella barra superiore dell'editor Apps Script, seleziona la funzione **`setupSheets`** dal menu a tendina.
+2. Clicca **Esegui**.
+3. Concedi le autorizzazioni richieste (Google ti mostrerà l'avviso "App non verificata" perché è uno script personale: clicca *Avanzate → Vai a...*).
+4. Controlla il Google Sheet: troverai i 5 fogli già formattati (`Transazioni`, `Regole`, `Spese_Future`, `Report_AI`, `Config`).
+
+### 4. Configurare le Script Properties
+In Apps Script vai su **Impostazioni progetto** (icona ⚙️ a sinistra) → scorri fino a **Proprietà script** → clicca **Aggiungi proprietà script** e inserisci tutte le chiavi seguenti:
+
+| Chiave | Obbligatoria | Esempio (fittizio) | Descrizione |
+| --- | :---: | --- | --- |
+| `APP_TOKEN` | Sì | `una-stringa-casuale-lunga-32-caratteri` | Token segreto richiesto in ogni chiamata `POST` dalla PWA |
+| `DRIVE_FOLDER_ID` | Sì | `1AbCdEfGhIjKlMnOpQrStUvWxYz` | ID della cartella Drive principale in cui carichi i file bancari (la parte dopo `/folders/` nell'URL) |
+| `GEMINI_API_KEY` | Consigliata | `AIza...` | Chiave Google AI Studio per auto-categorizzazione e report settimanale |
+| `GEMINI_MODEL` | No | `gemini-2.5-flash` | Modello Gemini (default `gemini-2.5-flash`) |
+| `USER_CARD_LAST4` | Consigliata | `1234` | Ultime 4 cifre della tua carta personale usata per ricaricare Revolut |
+| `PARTNER_CARD_LAST4` | Consigliata | `5678` | Ultime 4 cifre della carta della tua partner usata per ricaricare Revolut |
+| `USER_NAME_MATCH` | Consigliata | `MARIO ROSSI` | Testo (o più testi separati da virgola) per riconoscere i tuoi bonifici/ricariche verso Revolut |
+| `PARTNER_NAME_MATCH` | Consigliata | `ANNA BIANCHI` | Testo (o più testi separati da virgola) per riconoscere i versamenti della tua partner su Revolut |
+
+> **Come organizzare la cartella Drive:** puoi caricare i file direttamente nella cartella `DRIVE_FOLDER_ID` oppure in sottocartelle dedicate (es. `bbva/` e `revolut/`). Lo script riconosce automaticamente i file `.xlsx`/`.xls` di BBVA e `.csv` di Revolut e, dopo l'importazione riuscita, li sposta nella sottocartella **`Archivio`** (creandola se non esiste).
+
+### 5. Pubblicare la Web App
+1. In Apps Script clicca **Esegui deployment → Nuovo deployment**.
+2. Come tipo scegli **Applicazione web**.
+3. Imposta:
+   - **Esegui come:** `Io` (il tuo account Google)
+   - **Chi ha accesso:** `Chiunque` *(la sicurezza è garantita dalla validazione costante di `APP_TOKEN` su ogni chiamata `POST`)*
+4. Clicca **Esegui deployment** e copia l'**URL della Web App** che termina in `/exec`.
+
+> Se modifichi `Code.gs` in futuro, ricordati di creare una nuova versione dal menu **Gestisci deployment → Modifica (✏️) → Nuova versione** per aggiornare l'URL attivo.
+
+### 6. Attivare GitHub Pages
+1. Apri il repository su GitHub → **Settings → Pages**.
+2. In **Build and deployment → Source**, seleziona **Deploy from a branch**.
+3. Scegli branch **`main`** e cartella **`/ (root)`**, poi clicca **Save**.
+4. Dopo ~1 minuto l'app sarà raggiungibile all'indirizzo `https://<tuo-utente>.github.io/<nome-repo>/`.
+
+### 7. Collegare la PWA e installarla su smartphone
+- **Installazione su iPhone (Safari):** apri l'URL di GitHub Pages → icona **Condividi** → **Aggiungi alla schermata Home**.
+- **Installazione su Android (Chrome):** apri l'URL → menu `⋮` → **Installa app** / **Aggiungi a schermata Home**.
+- **Collegamento Live:** apri la PWA → clicca l'icona **⚙️** in alto a destra → scegli **Live (Apps Script)** → incolla **URL Web App** e **App Token** → premi **Testa connessione** → imposta eventuali valori iniziali (`PAC iniziale pre-storico`, `Contanti iniziali`) → **Salva impostazioni**.
+
+---
+
+## Primo Sync Domenicale e Verifica
+
+1. Carica i file scaricati dalle banche nella cartella Google Drive (es. `bbva/` e `revolut/`).
+2. Nella scheda **Sync**, premi **`Sincronizza da Drive`**.
+3. Controlla il riepilogo:
+   - File processati (spostati in `Archivio`)
+   - Nuovi movimenti importati e duplicati saltati
+   - Righe `OPERAZIONE ANNULLATA` di Revolut scartate automaticamente
+   - Movimenti categorizzati da AI e stato del report settimanale
+4. Se dopo il primo import corposo dovessero restare voci in attesa di AI, premi **`Categorizza residui AI`** fino a esaurirle (i chunk proteggono dal timeout di Apps Script).
+5. Apri il filtro **`Solo Verifica`** in **Revisione Rapida Categorie**: controlla eventuali bonifici con causale generica (es. `Nessuno`) o ricariche da altre carte non configurate. Cambiando la categoria di un movimento (incluso `Versamento PAC` o `Giroconto Revolut`), l'app ti propone di salvare una **regola permanente** nel foglio `Regole` così le domeniche successive saranno automatiche.
+
+---
+
+## Come cambiare `GEMINI_MODEL`
+
+Per aggiornare il modello Gemini (ad esempio quando esce una nuova versione stabile):
+1. Apri Apps Script → **Impostazioni progetto → Proprietà script**.
+2. Modifica il valore di `GEMINI_MODEL` (es. `gemini-2.5-flash` oppure `gemini-2.5-pro`) e salva.
+3. Non serve ridistribuire la Web App: la nuova proprietà è letta subito alla successiva esecuzione.

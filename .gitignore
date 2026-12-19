@@ -1,0 +1,9 @@
+*.csv
+*.xlsx
+*.xls
+.env
+.env.*
+.DS_Store
+node_modules/
+tmp/
+*.local.json
