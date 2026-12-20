@@ -112,6 +112,36 @@ export function resetDemoState() {
   return fresh;
 }
 
+export function loadLiveDashboardCache(settings) {
+  if (!settings || settings.mode !== 'live' || !settings.apiUrl) return null;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.LIVE_CACHE);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || parsed.apiUrl !== String(settings.apiUrl).trim() || !parsed.dashboard) return null;
+    return { dashboard: parsed.dashboard, savedAt: parsed.savedAt || '' };
+  } catch (_) {
+    return null;
+  }
+}
+
+export function saveLiveDashboardCache(settings, dashboard) {
+  if (!settings || settings.mode !== 'live' || !settings.apiUrl || !dashboard) return;
+  try {
+    localStorage.setItem(STORAGE_KEYS.LIVE_CACHE, JSON.stringify({
+      apiUrl: String(settings.apiUrl).trim(),
+      savedAt: new Date().toISOString(),
+      dashboard,
+    }));
+  } catch (_) {}
+}
+
+export function clearLiveDashboardCache() {
+  try {
+    localStorage.removeItem(STORAGE_KEYS.LIVE_CACHE);
+  } catch (_) {}
+}
+
 async function callBackendPost(settings, action, payload = {}) {
   const url = String(settings.apiUrl || '').trim();
   const token = String(settings.appToken || '').trim();
@@ -148,12 +178,13 @@ export async function pingBackend(apiUrl) {
   return data;
 }
 
-export async function fetchDashboard(settings) {
+export async function fetchDashboard(settings, { forceRefresh = false } = {}) {
   if (settings.mode !== 'live') {
     const state = loadDemoState();
     return computeDashboardFromState(state, 'demo');
   }
-  const res = await callBackendPost(settings, 'getDashboard');
+  const res = await callBackendPost(settings, 'getDashboard', forceRefresh ? { forceRefresh: true } : {});
+  if (res.dashboard) saveLiveDashboardCache(settings, res.dashboard);
   return res.dashboard;
 }
 
@@ -772,4 +803,133 @@ export async function saveConfigValues(settings, payload) {
     return { dashboard: computeDashboardFromState(state, 'demo') };
   }
   return callBackendPost(settings, 'saveConfig', payload);
+}
+
+function applyCategoryChangeDemo(tx, cat) {
+  tx.Categoria = cat;
+  tx.Fonte_Categoria = 'Manuale';
+  tx.Flag_Verifica = '';
+  if (cat === 'Versamento PAC') {
+    tx.Tipo = 'Giroconto';
+    tx.Conto_Destinazione = 'PAC';
+  } else if (cat === 'Giroconto Revolut') {
+    tx.Tipo = tx.Conto === 'Revolut' && tx.Importo_Netto > 0 ? 'Giroconto_In' : 'Giroconto';
+    tx.Conto_Destinazione = 'Revolut';
+  } else if (cat === 'Prelievo Contanti') {
+    tx.Tipo = 'Giroconto';
+    tx.Conto_Destinazione = 'Contanti';
+  } else if (CATEGORIES_IN.includes(cat)) {
+    tx.Tipo = tx.Conto === 'Revolut' && tx.Tipo === 'Entrata_Partner' ? 'Entrata_Partner' : 'Entrata';
+    tx.Conto_Destinazione = '';
+  } else {
+    tx.Tipo = 'Uscita';
+    tx.Conto_Destinazione = '';
+  }
+}
+
+export async function updateCashTransaction(settings, payload) {
+  if (settings.mode !== 'live') {
+    const state = loadDemoState();
+    const target = state.transactions.find((t) => t.ID_Hash === payload.idHash);
+    if (!target) throw new Error('Movimento non trovato.');
+    if (target.Conto !== 'Contanti') throw new Error('Solo i movimenti Contanti possono essere modificati qui.');
+    const amountAbs = round2(Math.abs(Number(payload.amount)));
+    if (amountAbs <= 0) throw new Error('Inserisci un importo valido maggiore di zero.');
+    const direction = payload.direction === 'Entrata' ? 'Entrata' : 'Uscita';
+    const dateIso = payload.date || target.Data || todayIso();
+    const signed = direction === 'Entrata' ? amountAbs : -amountAbs;
+    const note = String(payload.note || (direction === 'Entrata' ? 'Entrata contanti' : 'Spesa contanti')).trim();
+    const category = String(payload.category || (direction === 'Entrata' ? 'Extra (13ª / 14ª / Regali)' : 'Altro')).trim();
+    target.Data = dateIso;
+    target.Timestamp = `${dateIso} ${String(target.Timestamp || '').slice(11, 19) || new Date().toTimeString().slice(0, 8)}`;
+    target.Tipo = direction;
+    target.Descrizione = note;
+    target.Dettaglio_Raw = 'Manuale | ' + note;
+    target.Importo_Lordo = signed;
+    target.Costo = 0;
+    target.Importo_Netto = signed;
+    target.Categoria = category;
+    target.Fonte_Categoria = 'Manuale';
+    target.Flag_Verifica = '';
+    saveDemoState(state);
+    return { idHash: target.ID_Hash, dashboard: computeDashboardFromState(state, 'demo') };
+  }
+  return callBackendPost(settings, 'updateCashTransaction', payload);
+}
+
+export async function deleteCashTransaction(settings, idHash) {
+  if (settings.mode !== 'live') {
+    const state = loadDemoState();
+    const idx = state.transactions.findIndex((t) => t.ID_Hash === idHash);
+    if (idx === -1) throw new Error('Movimento non trovato.');
+    if (state.transactions[idx].Conto !== 'Contanti') {
+      throw new Error('Solo i movimenti Contanti possono essere eliminati.');
+    }
+    state.transactions.splice(idx, 1);
+    saveDemoState(state);
+    return { deleted: true, dashboard: computeDashboardFromState(state, 'demo') };
+  }
+  return callBackendPost(settings, 'deleteCashTransaction', { idHash });
+}
+
+export async function saveRule(settings, payload) {
+  if (settings.mode !== 'live') {
+    const state = loadDemoState();
+    const rawPattern = String(payload.pattern || '').trim();
+    const categoria = String(payload.categoria || payload.category || '').trim();
+    if (!rawPattern) throw new Error('Inserisci un pattern regex valido.');
+    if (!categoria) throw new Error('Seleziona una categoria.');
+    const re = new RegExp(rawPattern, 'i');
+    const existing = payload.id ? state.rules.find((r) => r.id === payload.id) : null;
+    let ruleId = payload.id || `M_DEMO_${Date.now()}`;
+    if (existing) {
+      existing.pattern = rawPattern;
+      existing.categoria = categoria;
+    } else {
+      state.rules.push({ id: ruleId, pattern: rawPattern, categoria, origine: 'Manuale' });
+    }
+    let updatedCount = 0;
+    if (payload.applyExisting) {
+      state.transactions.forEach((tx) => {
+        if (tx.Fonte_Categoria === 'Manuale') return;
+        if (re.test(tx.Descrizione) || re.test(tx.Dettaglio_Raw || '')) {
+          applyCategoryChangeDemo(tx, categoria);
+          updatedCount++;
+        }
+      });
+    }
+    saveDemoState(state);
+    return { id: ruleId, updatedCount, dashboard: computeDashboardFromState(state, 'demo') };
+  }
+  return callBackendPost(settings, 'saveRule', payload);
+}
+
+export async function deleteRule(settings, id) {
+  if (settings.mode !== 'live') {
+    const state = loadDemoState();
+    state.rules = (state.rules || []).filter((r) => r.id !== id);
+    saveDemoState(state);
+    return { deleted: true, dashboard: computeDashboardFromState(state, 'demo') };
+  }
+  return callBackendPost(settings, 'deleteRule', { id });
+}
+
+export async function deleteCustomCategory(settings, name) {
+  if (settings.mode !== 'live') {
+    const state = loadDemoState();
+    const targetNorm = normalizeDesc(name);
+    const custom = parseDemoJsonArr(state.config.categorie_custom)
+      .filter((c) => normalizeDesc(c) !== targetNorm);
+    state.config.categorie_custom = JSON.stringify(custom);
+    let reassignedCount = 0;
+    state.transactions.forEach((tx) => {
+      if (normalizeDesc(tx.Categoria) === targetNorm) {
+        tx.Categoria = 'Altro';
+        reassignedCount++;
+      }
+    });
+    saveDemoState(state);
+    return { deleted: true, reassignedCount, dashboard: computeDashboardFromState(state, 'demo') };
+  }
+  return callBackendPost(settings, 'deleteCustomCategory', { name });
 }

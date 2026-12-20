@@ -26,15 +26,21 @@ import {
 } from './utils.js';
 import {
   addCashTransaction,
+  addCustomCategory,
   categorizePendingAI,
+  clearLiveDashboardCache,
   confirmPredictedExpense,
+  deleteCashTransaction,
+  deleteCustomCategory,
   deleteFutureExpense,
+  deleteRule,
   dismissPredictedExpense,
   fetchAccountDetail,
   fetchDashboard,
   fetchTransactions,
   generateMonthlyReport,
   generateWeeklyReport,
+  loadLiveDashboardCache,
   pingBackend,
   reclassifyTransactions,
   requeueAltroForSearch,
@@ -44,8 +50,11 @@ import {
   resolveCategoryProposal,
   saveConfigValues,
   saveFutureExpense,
+  saveLiveDashboardCache,
+  saveRule,
   sendAiChat,
   syncDrive,
+  updateCashTransaction,
   updateTransactionCategory,
 } from './api.js';
 import { computeFutureProjection } from './analytics.js';
@@ -55,6 +64,7 @@ import {
   renderFlowsBarChart,
   renderFlowsSankeyChart,
   renderIncomeBarChart,
+  renderNetWorthHistoryChart,
   resizeAllCharts,
 } from './charts.js';
 
@@ -88,6 +98,11 @@ const state = {
   chatSending: false,
   aiLoopRunning: false,
   aiStopRequested: false,
+  liveCacheStatus: 'none',
+  liveCacheSavedAt: '',
+  isRefreshingLive: false,
+  ruleMgrFilter: 'mine',
+  ruleMgrSearch: '',
 };
 
 function activeOutCategories() {
@@ -151,6 +166,7 @@ function applyTheme({ redrawCharts = false } = {}) {
   }
   if (redrawCharts && state.dashboard && state.ui.activeTab === 'analisi') {
     renderDetailTrendChartSection(state.detailResult);
+    renderNetWorthHistoryCard();
   }
 }
 
@@ -217,7 +233,7 @@ function renderBackendVersionBanner() {
     return;
   }
   el.style.display = 'block';
-  el.innerHTML = `⚠️ Backend Apps Script non aggiornato (v${escapeHtml(dash.meta.version || 'vecchia')} vs v${escapeHtml(REQUIRED_BACKEND_VERSION)}). Per attivare <strong>Trend</strong>, <strong>Partner</strong>, <strong>Report Mensile</strong> e <strong>17 categorie</strong>: incolla il nuovo <code>backend/Code.gs</code>, salva e fai <strong>Esegui il deployment → Gestisci deployment → Modifica → Nuova versione → Esegui deployment</strong>, poi ricarica l’app.`;
+  el.innerHTML = `⚠️ Backend Apps Script non aggiornato (v${escapeHtml(dash.meta.version || 'vecchia')} vs v${escapeHtml(REQUIRED_BACKEND_VERSION)}). Per attivare <strong>Budget Mese Corrente</strong>, <strong>Storico Patrimonio Netto</strong>, <strong>Bilancio Coppia</strong>, <strong>Modifica Contanti &amp; Regole</strong> e <strong>LockService</strong>: incolla il nuovo <code>backend/Code.gs</code>, salva e fai <strong>Esegui il deployment → Gestisci deployment → Modifica → Nuova versione → Esegui deployment</strong>, poi ricarica l’app.`;
 }
 
 function renderHeader() {
@@ -226,8 +242,20 @@ function renderHeader() {
   const badge = document.getElementById('connBadge');
   const isLive = state.settings.mode === 'live' && dash && dash.meta.mode === 'live';
   if (badge) {
-    badge.className = `conn-badge ${isLive ? 'live' : 'demo'}`;
-    badge.textContent = isLive ? 'Live' : 'Demo';
+    if (isLive && state.liveCacheStatus === 'refreshing') {
+      badge.className = 'conn-badge refreshing';
+      badge.textContent = 'Live · Aggiornamento…';
+    } else if (isLive && state.liveCacheStatus === 'offline') {
+      badge.className = 'conn-badge offline';
+      badge.textContent = 'Offline (cache)';
+    } else {
+      badge.className = `conn-badge ${isLive ? 'live' : 'demo'}`;
+      badge.textContent = isLive ? 'Live' : 'Demo';
+    }
+  }
+  const refreshBtn = document.getElementById('refreshLiveBtn');
+  if (refreshBtn) {
+    refreshBtn.style.display = state.settings.mode === 'live' ? '' : 'none';
   }
   const dateLbl = document.getElementById('lastDateLabel');
   if (dateLbl && dash) {
@@ -755,19 +783,51 @@ function renderDetailSection() {
           ? (b.amount - a.amount) || b.date.localeCompare(a.date)
           : b.date.localeCompare(a.date) || (b.amount - a.amount)
       ));
-      txListEl.innerHTML = sortedRows.map((e) => `
-        <div class="tx-row">
-          <div class="tx-main">
-            <div class="tx-desc">${escapeHtml(e.desc)}</div>
-            <div class="tx-meta">
-              <span class="mono">${escapeHtml(formatDateIT(e.date))}</span>
-              <span class="badge">${escapeHtml(e.account)}</span>
-              <span class="badge">${escapeHtml(e.category)}</span>
+      const allCats = activeAllCategories();
+      txListEl.innerHTML = sortedRows.map((e) => {
+        const catControl = e.isFee
+          ? `<span class="badge">${escapeHtml(e.category)}</span>`
+          : `<select class="select select-sm detail-cat-select" data-detail-tx-cat="${escapeHtml(e.id)}" aria-label="Categoria per ${escapeHtml(e.desc)}">${allCats.map((c) =>
+              `<option value="${escapeHtml(c)}" ${c === e.category ? 'selected' : ''}>${escapeHtml(c)}</option>`
+            ).join('')}</select>`;
+        return `
+          <div class="tx-row">
+            <div class="tx-main">
+              <div class="tx-desc">${escapeHtml(e.desc)}</div>
+              <div class="tx-meta">
+                <span class="mono">${escapeHtml(formatDateIT(e.date))}</span>
+                <span class="badge">${escapeHtml(e.account)}</span>
+                ${e.isFee ? '<span class="badge">Commissione</span>' : ''}
+              </div>
+            </div>
+            <div class="detail-tx-right">
+              <div class="tx-amt neg">${moneySpan(-e.amount)}</div>
+              ${catControl}
             </div>
           </div>
-          <div class="tx-amt neg">${moneySpan(-e.amount)}</div>
-        </div>
-      `).join('');
+        `;
+      }).join('');
+
+      txListEl.querySelectorAll('[data-detail-tx-cat]').forEach((sel) => {
+        sel.addEventListener('change', () => {
+          const idHash = sel.dataset.detailTxCat;
+          const newCategory = sel.value;
+          const rowObj = sortedRows.find((x) => x.id === idHash && !x.isFee);
+          if (!rowObj || rowObj.category === newCategory) return;
+
+          state.pendingRuleChange = {
+            idHash,
+            newCategory,
+            tx: { ID_Hash: idHash, Descrizione: rowObj.desc, Categoria: rowObj.category },
+            source: 'detail',
+          };
+          document.getElementById('ruleModalDesc').textContent =
+            `Vuoi salvare una regola permanente per "${rowObj.desc}" → "${newCategory}"?`;
+          document.getElementById('rulePatternInput').value = suggestRulePattern(rowObj.desc);
+          document.getElementById('ruleApplyExisting').checked = true;
+          document.getElementById('ruleModal').classList.add('open');
+        });
+      });
     }
   }
 }
@@ -1044,6 +1104,214 @@ function renderProjectionSection() {
   }
 }
 
+function renderCurrentMonthBudgetCard() {
+  const dash = state.dashboard;
+  if (!dash) return;
+  const budget = dash.currentMonthBudget && dash.currentMonthBudget[state.ui.shareMode === '100' ? '100' : '50'];
+  const subEl = document.getElementById('budgetSubtitle');
+  const boxEl = document.getElementById('budgetContent');
+  if (!boxEl) return;
+
+  if (!budget || !Array.isArray(budget.items) || budget.items.length === 0) {
+    if (subEl) subEl.textContent = 'Nessun budget mensile attivo: conferma le stime in Cash & Future';
+    boxEl.innerHTML = '<div class="empty-state">Nessun budget mensile per categoria ancora disponibile. Vai in <strong>Cash &amp; Future → Stime da confermare</strong> per attivare il monitoraggio del mese.</div>';
+    return;
+  }
+
+  const monthLabel = budget.month ? `${budget.month.slice(5, 7)}/${budget.month.slice(0, 4)}` : '';
+  if (subEl) {
+    subEl.textContent = `${monthLabel} · Giorno ${budget.dayOfMonth}/${budget.daysInMonth} (${Math.round(budget.pacePct)}% del mese)${budget.usingEstimatesFallback ? ' · basato su stime storiche' : ''}`;
+  }
+
+  const overallCls = budget.overallPct >= 100 ? 'over' : (budget.overallPct >= Math.min(99, budget.pacePct + 15) ? 'warn' : 'ok');
+  const fillW = Math.min(100, Math.max(0, budget.overallPct));
+  const paceW = Math.min(98, Math.max(2, budget.pacePct));
+
+  const rowsHtml = budget.items.map((it) => {
+    const color = getCategoryColor(it.category);
+    const barW = Math.min(100, Math.max(0, it.pct));
+    const pillLbl = it.status === 'over' ? `Over ${Math.round(it.pct)}%` : `${Math.round(it.pct)}%`;
+    return `
+      <div class="budget-row" role="button" tabindex="0" data-budget-cat="${escapeHtml(it.category)}" title="Vedi movimenti di ${escapeHtml(it.category)} del mese corrente">
+        <div class="budget-row-top">
+          <div class="budget-row-left">
+            <span class="dot" style="background:${escapeHtml(color)};"></span>
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(it.category)}</span>
+          </div>
+          <div class="budget-row-right">
+            <span class="mono">${moneySpan(it.spent)} / ${moneySpan(it.budget)}</span>
+            <span class="budget-status-pill ${it.status}">${escapeHtml(pillLbl)}</span>
+          </div>
+        </div>
+        <div class="budget-pace-track" style="height:7px;">
+          <div class="budget-pace-fill ${it.status}" style="width:${barW}%;"></div>
+          <div class="budget-pace-marker" style="left:${paceW}%;"></div>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  const unbudgetedHtml = (budget.unbudgeted && budget.unbudgeted.length > 0)
+    ? `<div class="budget-unbudgeted-note">Spese fuori budget nel mese: <strong>${moneySpan(budget.totalUnbudgetedSpent)}</strong> (${budget.unbudgeted.slice(0, 4).map((u) => `${escapeHtml(u.category)} ${moneySpan(u.spent)}`).join(' · ')})</div>`
+    : '';
+
+  boxEl.innerHTML = `
+    <div class="budget-summary-grid">
+      <div class="mini-stat">
+        <div class="mini-stat-label">Speso (budget)</div>
+        <div class="mini-stat-val">${moneySpan(budget.totalBudgetedSpent)}</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">Budget totale</div>
+        <div class="mini-stat-val">${moneySpan(budget.totalBudget)}</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">${budget.remaining >= 0 ? 'Residuo' : 'Sforamento'}</div>
+        <div class="mini-stat-val" style="color:${budget.remaining >= 0 ? 'var(--contanti)' : 'var(--danger)'};">${moneySpan(budget.remaining, { signed: budget.remaining < 0 })}</div>
+      </div>
+    </div>
+    <div class="budget-pace-wrap">
+      <div class="budget-pace-meta">
+        <span>Ritmo spese: <strong class="mono">${escapeHtml(formatPct(budget.overallPct, { decimals: 0 }))}</strong> vs giorno <strong class="mono">${escapeHtml(formatPct(budget.pacePct, { decimals: 0 }))}</strong></span>
+        <span>${budget.daysRemaining > 0 ? `Disponibile: <strong>${moneySpan(budget.dailyRecommended)}/g</strong> (${budget.daysRemaining}g)` : 'Ultimo giorno del mese'}</span>
+      </div>
+      <div class="budget-pace-track">
+        <div class="budget-pace-fill ${overallCls}" style="width:${fillW}%;"></div>
+        <div class="budget-pace-marker" style="left:${paceW}%;" title="Giorno ${budget.dayOfMonth} di ${budget.daysInMonth}"></div>
+      </div>
+    </div>
+    <div class="budget-list">${rowsHtml}</div>
+    ${unbudgetedHtml}
+  `;
+
+  boxEl.querySelectorAll('[data-budget-cat]').forEach((row) => {
+    const activate = () => {
+      const cat = row.dataset.budgetCat;
+      const monthStart = `${budget.month}-01`;
+      state.ui.detailCategory = cat;
+      state.ui.detailPreset = 'custom';
+      state.ui.detailStartDate = monthStart;
+      state.ui.detailEndDate = budget.referenceDate || todayIso();
+      saveUiPrefs(state.ui);
+      state.scrollToDetailTx = true;
+      loadDetailAccountData();
+    };
+    row.addEventListener('click', activate);
+    row.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        activate();
+      }
+    });
+  });
+}
+
+function renderNetWorthHistoryCard() {
+  const dash = state.dashboard;
+  const view = currentView();
+  if (!dash || !view) return;
+  const allPts = Array.isArray(dash.netWorthHistory) ? dash.netWorthHistory : [];
+  const startYm = String(view.startDate || '').slice(0, 7);
+  const endYm = String(view.endDate || '').slice(0, 7);
+  const pts = allPts.filter((p) => p.month >= startYm && p.month <= endYm);
+  const is100 = state.ui.shareMode === '100';
+  const pill = document.getElementById('netWorthDeltaPill');
+  const subEl = document.getElementById('netWorthHistorySub');
+  const chartEl = document.getElementById('netWorthHistoryChartEl');
+
+  if (subEl) {
+    subEl.textContent = `Liquidità + PAC versato (${is100 ? '100% Coppia' : '50% Mio'}) · ${pts.length} mesi`;
+  }
+  if (pill) {
+    if (pts.length >= 2) {
+      const firstVal = is100 ? pts[0].netWorth100 : pts[0].netWorth50;
+      const lastVal = is100 ? pts[pts.length - 1].netWorth100 : pts[pts.length - 1].netWorth50;
+      const delta = round2(lastVal - firstVal);
+      const pct = firstVal > 0 ? round2((delta / firstVal) * 100) : 0;
+      pill.style.display = 'inline-flex';
+      pill.className = `nw-delta-pill ${delta >= 0 ? 'pos' : 'neg'}`;
+      pill.textContent = state.ui.privacyMode
+        ? `••• (${formatPct(pct, { signed: true })})`
+        : `${formatEur(delta, { signed: true })} (${formatPct(pct, { signed: true })})`;
+    } else {
+      pill.style.display = 'none';
+    }
+  }
+  if (chartEl && state.ui.activeTab === 'analisi') {
+    requestAnimationFrame(() => renderNetWorthHistoryChart(chartEl, pts, state.ui.shareMode, state.ui.privacyMode));
+  }
+}
+
+function renderCoupleBalanceCard() {
+  const view = currentView();
+  const boxEl = document.getElementById('coupleBalanceContent');
+  const subEl = document.getElementById('coupleBalanceSub');
+  if (!view || !boxEl) return;
+
+  const cb = view.coupleBalance || {
+    userTotal: 0,
+    partnerTotal: 0,
+    combinedTotal: 0,
+    userSharePct: 50,
+    partnerSharePct: 50,
+    diff: 0,
+    equalizeDirect: 0,
+    userCount: 0,
+    partnerCount: 0,
+    otherCardIn: 0,
+    source: 'revolut',
+  };
+
+  if (subEl) {
+    subEl.textContent = `Dal ${formatDateIT(view.startDate)} al ${formatDateIT(view.endDate)}${cb.source === 'bbva_fallback' ? ' (stima da giroconti BBVA)' : ''}`;
+  }
+
+  if (cb.combinedTotal <= 0) {
+    boxEl.innerHTML = '<div class="empty-state">Nessun versamento rilevato sul conto cointestato nel periodo selezionato.</div>';
+    return;
+  }
+
+  let balanceMsg = 'Versamenti perfettamente in equilibrio (50/50).';
+  if (cb.diff > 0.5) {
+    balanceMsg = `Hai versato ${moneySpan(cb.diff)} in più nel periodo · conguaglio diretto per pareggiare: <strong>${moneySpan(cb.equalizeDirect)}</strong>`;
+  } else if (cb.diff < -0.5) {
+    balanceMsg = `La partner ha versato ${moneySpan(Math.abs(cb.diff))} in più nel periodo · conguaglio diretto per pareggiare: <strong>${moneySpan(cb.equalizeDirect)}</strong>`;
+  }
+  const otherHtml = cb.otherCardIn > 0
+    ? `<div class="helper-text" style="margin-top:6px;">Altre carte non riconosciute (da verificare in Sync): <strong>${moneySpan(cb.otherCardIn)}</strong></div>`
+    : '';
+
+  boxEl.innerHTML = `
+    <div class="couple-bar" aria-label="Ripartizione versamenti coppia">
+      <div class="couple-bar-seg user" style="width:${Math.min(100, Math.max(0, cb.userSharePct))}%;"></div>
+      <div class="couple-bar-seg partner" style="width:${Math.min(100, Math.max(0, cb.partnerSharePct))}%;"></div>
+    </div>
+    <div class="couple-bar-labels">
+      <span><span class="dot" style="background:var(--bbva);"></span>Tu: <strong class="mono">${escapeHtml(formatPct(cb.userSharePct, { decimals: 1 }))}</strong></span>
+      <span><span class="dot" style="background:var(--revolut);"></span>Partner: <strong class="mono">${escapeHtml(formatPct(cb.partnerSharePct, { decimals: 1 }))}</strong></span>
+    </div>
+    <div class="flows-summary-grid">
+      <div class="mini-stat">
+        <div class="mini-stat-label">Tu hai versato</div>
+        <div class="mini-stat-val" style="color:var(--bbva);">${moneySpan(cb.userTotal)}</div>
+        <div class="kpi-note">${escapeHtml(String(cb.userCount || 0))} versamenti</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">Partner ha versato</div>
+        <div class="mini-stat-val" style="color:var(--revolut);">${moneySpan(cb.partnerTotal)}</div>
+        <div class="kpi-note">${escapeHtml(String(cb.partnerCount || 0))} versamenti</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">Totale versato</div>
+        <div class="mini-stat-val">${moneySpan(cb.combinedTotal)}</div>
+        <div class="kpi-note">Differenza: ${moneySpan(cb.diff, { signed: true })}</div>
+      </div>
+    </div>
+    <div class="couple-diff-note">${balanceMsg}</div>
+    ${otherHtml}
+  `;
+}
+
 function renderAnalisiView() {
   const dash = state.dashboard;
   const view = currentView();
@@ -1096,6 +1364,10 @@ function renderAnalisiView() {
       </div>
     `;
   }
+
+  renderCurrentMonthBudgetCard();
+  renderNetWorthHistoryCard();
+  renderCoupleBalanceCard();
 
   // Alerts
   const alertsEl = document.getElementById('alertsContainer');
@@ -1197,7 +1469,7 @@ function renderAnalisiView() {
           btn.textContent = 'Generazione...';
           try {
             const res = await generateMonthlyReport(state.settings);
-            state.dashboard = res.dashboard;
+            applyFreshDashboard(res.dashboard);
             state.reportIndexMonthly = 0;
             renderAll();
             showToast('Report mensile pronto.', 'success');
@@ -1277,6 +1549,21 @@ function recurrenceLabel(ric) {
   return 'Singola';
 }
 
+function resetCashForm() {
+  const editEl = document.getElementById('cashEditId');
+  if (editEl) editEl.value = '';
+  const amtEl = document.getElementById('cashAmount');
+  if (amtEl) amtEl.value = '';
+  const noteEl = document.getElementById('cashNote');
+  if (noteEl) noteEl.value = '';
+  const dateEl = document.getElementById('cashDate');
+  if (dateEl) dateEl.value = todayIso();
+  const submitBtn = document.getElementById('cashSubmitBtn');
+  if (submitBtn) submitBtn.textContent = 'Aggiungi movimento contanti';
+  const cancelBtn = document.getElementById('cashCancelEditBtn');
+  if (cancelBtn) cancelBtn.style.display = 'none';
+}
+
 function renderContantiView() {
   const dash = state.dashboard;
   if (!dash) return;
@@ -1297,17 +1584,64 @@ function renderContantiView() {
       cashList.innerHTML = '<div class="empty-state">Nessun movimento contanti registrato.</div>';
     } else {
       cashList.innerHTML = state.recentCashItems.map((t) => `
-        <div class="tx-row">
-          <div class="tx-main">
-            <div class="tx-desc">${escapeHtml(t.Descrizione)}</div>
-            <div class="tx-meta">
-              <span class="mono">${escapeHtml(formatDateIT(t.Data))}</span>
-              <span class="badge">${escapeHtml(t.Categoria)}</span>
+        <div class="tx-row stacked">
+          <div class="review-row-top">
+            <div class="tx-main">
+              <div class="tx-desc">${escapeHtml(t.Descrizione)}</div>
+              <div class="tx-meta">
+                <span class="mono">${escapeHtml(formatDateIT(t.Data))}</span>
+                <span class="badge">${escapeHtml(t.Categoria)}</span>
+              </div>
             </div>
+            <div class="tx-amt ${t.Importo_Netto >= 0 ? 'pos' : 'neg'}">${moneySpan(t.Importo_Netto, { signed: true })}</div>
           </div>
-          <div class="tx-amt ${t.Importo_Netto >= 0 ? 'pos' : 'neg'}">${moneySpan(t.Importo_Netto, { signed: true })}</div>
+          <div class="cash-tx-actions">
+            <button class="btn btn-secondary btn-sm" type="button" data-edit-cash="${escapeHtml(t.ID_Hash)}">Mod</button>
+            <button class="btn btn-danger btn-sm" type="button" data-del-cash="${escapeHtml(t.ID_Hash)}" aria-label="Elimina movimento contanti">✕</button>
+          </div>
         </div>
       `).join('');
+
+      cashList.querySelectorAll('[data-edit-cash]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const tx = state.recentCashItems.find((x) => x.ID_Hash === btn.dataset.editCash);
+          if (!tx) return;
+          state.cashDirection = tx.Importo_Netto >= 0 ? 'Entrata' : 'Uscita';
+          document.getElementById('cashDirOutBtn')?.classList.toggle('active', state.cashDirection === 'Uscita');
+          document.getElementById('cashDirInBtn')?.classList.toggle('active', state.cashDirection === 'Entrata');
+          populateCashCategorySelect();
+          document.getElementById('cashEditId').value = tx.ID_Hash;
+          document.getElementById('cashAmount').value = String(Math.abs(tx.Importo_Netto));
+          document.getElementById('cashDate').value = tx.Data || todayIso();
+          const catSel = document.getElementById('cashCategory');
+          if (catSel && tx.Categoria) catSel.value = tx.Categoria;
+          document.getElementById('cashNote').value = tx.Descrizione || '';
+          document.getElementById('cashSubmitBtn').textContent = 'Aggiorna movimento contanti';
+          document.getElementById('cashCancelEditBtn').style.display = 'inline-flex';
+          document.getElementById('cashForm')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        });
+      });
+
+      cashList.querySelectorAll('[data-del-cash]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const tx = state.recentCashItems.find((x) => x.ID_Hash === btn.dataset.delCash);
+          if (!tx) return;
+          const ok = window.confirm(`Eliminare "${tx.Descrizione}" (${formatEur(tx.Importo_Netto, { signed: true })} del ${formatDateIT(tx.Data)})?`);
+          if (!ok) return;
+          btn.disabled = true;
+          try {
+            const res = await deleteCashTransaction(state.settings, tx.ID_Hash);
+            if (document.getElementById('cashEditId')?.value === tx.ID_Hash) resetCashForm();
+            applyFreshDashboard(res.dashboard);
+            await Promise.all([loadRecentCash(), loadDetailAccountData()]);
+            renderAll();
+            showToast('Movimento contanti eliminato.', 'info');
+          } catch (err) {
+            showToast(err.message, 'error');
+            btn.disabled = false;
+          }
+        });
+      });
     }
   }
 
@@ -1405,7 +1739,7 @@ function renderContantiView() {
             account: p.account,
             category: p.category,
           });
-          state.dashboard = res.dashboard;
+          applyFreshDashboard(res.dashboard);
           renderAll();
           showToast(`"${p.titolo}" aggiunta alle confermate.`, 'success');
         } catch (err) {
@@ -1419,7 +1753,7 @@ function renderContantiView() {
         btn.disabled = true;
         try {
           const res = await dismissPredictedExpense(state.settings, btn.dataset.dismissPred);
-          state.dashboard = res.dashboard;
+          applyFreshDashboard(res.dashboard);
           renderAll();
           showToast('Stima scartata.', 'info');
         } catch (err) {
@@ -1479,7 +1813,7 @@ function renderContantiView() {
     btn.addEventListener('click', async () => {
       try {
         const res = await deleteFutureExpense(state.settings, btn.dataset.delFuture);
-        state.dashboard = res.dashboard;
+        applyFreshDashboard(res.dashboard);
         renderAll();
         showToast('Spesa futura eliminata.', 'success');
       } catch (err) {
@@ -1556,7 +1890,7 @@ function renderCategoryProposals() {
           id: btn.dataset.propApprove,
           decision: 'approve',
         });
-        state.dashboard = res.dashboard;
+        applyFreshDashboard(res.dashboard);
         await loadReviewList({ resetPage: true });
         renderAll();
         showToast(`Categoria "${res.approvedName}" approvata (${res.updatedTx} mov.).`, 'success');
@@ -1574,7 +1908,7 @@ function renderCategoryProposals() {
           id: btn.dataset.propReject,
           decision: 'reject',
         });
-        state.dashboard = res.dashboard;
+        applyFreshDashboard(res.dashboard);
         renderAll();
         showToast('Proposta rifiutata.', 'info');
       } catch (err) {
@@ -1613,6 +1947,118 @@ function renderSyncStatsBox(stats, targetEl) {
   `;
 }
 
+function openRulesManagerModal() {
+  renderRulesManagerModal();
+  document.getElementById('rulesManagerModal')?.classList.add('open');
+}
+
+function renderRulesManagerModal() {
+  const dash = state.dashboard;
+  if (!dash) return;
+  const rules = dash.rules || [];
+  const customCats = dash.customCategories || [];
+  const allCats = activeAllCategories();
+
+  const catSel = document.getElementById('ruleMgrCategory');
+  if (catSel) {
+    const prev = catSel.value || 'Altro';
+    catSel.innerHTML = allCats.map((c) =>
+      `<option value="${escapeHtml(c)}" ${c === prev ? 'selected' : ''}>${escapeHtml(c)}</option>`
+    ).join('');
+  }
+
+  const filter = state.ruleMgrFilter === 'all' ? 'all' : 'mine';
+  document.getElementById('ruleFilterMineBtn')?.classList.toggle('active', filter === 'mine');
+  document.getElementById('ruleFilterAllBtn')?.classList.toggle('active', filter === 'all');
+
+  const mineCount = rules.filter((r) => r.origine !== 'Default').length;
+  const btnMine = document.getElementById('ruleFilterMineBtn');
+  const btnAll = document.getElementById('ruleFilterAllBtn');
+  if (btnMine) btnMine.textContent = `Solo mie (${mineCount})`;
+  if (btnAll) btnAll.textContent = `Tutte (${rules.length})`;
+
+  const q = String(state.ruleMgrSearch || '').trim().toLowerCase();
+  const visible = rules.filter((r) => {
+    if (filter === 'mine' && r.origine === 'Default') return false;
+    if (!q) return true;
+    return String(r.pattern || '').toLowerCase().includes(q) || String(r.categoria || '').toLowerCase().includes(q);
+  });
+
+  const listEl = document.getElementById('rulesManagerList');
+  if (listEl) {
+    if (visible.length === 0) {
+      listEl.innerHTML = `<div class="empty-state">${filter === 'mine' && !q ? 'Nessuna regola personalizzata salvata.' : 'Nessuna regola trovata.'}</div>`;
+    } else {
+      listEl.innerHTML = visible.map((r) => `
+        <div class="rule-item">
+          <div class="rule-item-main">
+            <div class="rule-pattern" title="${escapeHtml(r.pattern)}">${escapeHtml(r.pattern)}</div>
+            <div class="rule-meta">
+              <span class="badge ai">${escapeHtml(r.categoria)}</span>
+              <span class="badge ${r.origine === 'Default' ? '' : 'manuale'}">${escapeHtml(r.origine || 'Manuale')}</span>
+            </div>
+          </div>
+          <button class="btn btn-danger btn-sm" type="button" data-del-rule="${escapeHtml(r.id)}" aria-label="Elimina regola">✕</button>
+        </div>
+      `).join('');
+
+      listEl.querySelectorAll('[data-del-rule]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const id = btn.dataset.delRule;
+          const rObj = rules.find((x) => x.id === id);
+          if (!rObj) return;
+          if (!window.confirm(`Eliminare la regola "${rObj.pattern}" → "${rObj.categoria}"?`)) return;
+          btn.disabled = true;
+          try {
+            const res = await deleteRule(state.settings, id);
+            applyFreshDashboard(res.dashboard);
+            renderRulesManagerModal();
+            renderSyncView();
+            showToast('Regola eliminata.', 'info');
+          } catch (err) {
+            showToast(err.message, 'error');
+            btn.disabled = false;
+          }
+        });
+      });
+    }
+  }
+
+  const customEl = document.getElementById('customCategoriesList');
+  if (customEl) {
+    if (customCats.length === 0) {
+      customEl.innerHTML = '<span class="helper-text">Nessuna categoria personalizzata.</span>';
+    } else {
+      customEl.innerHTML = customCats.map((name) => `
+        <span class="custom-cat-chip">
+          <span>${escapeHtml(name)}</span>
+          <button type="button" data-del-custom-cat="${escapeHtml(name)}" title="Rimuovi categoria" aria-label="Rimuovi ${escapeHtml(name)}">✕</button>
+        </span>
+      `).join('');
+
+      customEl.querySelectorAll('[data-del-custom-cat]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const name = btn.dataset.delCustomCat;
+          if (!window.confirm(`Rimuovere la categoria personalizzata "${name}"? I movimenti collegati passeranno su "Altro".`)) return;
+          btn.disabled = true;
+          try {
+            const res = await deleteCustomCategory(state.settings, name);
+            applyFreshDashboard(res.dashboard);
+            renderRulesManagerModal();
+            populateCashCategorySelect();
+            await Promise.all([loadReviewList({ resetPage: false }), loadDetailAccountData()]);
+            renderAll();
+            showToast(`Categoria "${name}" rimossa (${res.reassignedCount || 0} movimenti → Altro).`, 'info');
+          } catch (err) {
+            showToast(err.message, 'error');
+            btn.disabled = false;
+          }
+        });
+      });
+    }
+  }
+}
+
 function renderSyncView() {
   const dash = state.dashboard;
   if (!dash) return;
@@ -1622,6 +2068,12 @@ function renderSyncView() {
     lbl.textContent = dash.meta.lastSync
       ? `Ultimo sync: ${formatDateIT(dash.meta.lastSync)} · ${dash.meta.totalTransactions} movimenti in storico`
       : `${dash.meta.totalTransactions} movimenti in storico`;
+  }
+
+  const openRulesBtn = document.getElementById('openRulesManagerBtn');
+  if (openRulesBtn) {
+    const rCnt = (dash.rules || []).length;
+    openRulesBtn.textContent = `Gestisci Regole (${rCnt})`;
   }
 
   renderAiProgressBar();
@@ -1700,7 +2152,7 @@ function renderSyncView() {
       const tx = state.reviewItems.find((x) => x.ID_Hash === idHash);
       if (!tx || tx.Categoria === newCategory) return;
 
-      state.pendingRuleChange = { idHash, newCategory, tx };
+      state.pendingRuleChange = { idHash, newCategory, tx, source: 'review' };
       document.getElementById('ruleModalDesc').textContent =
         `Vuoi salvare una regola permanente per "${tx.Descrizione}" → "${newCategory}"?`;
       document.getElementById('rulePatternInput').value = suggestRulePattern(tx.Descrizione);
@@ -1733,6 +2185,7 @@ function switchTab(tab) {
     renderSilosView();
     setTimeout(resizeAllCharts, 40);
   } else if (tab === 'analisi') {
+    renderNetWorthHistoryCard();
     loadDetailAccountData();
     setTimeout(resizeAllCharts, 40);
   } else if (tab === 'contanti') {
@@ -1766,12 +2219,59 @@ async function loadReviewList({ resetPage = false } = {}) {
   }
 }
 
+function applyFreshDashboard(dash) {
+  if (!dash) return;
+  state.dashboard = dash;
+  if (state.settings.mode === 'live' && dash.meta && dash.meta.mode === 'live') {
+    saveLiveDashboardCache(state.settings, dash);
+    state.liveCacheStatus = 'live';
+    state.liveCacheSavedAt = new Date().toISOString();
+  }
+}
+
+async function refreshLiveFromServer({ forceRefresh = false, showDoneToast = false } = {}) {
+  state.isRefreshingLive = true;
+  document.getElementById('refreshLiveBtn')?.classList.add('spinning');
+  if (state.liveCacheStatus !== 'live') state.liveCacheStatus = 'refreshing';
+  renderHeader();
+  try {
+    const fresh = await fetchDashboard(state.settings, { forceRefresh });
+    state.dashboard = fresh;
+    state.liveCacheStatus = 'live';
+    state.liveCacheSavedAt = new Date().toISOString();
+    syncProjDraftFromDashboard();
+    renderAll();
+    await Promise.all([loadRecentCash(), loadReviewList({ resetPage: true }), loadDetailAccountData()]);
+    if (showDoneToast) showToast('Dati aggiornati dal server.', 'success');
+    return true;
+  } catch (err) {
+    if (state.dashboard && state.dashboard.meta && state.dashboard.meta.mode === 'live') {
+      state.liveCacheStatus = 'offline';
+      renderHeader();
+      showToast(`Offline / errore rete: mostro dati salvati (${err.message}).`, 'info');
+    } else {
+      showToast(`Errore caricamento: ${err.message}`, 'error');
+      const demoDash = await fetchDashboard({ mode: 'demo' });
+      state.dashboard = demoDash;
+      state.liveCacheStatus = 'none';
+      syncProjDraftFromDashboard();
+      renderAll();
+      loadDetailAccountData();
+    }
+    return false;
+  } finally {
+    state.isRefreshingLive = false;
+    document.getElementById('refreshLiveBtn')?.classList.remove('spinning');
+    renderHeader();
+  }
+}
+
 async function loadRecentCash() {
   try {
     const res = await fetchTransactions(state.settings, {
       filter: 'cash',
       page: 1,
-      pageSize: 15,
+      pageSize: 30,
     });
     state.recentCashItems = res.items || [];
     renderContantiView();
@@ -1779,6 +2279,19 @@ async function loadRecentCash() {
 }
 
 async function loadAllData() {
+  if (state.settings.mode === 'live') {
+    const cached = loadLiveDashboardCache(state.settings);
+    if (cached && cached.dashboard) {
+      state.dashboard = cached.dashboard;
+      state.liveCacheStatus = 'refreshing';
+      state.liveCacheSavedAt = cached.savedAt || '';
+      syncProjDraftFromDashboard();
+      renderAll();
+    }
+    await refreshLiveFromServer({ forceRefresh: false, showDoneToast: false });
+    return;
+  }
+  state.liveCacheStatus = 'none';
   try {
     state.dashboard = await fetchDashboard(state.settings);
     syncProjDraftFromDashboard();
@@ -1786,13 +2299,6 @@ async function loadAllData() {
     await Promise.all([loadRecentCash(), loadReviewList({ resetPage: true }), loadDetailAccountData()]);
   } catch (err) {
     showToast(`Errore caricamento: ${err.message}`, 'error');
-    if (state.settings.mode === 'live') {
-      const demoDash = await fetchDashboard({ mode: 'demo' });
-      state.dashboard = demoDash;
-      syncProjDraftFromDashboard();
-      renderAll();
-      loadDetailAccountData();
-    }
   }
 }
 
@@ -1883,7 +2389,7 @@ async function runCategorizeAILoop() {
       }
       const res = await categorizePendingAI(state.settings, 1);
       totalCat += res.categorized || 0;
-      if (res.dashboard) state.dashboard = res.dashboard;
+      if (res.dashboard) applyFreshDashboard(res.dashboard);
       renderHeader();
       renderAiProgressBar();
       renderCategoryProposals();
@@ -1965,7 +2471,10 @@ function bindEvents() {
     saveUiPrefs(state.ui);
     applyPrivacyClass();
     renderSilosView();
-    if (state.ui.activeTab === 'analisi') renderDetailTrendChartSection(state.detailResult);
+    if (state.ui.activeTab === 'analisi') {
+      renderDetailTrendChartSection(state.detailResult);
+      renderNetWorthHistoryCard();
+    }
   });
 
   // Period buttons (shared Silos & Analisi)
@@ -2081,7 +2590,7 @@ function bindEvents() {
         pac_rendimento_attuale_pct: String(state.projDraft.currentReturnPct),
         pac_rendimento_atteso_pct: String(state.projDraft.expectedReturnPct),
       });
-      state.dashboard = res.dashboard;
+      applyFreshDashboard(res.dashboard);
       syncProjDraftFromDashboard();
       renderProjectionSection();
       showToast('Parametri Prospetto Futuro salvati.', 'success');
@@ -2214,9 +2723,14 @@ function bindEvents() {
     });
   });
 
+  document.getElementById('cashCancelEditBtn')?.addEventListener('click', () => {
+    resetCashForm();
+  });
+
   document.getElementById('cashForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const btn = document.getElementById('cashSubmitBtn');
+    const editId = (document.getElementById('cashEditId')?.value || '').trim();
     btn.disabled = true;
     try {
       const payload = {
@@ -2226,13 +2740,14 @@ function bindEvents() {
         category: document.getElementById('cashCategory').value,
         note: document.getElementById('cashNote').value.trim(),
       };
-      const res = await addCashTransaction(state.settings, payload);
-      state.dashboard = res.dashboard;
-      document.getElementById('cashAmount').value = '';
-      document.getElementById('cashNote').value = '';
+      const res = editId
+        ? await updateCashTransaction(state.settings, { idHash: editId, ...payload })
+        : await addCashTransaction(state.settings, payload);
+      applyFreshDashboard(res.dashboard);
+      resetCashForm();
       await Promise.all([loadRecentCash(), loadDetailAccountData()]);
       renderAll();
-      showToast('Movimento contanti salvato.', 'success');
+      showToast(editId ? 'Movimento contanti aggiornato.' : 'Movimento contanti salvato.', 'success');
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
@@ -2253,7 +2768,7 @@ function bindEvents() {
         date: todayIso(),
       };
       const res = await reconcileCashBalance(state.settings, payload);
-      state.dashboard = res.dashboard;
+      applyFreshDashboard(res.dashboard);
       document.getElementById('reconcileCashTarget').value = '';
       await Promise.all([loadRecentCash(), loadDetailAccountData()]);
       renderAll();
@@ -2283,7 +2798,7 @@ function bindEvents() {
     btn.disabled = true;
     try {
       const res = await reconcileFutureExpenses(state.settings, false);
-      state.dashboard = res.dashboard;
+      applyFreshDashboard(res.dashboard);
       renderAll();
       showToast(`Verifica: ${res.verifiedCount} confermate, ${res.removedCount} stime rimosse, ${res.missedManualCount} manuali scadute.`, 'info');
     } catch (err) {
@@ -2315,7 +2830,7 @@ function bindEvents() {
         attiva: true,
       };
       const res = await saveFutureExpense(state.settings, payload);
-      state.dashboard = res.dashboard;
+      applyFreshDashboard(res.dashboard);
       document.getElementById('futureEditId').value = '';
       document.getElementById('futureForm').reset();
       document.getElementById('futureSubmitBtn').textContent = 'Salva spesa futura';
@@ -2339,7 +2854,7 @@ function bindEvents() {
     btn.textContent = 'Sincronizzazione...';
     try {
       const res = await syncDrive(state.settings);
-      state.dashboard = res.dashboard;
+      applyFreshDashboard(res.dashboard);
       await Promise.all([loadReviewList({ resetPage: true }), loadRecentCash(), loadDetailAccountData()]);
       renderAll();
       showToast(`Sync completato: ${res.sync.imported} nuovi movimenti.`, 'success');
@@ -2361,7 +2876,7 @@ function bindEvents() {
     btn.disabled = true;
     try {
       const res = await generateWeeklyReport(state.settings);
-      state.dashboard = res.dashboard;
+      applyFreshDashboard(res.dashboard);
       state.reportIndexWeekly = 0;
       state.ui.coachTab = 'weekly';
       saveUiPrefs(state.ui);
@@ -2381,7 +2896,7 @@ function bindEvents() {
     btn.textContent = 'Generazione...';
     try {
       const res = await generateMonthlyReport(state.settings);
-      state.dashboard = res.dashboard;
+      applyFreshDashboard(res.dashboard);
       state.reportIndexMonthly = 0;
       state.ui.coachTab = 'monthly';
       saveUiPrefs(state.ui);
@@ -2404,7 +2919,7 @@ function bindEvents() {
     btn.textContent = 'Ricategorizzazione...';
     try {
       const res = await reclassifyTransactions(state.settings, { includeManual: false });
-      state.dashboard = res.dashboard;
+      applyFreshDashboard(res.dashboard);
       await Promise.all([loadReviewList({ resetPage: true }), loadDetailAccountData()]);
       renderAll();
       showToast(`Fatto: ${res.reclassifiedByRules || 0} da regole, ${res.partnerFixed || 0} Partner riallineati, ${res.queuedForAI || 0} in attesa AI.`, 'success');
@@ -2426,7 +2941,7 @@ function bindEvents() {
     btn.textContent = 'Preparazione...';
     try {
       const res = await requeueAltroForSearch(state.settings);
-      state.dashboard = res.dashboard;
+      applyFreshDashboard(res.dashboard);
       await loadReviewList({ resetPage: true });
       renderAll();
       if (res.queuedForAI > 0) {
@@ -2470,11 +2985,94 @@ function bindEvents() {
 
   // Settings Modal
   document.getElementById('settingsBtn')?.addEventListener('click', openSettingsModal);
+  document.getElementById('refreshLiveBtn')?.addEventListener('click', async () => {
+    if (state.settings.mode !== 'live' || state.isRefreshingLive) return;
+    await refreshLiveFromServer({ forceRefresh: true, showDoneToast: true });
+  });
+  document.getElementById('editBudgetBtn')?.addEventListener('click', () => {
+    state.ui.futureSubTab = 'confirmed';
+    saveUiPrefs(state.ui);
+    switchTab('contanti');
+    document.getElementById('futureExpensesList')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
   document.getElementById('closeSettingsBtn')?.addEventListener('click', () => {
     document.getElementById('settingsModal').classList.remove('open');
   });
   document.getElementById('settingsModal')?.addEventListener('click', (e) => {
     if (e.target.id === 'settingsModal') e.currentTarget.classList.remove('open');
+  });
+
+  // Rules Manager Modal
+  document.getElementById('openRulesManagerBtn')?.addEventListener('click', openRulesManagerModal);
+  document.getElementById('closeRulesManagerBtn')?.addEventListener('click', () => {
+    document.getElementById('rulesManagerModal').classList.remove('open');
+  });
+  document.getElementById('rulesManagerModal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'rulesManagerModal') e.currentTarget.classList.remove('open');
+  });
+  document.querySelectorAll('[data-rule-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.ruleMgrFilter = btn.dataset.ruleFilter === 'all' ? 'all' : 'mine';
+      renderRulesManagerModal();
+    });
+  });
+  document.getElementById('ruleMgrSearch')?.addEventListener('input', (e) => {
+    state.ruleMgrSearch = e.target.value || '';
+    renderRulesManagerModal();
+  });
+  document.getElementById('ruleMgrForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById('ruleMgrSubmitBtn');
+    const pattern = document.getElementById('ruleMgrPattern').value.trim();
+    const categoria = document.getElementById('ruleMgrCategory').value;
+    const applyExisting = document.getElementById('ruleMgrApplyExisting').checked;
+    if (!pattern) {
+      showToast('Inserisci un pattern valido.', 'error');
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const res = await saveRule(state.settings, { pattern, categoria, applyExisting });
+      applyFreshDashboard(res.dashboard);
+      document.getElementById('ruleMgrPattern').value = '';
+      renderRulesManagerModal();
+      await Promise.all([loadReviewList({ resetPage: false }), loadDetailAccountData()]);
+      renderAll();
+      showToast(
+        applyExisting
+          ? `Regola salvata (${res.updatedCount || 0} movimenti aggiornati).`
+          : 'Regola salvata.',
+        'success'
+      );
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  document.getElementById('customCategoryForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const input = document.getElementById('customCategoryInput');
+    const btn = document.getElementById('customCategorySubmitBtn');
+    const name = input.value.trim();
+    if (!name || name.length < 2) {
+      showToast('Inserisci un nome categoria valido (almeno 2 caratteri).', 'error');
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const res = await addCustomCategory(state.settings, name);
+      applyFreshDashboard(res.dashboard);
+      input.value = '';
+      renderRulesManagerModal();
+      populateCashCategorySelect();
+      renderAll();
+      showToast(`Categoria "${name}" aggiunta.`, 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   let tempMode = state.settings.mode;
@@ -2493,7 +3091,7 @@ function bindEvents() {
     status.textContent = 'Verifica...';
     try {
       const res = await pingBackend(url);
-      status.textContent = `OK (v${res.version || '2.1'})`;
+      status.textContent = `OK (v${res.version || '2.5.0'})`;
       status.style.color = 'var(--contanti)';
     } catch (err) {
       status.textContent = `Errore: ${err.message}`;
@@ -2503,12 +3101,18 @@ function bindEvents() {
 
   document.getElementById('saveSettingsBtn')?.addEventListener('click', async () => {
     const prevMode = state.settings.mode;
+    const prevUrl = state.settings.apiUrl;
     const modeActive = document.getElementById('modeLiveBtn').classList.contains('active') ? 'live' : 'demo';
     const nextSettings = {
       mode: modeActive,
       apiUrl: document.getElementById('cfgApiUrl').value.trim(),
       appToken: document.getElementById('cfgAppToken').value.trim(),
     };
+    if (prevMode !== nextSettings.mode || prevUrl !== nextSettings.apiUrl) {
+      clearLiveDashboardCache();
+      state.liveCacheStatus = 'none';
+      state.liveCacheSavedAt = '';
+    }
     state.settings = nextSettings;
     saveSettings(nextSettings);
 
@@ -2522,7 +3126,7 @@ function bindEvents() {
         };
         if (nextSettings.mode === 'demo' || (nextSettings.apiUrl && nextSettings.appToken)) {
           const res = await saveConfigValues(nextSettings, configPayload);
-          state.dashboard = res.dashboard;
+          applyFreshDashboard(res.dashboard);
         }
       }
       document.getElementById('settingsModal').classList.remove('open');
@@ -2535,6 +3139,9 @@ function bindEvents() {
 
   document.getElementById('resetDemoBtn')?.addEventListener('click', async () => {
     resetDemoState();
+    clearLiveDashboardCache();
+    state.liveCacheStatus = 'none';
+    state.liveCacheSavedAt = '';
     state.chatHistory = [];
     state.settings = { ...state.settings, mode: 'demo' };
     saveSettings(state.settings);
@@ -2545,9 +3152,14 @@ function bindEvents() {
 
   // Rule Modal
   const closeRuleModal = () => {
+    const src = state.pendingRuleChange ? state.pendingRuleChange.source : 'review';
     document.getElementById('ruleModal').classList.remove('open');
     state.pendingRuleChange = null;
-    loadReviewList({ resetPage: false });
+    if (src === 'detail') {
+      renderDetailSection();
+    } else {
+      loadReviewList({ resetPage: false });
+    }
   };
   document.getElementById('closeRuleModalBtn')?.addEventListener('click', closeRuleModal);
   document.getElementById('ruleModal')?.addEventListener('click', (e) => {
@@ -2559,7 +3171,7 @@ function bindEvents() {
     const { idHash, newCategory } = state.pendingRuleChange;
     try {
       const res = await updateTransactionCategory(state.settings, { idHash, category: newCategory });
-      state.dashboard = res.dashboard;
+      applyFreshDashboard(res.dashboard);
       document.getElementById('ruleModal').classList.remove('open');
       state.pendingRuleChange = null;
       await Promise.all([loadReviewList({ resetPage: false }), loadDetailAccountData()]);
@@ -2585,7 +3197,7 @@ function bindEvents() {
         category: newCategory,
         saveRule: { pattern, applyExisting },
       });
-      state.dashboard = res.dashboard;
+      applyFreshDashboard(res.dashboard);
       document.getElementById('ruleModal').classList.remove('open');
       state.pendingRuleChange = null;
       await Promise.all([loadReviewList({ resetPage: false }), loadDetailAccountData()]);

@@ -86,6 +86,18 @@ In Apps Script vai su **Impostazioni progetto** (icona ⚙️ a sinistra) → sc
 
 ---
 
+## Novità v2.5.0
+
+- **Budget Mese Corrente:** confronto live tra speso del mese e budget mensili per categoria confermati in *Cash & Future*, con tacca verticale di ritmo sul giorno corrente, stato (`ok` / `warn` / `over`), residuo giornaliero consigliato, spese fuori budget e click diretto per aprire i movimenti del mese in *Dettaglio Conti*.
+- **Evoluzione Patrimonio Netto:** grafico ad area impilata mese per mese (**Liquidità + PAC versato**) con pillola variazione `€ (%)` nel periodo e supporto *Privacy Mode* / tema chiaro-scuro.
+- **Bilancio Coppia 50/50 · Revolut:** riepilogo affiancato dei tuoi versamenti e di quelli della partner sul conto cointestato, barra di ripartizione percentuale, differenza e conguaglio diretto per pareggiare.
+- **Dettaglio Conti modificabile:** selettore categoria inline sui movimenti (escluse le commissioni ATM) per riclassificare al volo o salvare una regola permanente senza passare da *Sync*.
+- **Modifica / Elimina movimenti Contanti:** pulsanti **`Mod`** ed **`✕`** sulla lista degli ultimi movimenti contanti (protetto lato backend: modificabili solo righe del conto `Contanti`).
+- **Gestisci Regole & Categorie personalizzate:** modale dedicata in *Sync* per creare, filtrare, cercare ed eliminare regole regex e aggiungere/rimuovere categorie personalizzate (con riassegnazione automatica su `Altro`).
+- **Apertura istantanea, Offline & Concorrenza sicura:** cache locale del dashboard Live (senza mai salvare `APP_TOKEN`), caching ECharts/font nel Service Worker (`v10`), tasto refresh manuale in header, **`CacheService`** a chunk e **`LockService`** su tutte le scritture in `backend/Code.gs`.
+
+---
+
 ## Novità v2.1
 
 - **Dettaglio Conti con calendario custom:** selettore rapido (`3G`, `7G`, `1M`, `3M`, `6M`, `12M`, `Tutto`), pulsanti anno dinamici, calendario `Da` / `A`, filtro categoria e confronto immediato **Spese nette per conto** (`BBVA` · `Revolut` · `Contanti`).

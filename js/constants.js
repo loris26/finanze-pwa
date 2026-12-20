@@ -1,4 +1,4 @@
-export const REQUIRED_BACKEND_VERSION = '2.4.0';
+export const REQUIRED_BACKEND_VERSION = '2.5.0';
 
 export const CATEGORIES_OUT = [
   'Casa',
@@ -121,6 +121,7 @@ export const STORAGE_KEYS = {
   SETTINGS: 'finanze_silos_settings_v2',
   UI: 'finanze_silos_ui_v2',
   DEMO_STATE: 'finanze_silos_demo_v2',
+  LIVE_CACHE: 'finanze_silos_live_cache_v1',
 };
 
 export const MONTHS_SHORT_IT = [

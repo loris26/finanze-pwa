@@ -66,6 +66,14 @@
               <circle cx="12" cy="12" r="3"></circle>
             </svg>
           </button>
+          <button id="refreshLiveBtn" class="icon-btn" type="button" aria-label="Aggiorna dati dal server" title="Aggiorna dati (bypassa cache)" style="display:none;">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
+              <path d="M3 3v5h5"></path>
+              <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path>
+              <path d="M16 16h5v5"></path>
+            </svg>
+          </button>
           <button id="settingsBtn" class="icon-btn" type="button" aria-label="Apri impostazioni" title="Impostazioni">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="3"></circle>
@@ -168,6 +176,38 @@
           </div>
         </div>
         <div id="kpiGrid" class="kpi-grid"></div>
+      </div>
+
+      <div class="card" id="currentMonthBudgetCard">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Budget Mese Corrente</h2>
+            <p id="budgetSubtitle" class="card-subtitle">Confronto speso finora vs budget mensili confermati</p>
+          </div>
+          <button id="editBudgetBtn" class="btn btn-secondary btn-sm" type="button">Modifica budget</button>
+        </div>
+        <div id="budgetContent"></div>
+      </div>
+
+      <div class="card" id="netWorthHistoryCard">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Evoluzione Patrimonio Netto</h2>
+            <p id="netWorthHistorySub" class="card-subtitle">Liquidità + PAC versato mese per mese</p>
+          </div>
+          <span id="netWorthDeltaPill" class="nw-delta-pill pos" style="display:none;">—</span>
+        </div>
+        <div id="netWorthHistoryChartEl" class="chart-box tall" aria-label="Grafico storico patrimonio netto"></div>
+      </div>
+
+      <div class="card" id="coupleBalanceCard">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Bilancio Coppia 50/50 · Revolut</h2>
+            <p id="coupleBalanceSub" class="card-subtitle">Confronto versamenti sul conto cointestato nel periodo</p>
+          </div>
+        </div>
+        <div id="coupleBalanceContent"></div>
       </div>
 
       <div class="card" id="aiCoachCard">
@@ -351,6 +391,7 @@
           <div id="cashBalancePill" class="badge manuale" style="font-size:11.5px;padding:4px 9px;">—</div>
         </div>
         <form id="cashForm" class="form-grid">
+          <input id="cashEditId" type="hidden" value="" />
           <div class="field full">
             <div class="segmented" style="width:100%;" role="group" aria-label="Direzione movimento">
               <button id="cashDirOutBtn" type="button" class="active" style="flex:1;" data-cash-dir="Uscita">Spesa (−)</button>
@@ -373,8 +414,9 @@
             <label for="cashNote">Nota</label>
             <input id="cashNote" class="input" type="text" maxlength="120" placeholder="Es. Mercato, regalo genitori..." />
           </div>
-          <div class="field full">
-            <button id="cashSubmitBtn" class="btn btn-primary" type="submit">Aggiungi movimento contanti</button>
+          <div class="field full btn-row">
+            <button id="cashSubmitBtn" class="btn btn-primary" type="submit" style="flex:1;">Aggiungi movimento contanti</button>
+            <button id="cashCancelEditBtn" class="btn btn-secondary" type="button" style="display:none;">Annulla</button>
           </div>
         </form>
         <div class="modal-divider" style="margin:18px 0 14px;"></div>
@@ -490,6 +532,7 @@
             <h2 class="card-title">Revisione Rapida Categorie</h2>
             <p class="card-subtitle">Usa “In attesa AI” per i movimenti ancora da classificare, o “Solo Verifica” per quelli dubbi</p>
           </div>
+          <button id="openRulesManagerBtn" class="btn btn-secondary btn-sm" type="button">Gestisci Regole (0)</button>
         </div>
         <div class="review-controls">
           <input id="reviewSearchInput" class="input" type="search" placeholder="Cerca esercente, causale o categoria..." />
@@ -648,6 +691,54 @@
       <div class="btn-row">
         <button id="confirmSaveRuleBtn" class="btn btn-primary" type="button" style="flex:1;">Salva regola + aggiorna</button>
         <button id="skipSaveRuleBtn" class="btn btn-secondary" type="button">Solo questo</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modale Gestione Regole & Categorie Custom -->
+  <div id="rulesManagerModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="rulesManagerTitle">
+    <div class="modal-sheet modal-sheet-lg">
+      <div class="modal-header">
+        <h2 id="rulesManagerTitle" class="modal-title">Gestisci Regole &amp; Categorie</h2>
+        <button id="closeRulesManagerBtn" class="icon-btn" type="button" aria-label="Chiudi">✕</button>
+      </div>
+
+      <form id="ruleMgrForm" class="rule-mgr-form">
+        <div class="field">
+          <label for="ruleMgrPattern">Nuova regola (pattern regex case-insensitive)</label>
+          <input id="ruleMgrPattern" class="input mono" type="text" placeholder="es. pizzeria|trattoria" required />
+        </div>
+        <div class="rule-mgr-row">
+          <select id="ruleMgrCategory" class="select" aria-label="Categoria regola"></select>
+          <button id="ruleMgrSubmitBtn" class="btn btn-primary btn-sm" type="submit">Salva regola</button>
+        </div>
+        <label class="checkbox-row">
+          <input id="ruleMgrApplyExisting" type="checkbox" checked />
+          <span>Applica subito anche ai movimenti non manuali simili</span>
+        </label>
+      </form>
+
+      <div class="modal-divider"></div>
+
+      <div class="rule-mgr-toolbar">
+        <div class="segmented compact" role="group" aria-label="Filtro regole">
+          <button id="ruleFilterMineBtn" type="button" class="active" data-rule-filter="mine">Solo mie</button>
+          <button id="ruleFilterAllBtn" type="button" data-rule-filter="all">Tutte</button>
+        </div>
+        <input id="ruleMgrSearch" class="input input-sm" type="search" placeholder="Cerca pattern o categoria..." />
+      </div>
+
+      <div id="rulesManagerList" class="rules-list"></div>
+
+      <div class="modal-divider"></div>
+
+      <div>
+        <h3 style="margin:0 0 8px;font-size:13px;color:var(--text);">Categorie personalizzate</h3>
+        <div id="customCategoriesList" class="custom-cat-chips"></div>
+        <form id="customCategoryForm" class="rule-mgr-row" style="margin-top:10px;">
+          <input id="customCategoryInput" class="input input-sm" type="text" maxlength="32" placeholder="Nuova categoria spesa (es. Animali)..." />
+          <button id="customCategorySubmitBtn" class="btn btn-secondary btn-sm" type="submit">Aggiungi</button>
+        </form>
       </div>
     </div>
   </div>

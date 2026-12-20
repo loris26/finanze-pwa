@@ -1,4 +1,5 @@
-const CACHE_NAME = 'finanze-pwa-v9';
+const CACHE_NAME = 'finanze-pwa-v10';
+const ECHARTS_URL = 'https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js';
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -19,7 +20,10 @@ const STATIC_ASSETS = [
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then((cache) => cache.addAll(STATIC_ASSETS))
+      .then((cache) =>
+        cache.addAll(STATIC_ASSETS)
+          .then(() => cache.add(new Request(ECHARTS_URL, { mode: 'cors' })).catch(() => {}))
+      )
       .then(() => self.skipWaiting())
   );
 });
@@ -36,6 +40,12 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+function isWhitelistedCdnAsset(url) {
+  if (url.hostname === 'cdn.jsdelivr.net' && url.pathname.indexOf('/echarts') !== -1) return true;
+  if (url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com') return true;
+  return false;
+}
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
@@ -50,15 +60,16 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Per asset locali della stessa origine: stale-while-revalidate (apertura istantanea)
-  if (url.origin === self.location.origin) {
+  // Asset locali + CDN statici whitelisted (ECharts, Google Fonts): stale-while-revalidate
+  if (url.origin === self.location.origin || isWhitelistedCdnAsset(url)) {
+    const isSameOrigin = url.origin === self.location.origin;
     event.respondWith(
       caches.match(req).then((cached) => {
         const networkFetch = fetch(req)
           .then((resp) => {
-            if (resp && resp.status === 200 && resp.type === 'basic') {
+            if (resp && (resp.status === 200 || (!isSameOrigin && resp.type === 'opaque'))) {
               const copy = resp.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
+              caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
             }
             return resp;
           })

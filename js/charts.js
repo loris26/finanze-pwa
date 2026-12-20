@@ -546,6 +546,106 @@ export function renderDetailTrendChart(el, {
   }, true);
 }
 
+/**
+ * Grafico storico ad area impilata del Patrimonio Netto (Liquidità + PAC versato).
+ */
+export function renderNetWorthHistoryChart(el, points, shareMode = '50', privacyMode = false) {
+  if (!el) return;
+  const chart = ensureInstance(el);
+  if (!chart) {
+    el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline.</div>';
+    return;
+  }
+  if (!points || points.length === 0) {
+    chart.clear();
+    return;
+  }
+  const t = getChartTheme();
+  const is100 = String(shareMode) === '100';
+  const labels = points.map((p) => formatMonthLabel(p.month));
+  const liqVals = points.map((p) => (is100 ? p.liquidity100 : p.liquidity50));
+  const pacVals = points.map((p) => p.pac);
+  const totVals = points.map((p) => (is100 ? p.netWorth100 : p.netWorth50));
+
+  chart.setOption({
+    backgroundColor: 'transparent',
+    legend: {
+      bottom: 0,
+      textStyle: { color: t.legendText, fontSize: 11 },
+      itemWidth: 10,
+      itemHeight: 10,
+    },
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'line' },
+      backgroundColor: t.tooltipBg,
+      borderColor: t.tooltipBorder,
+      textStyle: { color: t.tooltipText, fontFamily: 'Plus Jakarta Sans, sans-serif', fontSize: 12 },
+      formatter: (params) => {
+        const idx = params && params[0] ? params[0].dataIndex : 0;
+        const pt = points[idx];
+        if (!pt) return '';
+        const prevTot = idx > 0 ? totVals[idx - 1] : null;
+        const delta = prevTot !== null ? totVals[idx] - prevTot : null;
+        const deltaHtml = delta !== null
+          ? `<div style="margin-top:4px;font-size:11px;color:${delta >= 0 ? '#34d399' : '#f87171'};">vs mese prec.: ${escapeHtml(privacyMode ? '•••• €' : `${delta >= 0 ? '+' : ''}${moneyExactLabel(delta, false)}`)}</div>`
+          : '';
+        return `<div>
+          <div style="color:${t.tooltipSub};font-size:11px;margin-bottom:4px;">${escapeHtml(formatMonthLabel(pt.month))} (${escapeHtml(formatDateIT(pt.date))})</div>
+          <div style="display:flex;justify-content:space-between;gap:14px;"><span>Liquidità</span><strong style="font-family:JetBrains Mono,monospace;color:#38bdf8;">${escapeHtml(moneyExactLabel(liqVals[idx], privacyMode))}</strong></div>
+          <div style="display:flex;justify-content:space-between;gap:14px;"><span>PAC versato</span><strong style="font-family:JetBrains Mono,monospace;color:#f5c451;">${escapeHtml(moneyExactLabel(pacVals[idx], privacyMode))}</strong></div>
+          <div style="display:flex;justify-content:space-between;gap:14px;border-top:1px solid ${t.tooltipBorder};margin-top:4px;padding-top:4px;"><span>Totale</span><strong style="font-family:JetBrains Mono,monospace;">${escapeHtml(moneyExactLabel(totVals[idx], privacyMode))}</strong></div>
+          ${deltaHtml}
+        </div>`;
+      },
+    },
+    grid: { top: 14, left: 8, right: 12, bottom: 42, containLabel: true },
+    xAxis: {
+      type: 'category',
+      data: labels,
+      boundaryGap: false,
+      axisLine: { lineStyle: { color: t.axisLine } },
+      axisTick: { show: false },
+      axisLabel: { color: t.axisLabel, fontSize: 10, hideOverlap: true },
+    },
+    yAxis: {
+      type: 'value',
+      splitLine: { lineStyle: { color: t.splitLine } },
+      axisLabel: {
+        color: t.yAxisLabel,
+        fontSize: 10,
+        formatter: (v) => (privacyMode ? '••' : (Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${Math.round(v)}€`)),
+      },
+    },
+    series: [
+      {
+        name: 'Liquidità',
+        type: 'line',
+        stack: 'nw',
+        smooth: true,
+        showSymbol: points.length <= 16,
+        symbolSize: 4,
+        data: liqVals,
+        lineStyle: { width: 2, color: '#38bdf8' },
+        itemStyle: { color: '#38bdf8' },
+        areaStyle: { color: 'rgba(56,189,248,0.28)' },
+      },
+      {
+        name: 'PAC (versato)',
+        type: 'line',
+        stack: 'nw',
+        smooth: true,
+        showSymbol: points.length <= 16,
+        symbolSize: 4,
+        data: pacVals,
+        lineStyle: { width: 2, color: '#f5c451' },
+        itemStyle: { color: '#f5c451' },
+        areaStyle: { color: 'rgba(245,196,81,0.30)' },
+      },
+    ],
+  }, true);
+}
+
 export function resizeAllCharts() {
   chartInstances.forEach((chart) => {
     if (chart && !chart.isDisposed()) chart.resize();
