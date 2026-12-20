@@ -1,4 +1,5 @@
-export const REQUIRED_BACKEND_VERSION = '2.5.0';
+export const REQUIRED_BACKEND_VERSION = '2.6.0';
+export const DEFAULT_LIVE_API_URL = 'https://script.google.com/macros/s/AKfycbxskAS3IlgkSXwEAU7eGIEUhFiIVlGMqWIki0XOio03foEaqsAY9ve3VZ1qtSFJoXeNjg/exec';
 
 export const CATEGORIES_OUT = [
   'Casa',
@@ -122,6 +123,7 @@ export const STORAGE_KEYS = {
   UI: 'finanze_silos_ui_v2',
   DEMO_STATE: 'finanze_silos_demo_v2',
   LIVE_CACHE: 'finanze_silos_live_cache_v1',
+  CHAT_HISTORY: 'finanze_silos_chat_v1',
 };
 
 export const MONTHS_SHORT_IT = [

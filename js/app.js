@@ -2,8 +2,10 @@ import {
   CATEGORIES_IN,
   CATEGORIES_INTERNAL,
   CATEGORIES_OUT,
+  DEFAULT_LIVE_API_URL,
   REQUIRED_BACKEND_VERSION,
   SILO_META,
+  STORAGE_KEYS,
   getCategoryColor,
 } from './constants.js';
 import {
@@ -31,7 +33,7 @@ import {
   clearLiveDashboardCache,
   confirmPredictedExpense,
   deleteCashTransaction,
-  deleteCustomCategory,
+  deleteCategory,
   deleteFutureExpense,
   deleteRule,
   dismissPredictedExpense,
@@ -46,8 +48,10 @@ import {
   requeueAltroForSearch,
   reconcileCashBalance,
   reconcileFutureExpenses,
+  renameCategory,
   resetDemoState,
   resolveCategoryProposal,
+  resolveRefundMatch,
   saveConfigValues,
   saveFutureExpense,
   saveLiveDashboardCache,
@@ -65,8 +69,27 @@ import {
   renderFlowsSankeyChart,
   renderIncomeBarChart,
   renderNetWorthHistoryChart,
+  renderProjectionTimelineChart,
+  renderSpendingSankeyChart,
   resizeAllCharts,
 } from './charts.js';
+
+function loadChatHistory() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.CHAT_HISTORY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(-30) : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveChatHistory() {
+  try {
+    localStorage.setItem(STORAGE_KEYS.CHAT_HISTORY, JSON.stringify((state.chatHistory || []).slice(-30)));
+  } catch (_) {}
+}
 
 const state = {
   settings: loadSettings(),
@@ -86,7 +109,10 @@ const state = {
   detailSeq: 0,
   detailLoading: false,
   detailFetchedOnce: false,
+  detailFilterOpen: false,
   scrollToDetailTx: false,
+  categoryDrillBack: null,
+  editingCategoryName: '',
   projDraftInitialized: false,
   projDraft: {
     pacMonthly: 200,
@@ -94,7 +120,7 @@ const state = {
     currentReturnPct: 0,
     expectedReturnPct: 0,
   },
-  chatHistory: [],
+  chatHistory: loadChatHistory(),
   chatSending: false,
   aiLoopRunning: false,
   aiStopRequested: false,
@@ -167,6 +193,9 @@ function applyTheme({ redrawCharts = false } = {}) {
   if (redrawCharts && state.dashboard && state.ui.activeTab === 'analisi') {
     renderDetailTrendChartSection(state.detailResult);
     renderNetWorthHistoryCard();
+  }
+  if (redrawCharts && state.dashboard && state.ui.activeTab === 'prospetto') {
+    renderProjectionSection();
   }
 }
 
@@ -270,7 +299,7 @@ function renderHeader() {
 
   const dot = document.getElementById('navReviewDot');
   if (dot && dash) {
-    const cnt = (dash.meta.verificaOnlyCount || 0) + (dash.meta.pendingAICount || 0);
+    const cnt = (dash.meta.verificaOnlyCount || 0) + (dash.meta.pendingAICount || 0) + (dash.meta.pendingRefundCount || 0);
     if (cnt > 0) {
       dot.style.display = 'inline-flex';
       dot.textContent = cnt > 99 ? '99+' : String(cnt);
@@ -415,6 +444,12 @@ function renderIncomeSection(view) {
       listEl.innerHTML = `<div class="empty-state">Nessuna entrata corrisponde al filtro selezionato.${extraHint}</div>`;
     } else {
       listEl.innerHTML = filtered.slice(0, 60).map((it) => {
+        const isRef = Boolean(it.isRefund || it.type === 'Entrata_Rimborso' || it.category === 'Rimborsi');
+        const amtCls = isRef ? 'refund' : 'pos';
+        const catBadgeCls = isRef ? 'refund' : 'manuale';
+        const verifiedTag = it.isVerifiedRefund
+          ? '<span class="badge refund-verified">Escluso</span>'
+          : (isRef ? '<span class="badge refund">Da verificare</span>' : '');
         const extraTag = it.isSalary && it.extraPart > 0
           ? `<span class="badge annuale">Quota extra ${moneySpan(it.extraPart)}</span>`
           : '';
@@ -425,11 +460,12 @@ function renderIncomeSection(view) {
               <div class="tx-meta">
                 <span class="mono">${escapeHtml(formatDateIT(it.date))}</span>
                 <span class="badge">${escapeHtml(it.account)}</span>
-                <span class="badge manuale">${escapeHtml(it.category)}</span>
+                <span class="badge ${catBadgeCls}">${escapeHtml(it.category)}</span>
+                ${verifiedTag}
                 ${extraTag}
               </div>
             </div>
-            <div class="tx-amt pos">${moneySpan(it.displayAmount, { signed: true })}</div>
+            <div class="tx-amt ${amtCls}">${moneySpan(it.displayAmount, { signed: true })}</div>
           </div>
         `;
       }).join('');
@@ -437,9 +473,82 @@ function renderIncomeSection(view) {
   }
 }
 
+function buildSpendingSankeyLinks(view) {
+  const accDetails = (view && view.accountDetails) || {};
+  const accounts = ['BBVA', 'Revolut', 'Contanti'];
+  const catTotals = {};
+  accounts.forEach((acc) => {
+    const cats = (accDetails[acc] && accDetails[acc].categories) || [];
+    cats.forEach((c) => {
+      if (c.amount > 0) catTotals[c.name] = round2((catTotals[c.name] || 0) + c.amount);
+    });
+  });
+  const topCats = new Set(
+    Object.keys(catTotals)
+      .sort((a, b) => catTotals[b] - catTotals[a])
+      .slice(0, 8)
+  );
+  const grouped = {};
+  accounts.forEach((acc) => {
+    const cats = (accDetails[acc] && accDetails[acc].categories) || [];
+    cats.forEach((c) => {
+      if (c.amount <= 0) return;
+      const target = topCats.has(c.name) ? c.name : 'Altre categorie';
+      const key = `${acc}|||${target}`;
+      grouped[key] = round2((grouped[key] || 0) + c.amount);
+    });
+  });
+  return Object.keys(grouped).map((key) => {
+    const [source, target] = key.split('|||');
+    return { source, target, value: grouped[key] };
+  }).filter((l) => l.value > 0);
+}
+
+function drillDownToCategory(categoryName) {
+  if (!categoryName || categoryName === 'Altre categorie') return;
+  const fromTab = state.ui.activeTab || 'silos';
+  const curPeriod = state.ui.period || '12m';
+  state.categoryDrillBack = { fromTab, category: categoryName };
+  state.ui.detailCategory = categoryName;
+  state.ui.detailAccount = 'all';
+  state.ui.detailPreset = ['3m', '6m', '12m', 'all'].includes(curPeriod) ? curPeriod : '12m';
+  const r = resolveDetailDateRange();
+  state.ui.detailStartDate = r.startDate;
+  state.ui.detailEndDate = r.endDate;
+  state.ui.detailSubTab = 'transactions';
+  saveUiPrefs(state.ui);
+  try {
+    window.history.pushState({ finTab: 'analisi', backTo: fromTab, category: categoryName }, '');
+  } catch (_) {}
+  state.scrollToDetailTx = true;
+  switchTab('analisi');
+  renderAnalisiView();
+}
+
+function returnFromCategoryDrill({ viaHistory = false } = {}) {
+  const origin = (state.categoryDrillBack && state.categoryDrillBack.fromTab) || 'silos';
+  state.categoryDrillBack = null;
+  state.ui.detailCategory = 'all';
+  saveUiPrefs(state.ui);
+  if (!viaHistory) {
+    try {
+      if (window.history.state && window.history.state.finTab === 'analisi') {
+        window.history.back();
+        // fallback se popstate non cambia tab immediatamente
+        setTimeout(() => {
+          if (state.ui.activeTab !== origin) switchTab(origin);
+        }, 60);
+        return;
+      }
+    } catch (_) {}
+  }
+  switchTab(origin);
+}
+
 function renderSilosView() {
+  const dash = state.dashboard;
   const view = currentView();
-  if (!view) return;
+  if (!dash || !view) return;
 
   const totalEl = document.getElementById('silosTotalValue');
   if (totalEl) totalEl.textContent = formatEur(view.silos.total);
@@ -449,18 +558,27 @@ function renderSilosView() {
     const keys = ['bbva', 'revolut', 'pac', 'contanti'];
     const totalPos = keys.reduce((s, k) => s + Math.max(0, view.silos[k]), 0);
     const maxVal = Math.max(1, ...keys.map((k) => Math.max(0, view.silos[k])));
+    const pacUsingRet = Boolean(dash.silosBase && dash.silosBase.pacUseCurrentReturn);
+    const pacRetPct = (dash.silosBase && Number(dash.silosBase.pacCurrentReturnPct)) || 0;
 
     grid.innerHTML = keys.map((k) => {
       const meta = SILO_META[k];
       const val = view.silos[k];
       const pct = totalPos > 0 ? Math.max(0, (Math.max(0, val) / totalPos) * 100) : 0;
       const heightPct = val > 0 ? Math.max(8, Math.round((val / maxVal) * 92)) : 0;
+      const isPac = k === 'pac';
       const sub = k === 'revolut'
         ? (state.ui.shareMode === '50' ? 'Quota 50%' : 'Totale 100%')
-        : meta.sublabel;
+        : (isPac && pacUsingRet ? 'Con rend. TR' : meta.sublabel);
+      const retBadge = isPac && pacUsingRet
+        ? `<span class="silo-return-badge${pacRetPct < 0 ? ' neg' : ''}">TR ${escapeHtml(formatPct(pacRetPct, { signed: true }))}</span>`
+        : '';
+      const pacAttrs = isPac
+        ? ' data-silo-action="pac-return" role="button" tabindex="0" title="Tocca per impostare il rendimento Trade Republic"'
+        : '';
 
       return `
-        <div class="silo-col">
+        <div class="silo-col${isPac ? ' silo-card clickable' : ''}"${pacAttrs}>
           <div class="silo-vessel">
             <span class="silo-pct">${escapeHtml(formatPct(pct, { decimals: 0 }))}</span>
             <div class="silo-fill" data-target-height="${heightPct}" style="background:${meta.bgGrad};height:${heightPct}%;"></div>
@@ -469,10 +587,19 @@ function renderSilosView() {
             <div class="silo-name">${escapeHtml(meta.label)}</div>
             <div class="silo-sub">${escapeHtml(sub)}</div>
             <div class="silo-val money" style="color:var(--${k});">${escapeHtml(formatEur(val, { compact: Math.abs(val) >= 1000 }))}</div>
+            ${retBadge}
           </div>
         </div>
       `;
     }).join('');
+
+    const pacCol = grid.querySelector('[data-silo-action="pac-return"]');
+    if (pacCol) {
+      pacCol.addEventListener('click', openPacReturnModal);
+      pacCol.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPacReturnModal(); }
+      });
+    }
   }
 
   const mode = state.ui.exploreMode === 'spending'
@@ -528,11 +655,25 @@ function renderSilosView() {
     const chartEl = document.getElementById('categoriesChartEl');
     if (chartEl && state.ui.activeTab === 'silos') {
       requestAnimationFrame(() => {
-        renderCategoriesChart(chartEl, view.categories, state.ui.categoryChartType, state.ui.privacyMode);
+        if (state.ui.categoryChartType === 'sankey') {
+          const links = buildSpendingSankeyLinks(view);
+          renderSpendingSankeyChart(chartEl, links, state.ui.privacyMode, drillDownToCategory);
+        } else {
+          renderCategoriesChart(chartEl, view.categories, state.ui.categoryChartType, state.ui.privacyMode, drillDownToCategory);
+        }
       });
     }
     const listEl = document.getElementById('categoriesListEl');
-    if (listEl) listEl.innerHTML = renderCategoryBarsHtml(view.categories);
+    if (listEl) {
+      listEl.innerHTML = renderCategoryBarsHtml(view.categories, { clickable: true });
+      listEl.querySelectorAll('[data-select-detail-cat]').forEach((row) => {
+        const go = () => drillDownToCategory(row.dataset.selectDetailCat);
+        row.addEventListener('click', go);
+        row.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); }
+        });
+      });
+    }
   } else {
     renderIncomeSection(view);
   }
@@ -544,14 +685,16 @@ function renderAiChatMessages() {
   if (state.chatHistory.length === 0) {
     box.innerHTML = `
       <div class="chat-msg model">
-        Ciao! Sono l'assistente di <strong>Finanze Silos</strong>. Conosco i tuoi 4 silos (BBVA, Revolut, PAC solo versato, Contanti), le spese nette per anno, le ricorrenze e gli ultimi movimenti. Fammi pure una domanda!
+        Ciao! Sono l'assistente di <strong>Finanze Silos</strong>. Posso eseguire query in tempo reale su tutto il tuo storico (totali per categoria, esercente, mese o anno, budget corrente e bilancio coppia). Fammi pure una domanda!
       </div>
     `;
     return;
   }
   box.innerHTML = state.chatHistory.map((m) => {
+    const qCnt = Array.isArray(m.queriesExecuted) ? m.queriesExecuted.length : 0;
+    const qPill = qCnt > 0 ? `<div class="chat-query-pill">🔍 ${qCnt} query</div>` : '';
     const meta = m.tokens ? `<span class="chat-msg-meta">${escapeHtml(formatTokenCount(m.tokens))} tok${m.isDemo ? ' · Demo' : ''}</span>` : '';
-    return `<div class="chat-msg ${m.role === 'user' ? 'user' : 'model'}">${escapeHtml(m.text)}${meta}</div>`;
+    return `<div class="chat-msg ${m.role === 'user' ? 'user' : 'model'}">${escapeHtml(m.text)}${qPill}${meta}</div>`;
   }).join('');
   box.scrollTop = box.scrollHeight;
 }
@@ -644,10 +787,35 @@ function renderDetailSection() {
 
   const det = state.detailResult;
   const range = resolveDetailDateRange();
+  const activeCat = state.ui.detailCategory || 'all';
+  const isCustomFilter = state.ui.detailPreset !== '12m' || activeCat !== 'all';
+  const dot = document.getElementById('detailFilterDot');
+  if (dot) dot.style.display = isCustomFilter ? 'inline-block' : 'none';
+
   const subEl = document.getElementById('detailRangeSubtitle');
   if (subEl) {
-    const catLbl = state.ui.detailCategory && state.ui.detailCategory !== 'all' ? ` · ${state.ui.detailCategory}` : '';
-    subEl.textContent = `Dal ${formatDateIT(range.startDate)} al ${formatDateIT(range.endDate)}${catLbl} (${state.ui.shareMode === '50' ? '50% Mio' : '100% Coppia'})`;
+    subEl.textContent = `Dal ${formatDateIT(range.startDate)} al ${formatDateIT(range.endDate)} (${state.ui.shareMode === '50' ? '50% Mio' : '100% Coppia'})`;
+  }
+
+  // Active chips strip
+  const chipsEl = document.getElementById('detailActiveChips');
+  if (chipsEl) {
+    const presetLabel = state.ui.detailPreset === 'custom'
+      ? `${formatDateIT(range.startDate)} – ${formatDateIT(range.endDate)}`
+      : (/^year:/.test(state.ui.detailPreset) ? `Anno ${state.ui.detailPreset.slice(5)}` : state.ui.detailPreset.toUpperCase());
+    const refExclCnt = det && det.refundedExcludedCount ? det.refundedExcludedCount : 0;
+    const catChip = activeCat !== 'all'
+      ? `<span class="active-chip accent">${escapeHtml(activeCat)} <button type="button" id="chipClearCatBtn" aria-label="Rimuovi filtro categoria">×</button></span>`
+      : '';
+    const refChip = refExclCnt > 0
+      ? `<span class="active-chip refund">✓ ${refExclCnt} ${refExclCnt === 1 ? 'spesa rimborsata esclusa' : 'spese rimborsate escluse'}</span>`
+      : '';
+    chipsEl.innerHTML = `<span class="active-chip">📅 ${escapeHtml(presetLabel)}</span>${catChip}${refChip}`;
+    document.getElementById('chipClearCatBtn')?.addEventListener('click', () => {
+      state.ui.detailCategory = 'all';
+      saveUiPrefs(state.ui);
+      loadDetailAccountData();
+    });
   }
 
   // Fallback immediato alla vista precalcolata mentre carica
@@ -680,13 +848,13 @@ function renderDetailSection() {
   const refunds = det ? det.refunds : (fallbackAcc.refunds || 0);
   const txCount = det ? det.txCount : fallbackAcc.txCount;
   const categories = det ? det.categories : fallbackAcc.categories;
-  const topExpenses = det ? det.topExpenses : fallbackAcc.topExpenses;
+  const topExpensesAll = det ? det.topExpenses : fallbackAcc.topExpenses;
   const txRows = det ? det.transactions : [];
 
   const detSummary = document.getElementById('detailAccountSummary');
   if (detSummary) {
     const netNote = refunds > 0
-      ? `<div class="kpi-note">Lordi ${moneySpan(grossExpenses)} − Rimb. ${moneySpan(refunds)}</div>`
+      ? `<div class="kpi-note">Lordi ${moneySpan(grossExpenses)} − Rimb. non verif. ${moneySpan(refunds)}</div>`
       : '';
     detSummary.innerHTML = `
       <div class="mini-stat">
@@ -695,7 +863,7 @@ function renderDetailSection() {
       </div>
       <div class="mini-stat">
         <div class="mini-stat-label">Spese nette filtrate</div>
-        <div class="mini-stat-val">${moneySpan(netExpenses)}</div>
+        <div class="mini-stat-val" style="color:var(--expense);">${moneySpan(netExpenses)}</div>
         ${netNote}
       </div>
       <div class="mini-stat">
@@ -707,7 +875,18 @@ function renderDetailSection() {
 
   renderDetailTrendChartSection(det);
 
-  const activeCat = state.ui.detailCategory || 'all';
+  // Sub-tabs: Categorie | Top spese | Movimenti
+  const subTab = ['categories', 'top', 'transactions'].includes(state.ui.detailSubTab) ? state.ui.detailSubTab : 'categories';
+  document.querySelectorAll('[data-detail-subtab]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.detailSubtab === subTab);
+  });
+  const pCat = document.getElementById('detailPanelCategories');
+  const pTop = document.getElementById('detailPanelTop');
+  const pTx = document.getElementById('detailPanelTransactions');
+  if (pCat) pCat.style.display = subTab === 'categories' ? '' : 'none';
+  if (pTop) pTop.style.display = subTab === 'top' ? '' : 'none';
+  if (pTx) pTx.style.display = subTab === 'transactions' ? '' : 'none';
+
   const detCats = document.getElementById('detailCategoryList');
   if (detCats) {
     detCats.innerHTML = renderCategoryBarsHtml(categories, { clickable: true, activeCategory: activeCat });
@@ -716,6 +895,7 @@ function renderDetailSection() {
         const name = row.dataset.selectDetailCat;
         const next = (state.ui.detailCategory === name) ? 'all' : name;
         state.ui.detailCategory = next;
+        if (next !== 'all') state.ui.detailSubTab = 'transactions';
         saveUiPrefs(state.ui);
         state.scrollToDetailTx = next !== 'all';
         loadDetailAccountData();
@@ -733,27 +913,36 @@ function renderDetailSection() {
   const clearCatBtn = document.getElementById('clearDetailCatBtn');
   if (clearCatBtn) clearCatBtn.style.display = activeCat !== 'all' ? '' : 'none';
 
-  const topSection = document.getElementById('detailTopSection');
-  if (topSection) topSection.style.display = activeCat === 'all' ? '' : 'none';
-
   const sortMode = state.ui.detailTxSort === 'amount' ? 'amount' : 'date';
   document.querySelectorAll('[data-detail-sort]').forEach((b) => {
     b.classList.toggle('active', b.dataset.detailSort === sortMode);
   });
+
+  // Top spese with limit selector 5 | 10 | 20 | Tutte
+  const topLimRaw = state.ui.detailTopLimit;
+  const topLimKey = topLimRaw === 'all' ? 'all' : String(Number(topLimRaw) || 5);
+  document.querySelectorAll('[data-top-limit]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.topLimit === topLimKey);
+  });
+  const topExpenses = topLimKey === 'all'
+    ? (topExpensesAll || [])
+    : (topExpensesAll || []).slice(0, Number(topLimKey) || 5);
 
   const detTop = document.getElementById('detailTopExpenses');
   if (detTop) {
     if (!topExpenses || topExpenses.length === 0) {
       detTop.innerHTML = '<div class="empty-state">Nessuna spesa nel filtro selezionato.</div>';
     } else {
-      detTop.innerHTML = topExpenses.map((e) => `
-        <div class="tx-row">
+      detTop.innerHTML = topExpenses.map((e, idx) => `
+        <div class="tx-row top-ranked">
+          <span class="tx-rank-badge${idx < 3 ? ' top3' : ''}">#${idx + 1}</span>
           <div class="tx-main">
             <div class="tx-desc">${escapeHtml(e.desc)}</div>
             <div class="tx-meta">
               <span class="mono">${escapeHtml(formatDateIT(e.date))}</span>
               <span class="badge">${escapeHtml(e.account)}</span>
               <span class="badge">${escapeHtml(e.category)}</span>
+              ${e.partialRefund > 0 ? `<span class="badge refund">Rimb. parz. ${moneySpan(e.partialRefund)}</span>` : ''}
             </div>
           </div>
           <div class="tx-amt neg">${moneySpan(-e.amount)}</div>
@@ -765,10 +954,7 @@ function renderDetailSection() {
   const txCntLbl = document.getElementById('detailTxCountLabel');
   if (txCntLbl) {
     const totalCnt = det && Number.isFinite(det.totalTransactionsCount) ? det.totalTransactionsCount : txRows.length;
-    const catPart = activeCat !== 'all' ? ` · ${activeCat}` : '';
-    txCntLbl.textContent = totalCnt > txRows.length
-      ? `${txRows.length} di ${totalCnt}${catPart}`
-      : `${txRows.length}${catPart}`;
+    txCntLbl.textContent = totalCnt > txRows.length ? `${txRows.length}/${totalCnt}` : String(txRows.length);
   }
 
   const txListEl = document.getElementById('detailTxList');
@@ -790,6 +976,9 @@ function renderDetailSection() {
           : `<select class="select select-sm detail-cat-select" data-detail-tx-cat="${escapeHtml(e.id)}" aria-label="Categoria per ${escapeHtml(e.desc)}">${allCats.map((c) =>
               `<option value="${escapeHtml(c)}" ${c === e.category ? 'selected' : ''}>${escapeHtml(c)}</option>`
             ).join('')}</select>`;
+        const partialBadge = e.partialRefund > 0
+          ? `<span class="badge refund">Netto (rimb. ${moneySpan(e.partialRefund)})</span>`
+          : '';
         return `
           <div class="tx-row">
             <div class="tx-main">
@@ -798,6 +987,7 @@ function renderDetailSection() {
                 <span class="mono">${escapeHtml(formatDateIT(e.date))}</span>
                 <span class="badge">${escapeHtml(e.account)}</span>
                 ${e.isFee ? '<span class="badge">Commissione</span>' : ''}
+                ${partialBadge}
               </div>
             </div>
             <div class="detail-tx-right">
@@ -857,7 +1047,7 @@ async function loadDetailAccountData() {
       renderDetailSection();
       if (state.scrollToDetailTx) {
         state.scrollToDetailTx = false;
-        document.getElementById('detailTxSection')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        document.getElementById('detailContiCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
     }
   }
@@ -1025,16 +1215,19 @@ function renderProjectionSection() {
 
   populatePacAvgOptions(projBase);
 
+  const useCurrentReturn = Boolean(dash.silosBase && dash.silosBase.pacUseCurrentReturn);
   const overrides = {
     pacMonthly: state.projDraft.pacMonthly,
     monthlyIncome: state.projDraft.incomeOverride === '' ? null : Number(state.projDraft.incomeOverride),
     currentReturnPct: state.projDraft.currentReturnPct,
+    useCurrentReturn,
   };
   const proj = computeFutureProjection(projBase, dash.futureExpenses, horizonMonths, expectedReturnPct, overrides);
 
   const trNote = document.getElementById('projTrValueNote');
   if (trNote) {
-    trNote.innerHTML = `PAC attuale Trade Republic (rend. manuale <strong>${escapeHtml(formatPct(proj.currentReturnPct, { signed: true }))}</strong>): versato ${moneySpan(proj.pacCurrent)} → valore stimato <strong>${moneySpan(proj.pacCurrentMarketValue)}</strong> (${moneySpan(proj.pacCurrentGain, { signed: true })})`;
+    const flagTxt = useCurrentReturn ? 'attivo nel Patrimonio' : 'non applicato al Patrimonio (solo versato)';
+    trNote.innerHTML = `PAC attuale Trade Republic (rend. manuale <strong>${escapeHtml(formatPct(proj.currentReturnPct, { signed: true }))}</strong> · ${flagTxt}): versato ${moneySpan(proj.pacCurrent)} → valore stimato <strong>${moneySpan(proj.pacCurrentMarketValue)}</strong> (${moneySpan(proj.pacCurrentGain, { signed: true })})`;
   }
 
   const sub = document.getElementById('projectionSubtitle');
@@ -1048,7 +1241,7 @@ function renderProjectionSection() {
   const projGrid = document.getElementById('projectionGrid');
   if (projGrid) {
     const deltaCls = proj.liquidityDeltaPct >= 0 ? 'pos' : 'neg';
-    const yieldNote = (Math.abs(proj.expectedReturnPct) < 1e-6 && Math.abs(proj.currentReturnPct) < 1e-6)
+    const yieldNote = (Math.abs(proj.expectedReturnPct) < 1e-6 && (!useCurrentReturn || Math.abs(proj.currentReturnPct) < 1e-6))
       ? `+${moneySpan(proj.pacAdded)} versati nel periodo`
       : `Versato ${moneySpan(proj.pacContributedTotal)} · Plus/Minus ${moneySpan(proj.pacYield, { signed: true })}`;
 
@@ -1064,11 +1257,16 @@ function renderProjectionSection() {
         <span class="delta-pill ${deltaCls}">${escapeHtml(formatPct(proj.liquidityDeltaPct, { signed: true }))} vs oggi</span>
       </div>
       <div class="mini-stat">
-        <div class="mini-stat-label"><span class="dot" style="background:var(--danger);"></span>Spese future detratte</div>
-        <div class="mini-stat-val" style="color:var(--danger);">${moneySpan(proj.futureTotal)}</div>
+        <div class="mini-stat-label"><span class="dot" style="background:var(--expense);"></span>Spese future detratte</div>
+        <div class="mini-stat-val" style="color:var(--expense);">${moneySpan(proj.futureTotal)}</div>
         <div class="kpi-note">Orizzonte fino al ${escapeHtml(formatDateIT(proj.endDate))}</div>
       </div>
     `;
+  }
+
+  const projChartEl = document.getElementById('projectionChartEl');
+  if (projChartEl && state.ui.activeTab === 'prospetto') {
+    requestAnimationFrame(() => renderProjectionTimelineChart(projChartEl, proj.monthlyTimeline || [], state.ui.privacyMode));
   }
 
   const formulaEl = document.getElementById('projectionFormula');
@@ -1113,8 +1311,8 @@ function renderCurrentMonthBudgetCard() {
   if (!boxEl) return;
 
   if (!budget || !Array.isArray(budget.items) || budget.items.length === 0) {
-    if (subEl) subEl.textContent = 'Nessun budget mensile attivo: conferma le stime in Cash & Future';
-    boxEl.innerHTML = '<div class="empty-state">Nessun budget mensile per categoria ancora disponibile. Vai in <strong>Cash &amp; Future → Stime da confermare</strong> per attivare il monitoraggio del mese.</div>';
+    if (subEl) subEl.textContent = 'Nessun budget mensile attivo: conferma le stime in Cash';
+    boxEl.innerHTML = '<div class="empty-state">Nessun budget mensile per categoria ancora disponibile. Vai in <strong>Cash → Stime da confermare</strong> per attivare il monitoraggio del mese.</div>';
     return;
   }
 
@@ -1192,6 +1390,7 @@ function renderCurrentMonthBudgetCard() {
       state.ui.detailPreset = 'custom';
       state.ui.detailStartDate = monthStart;
       state.ui.detailEndDate = budget.referenceDate || todayIso();
+      state.ui.detailSubTab = 'transactions';
       saveUiPrefs(state.ui);
       state.scrollToDetailTx = true;
       loadDetailAccountData();
@@ -1215,12 +1414,13 @@ function renderNetWorthHistoryCard() {
   const endYm = String(view.endDate || '').slice(0, 7);
   const pts = allPts.filter((p) => p.month >= startYm && p.month <= endYm);
   const is100 = state.ui.shareMode === '100';
+  const pacLabel = (dash.silosBase && dash.silosBase.pacUseCurrentReturn) ? 'PAC (con rend. TR)' : 'PAC versato';
   const pill = document.getElementById('netWorthDeltaPill');
   const subEl = document.getElementById('netWorthHistorySub');
   const chartEl = document.getElementById('netWorthHistoryChartEl');
 
   if (subEl) {
-    subEl.textContent = `Liquidità + PAC versato (${is100 ? '100% Coppia' : '50% Mio'}) · ${pts.length} mesi`;
+    subEl.textContent = `Liquidità + ${pacLabel} (${is100 ? '100% Coppia' : '50% Mio'}) · ${pts.length} mesi`;
   }
   if (pill) {
     if (pts.length >= 2) {
@@ -1243,12 +1443,16 @@ function renderNetWorthHistoryCard() {
 }
 
 function renderCoupleBalanceCard() {
+  const dash = state.dashboard;
   const view = currentView();
   const boxEl = document.getElementById('coupleBalanceContent');
   const subEl = document.getElementById('coupleBalanceSub');
-  if (!view || !boxEl) return;
+  if (!dash || !view || !boxEl) return;
 
-  const cb = view.coupleBalance || {
+  const cb = dash.currentMonthCoupleBalance || {
+    month: String(dash.meta.lastDate || todayIso()).slice(0, 7),
+    startDate: `${String(dash.meta.lastDate || todayIso()).slice(0, 7)}-01`,
+    endDate: dash.meta.lastDate || todayIso(),
     userTotal: 0,
     partnerTotal: 0,
     combinedTotal: 0,
@@ -1263,26 +1467,27 @@ function renderCoupleBalanceCard() {
   };
 
   if (subEl) {
-    subEl.textContent = `Dal ${formatDateIT(view.startDate)} al ${formatDateIT(view.endDate)}${cb.source === 'bbva_fallback' ? ' (stima da giroconti BBVA)' : ''}`;
+    const mLbl = cb.month ? `${cb.month.slice(5, 7)}/${cb.month.slice(0, 4)}` : '';
+    subEl.textContent = `Mese in corso (${mLbl}, fino al ${formatDateIT(cb.endDate)})${cb.source === 'bbva_fallback' ? ' · stima da giroconti BBVA' : ''}`;
   }
 
   if (cb.combinedTotal <= 0) {
-    boxEl.innerHTML = '<div class="empty-state">Nessun versamento rilevato sul conto cointestato nel periodo selezionato.</div>';
+    boxEl.innerHTML = '<div class="empty-state">Nessun versamento rilevato sul conto cointestato nel mese in corso.</div>';
     return;
   }
 
-  let balanceMsg = 'Versamenti perfettamente in equilibrio (50/50).';
+  let balanceMsg = 'Versamenti del mese in equilibrio (50/50).';
   if (cb.diff > 0.5) {
-    balanceMsg = `Hai versato ${moneySpan(cb.diff)} in più nel periodo · conguaglio diretto per pareggiare: <strong>${moneySpan(cb.equalizeDirect)}</strong>`;
+    balanceMsg = `Hai versato ${moneySpan(cb.diff)} in più questo mese · conguaglio diretto per pareggiare: <strong>${moneySpan(cb.equalizeDirect)}</strong>`;
   } else if (cb.diff < -0.5) {
-    balanceMsg = `La partner ha versato ${moneySpan(Math.abs(cb.diff))} in più nel periodo · conguaglio diretto per pareggiare: <strong>${moneySpan(cb.equalizeDirect)}</strong>`;
+    balanceMsg = `La partner ha versato ${moneySpan(Math.abs(cb.diff))} in più questo mese · conguaglio diretto per pareggiare: <strong>${moneySpan(cb.equalizeDirect)}</strong>`;
   }
   const otherHtml = cb.otherCardIn > 0
     ? `<div class="helper-text" style="margin-top:6px;">Altre carte non riconosciute (da verificare in Sync): <strong>${moneySpan(cb.otherCardIn)}</strong></div>`
     : '';
 
   boxEl.innerHTML = `
-    <div class="couple-bar" aria-label="Ripartizione versamenti coppia">
+    <div class="couple-bar" aria-label="Ripartizione versamenti coppia mese corrente">
       <div class="couple-bar-seg user" style="width:${Math.min(100, Math.max(0, cb.userSharePct))}%;"></div>
       <div class="couple-bar-seg partner" style="width:${Math.min(100, Math.max(0, cb.partnerSharePct))}%;"></div>
     </div>
@@ -1302,7 +1507,7 @@ function renderCoupleBalanceCard() {
         <div class="kpi-note">${escapeHtml(String(cb.partnerCount || 0))} versamenti</div>
       </div>
       <div class="mini-stat">
-        <div class="mini-stat-label">Totale versato</div>
+        <div class="mini-stat-label">Totale mese</div>
         <div class="mini-stat-val">${moneySpan(cb.combinedTotal)}</div>
         <div class="kpi-note">Differenza: ${moneySpan(cb.diff, { signed: true })}</div>
       </div>
@@ -1317,6 +1522,17 @@ function renderAnalisiView() {
   const view = currentView();
   if (!dash || !view) return;
 
+  const backBar = document.getElementById('analisiBackBar');
+  const backLbl = document.getElementById('analisiBackLabel');
+  if (backBar) {
+    if (state.categoryDrillBack) {
+      backBar.style.display = 'flex';
+      if (backLbl) backLbl.textContent = `Filtro attivo da Silos: ${state.categoryDrillBack.category}`;
+    } else {
+      backBar.style.display = 'none';
+    }
+  }
+
   const pLbl = document.getElementById('analisiPeriodLabel');
   if (pLbl) {
     pLbl.textContent = `Dal ${formatDateIT(view.startDate)} al ${formatDateIT(view.endDate)} (${state.ui.shareMode === '50' ? '50% Mio' : '100% Coppia'})`;
@@ -1329,14 +1545,20 @@ function renderAnalisiView() {
     ? `Spese nette: ${moneySpan(view.kpis.netExpenses)} · Incl. Partner ${moneySpan(view.kpis.partnerIncome || 0)}`
     : `Spese nette: ${moneySpan(view.kpis.netExpenses)}`;
 
+  const pacUsingRet = Boolean(dash.silosBase && dash.silosBase.pacUseCurrentReturn);
+  const pacRetPct = (dash.silosBase && Number(dash.silosBase.pacCurrentReturnPct)) || 0;
+  const nwLabel = pacUsingRet
+    ? `Patrimonio Netto (PAC TR ${formatPct(pacRetPct, { signed: true })})`
+    : 'Patrimonio Netto (PAC solo versato)';
+
   const kpiGrid = document.getElementById('kpiGrid');
   if (kpiGrid) {
     kpiGrid.innerHTML = `
-      <div class="kpi-tile wide">
+      <div class="kpi-tile wide kpi-card clickable" id="nwKpiTile" role="button" tabindex="0" title="Tocca per gestire il rendimento Trade Republic">
         <div>
-          <div class="kpi-label">Patrimonio Netto (PAC solo versato)</div>
+          <div class="kpi-label">${escapeHtml(nwLabel)}</div>
           <div class="kpi-value">${moneySpan(view.kpis.netWorth)}</div>
-          <div class="kpi-note">Liquidità disponibile: ${moneySpan(view.kpis.liquidity)}</div>
+          <div class="kpi-note">Liquidità: ${moneySpan(view.kpis.liquidity)} · Tocca per rend. TR</div>
         </div>
         <span class="badge ${state.ui.shareMode === '50' ? 'ai' : 'manuale'}" style="font-size:11px;padding:4px 9px;">
           Revolut ${escapeHtml(state.ui.shareMode)}%
@@ -1363,6 +1585,13 @@ function renderAnalisiView() {
         <div class="kpi-note">Media: ${moneySpan(view.kpis.avgMonthlyExpenses)}/mese</div>
       </div>
     `;
+    const nwTile = document.getElementById('nwKpiTile');
+    if (nwTile) {
+      nwTile.addEventListener('click', openPacReturnModal);
+      nwTile.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPacReturnModal(); }
+      });
+    }
   }
 
   renderCurrentMonthBudgetCard();
@@ -1519,7 +1748,6 @@ function renderAnalisiView() {
     renderAiChatMessages();
   }
 
-  renderProjectionSection();
   renderDetailSection();
 }
 
@@ -1948,6 +2176,7 @@ function renderSyncStatsBox(stats, targetEl) {
 }
 
 function openRulesManagerModal() {
+  state.editingCategoryName = '';
   renderRulesManagerModal();
   document.getElementById('rulesManagerModal')?.classList.add('open');
 }
@@ -1956,8 +2185,16 @@ function renderRulesManagerModal() {
   const dash = state.dashboard;
   if (!dash) return;
   const rules = dash.rules || [];
-  const customCats = dash.customCategories || [];
   const allCats = activeAllCategories();
+  const outCats = activeOutCategories();
+  const tab = state.ui.rulesModalTab === 'categories' ? 'categories' : 'rules';
+
+  document.getElementById('rulesMgrTabRulesBtn')?.classList.toggle('active', tab === 'rules');
+  document.getElementById('rulesMgrTabCatsBtn')?.classList.toggle('active', tab === 'categories');
+  const rulesPanel = document.getElementById('rulesTabPanel');
+  const catsPanel = document.getElementById('categoriesTabPanel');
+  if (rulesPanel) rulesPanel.style.display = tab === 'rules' ? '' : 'none';
+  if (catsPanel) catsPanel.style.display = tab === 'categories' ? '' : 'none';
 
   const catSel = document.getElementById('ruleMgrCategory');
   if (catSel) {
@@ -2024,39 +2261,291 @@ function renderRulesManagerModal() {
     }
   }
 
-  const customEl = document.getElementById('customCategoriesList');
-  if (customEl) {
-    if (customCats.length === 0) {
-      customEl.innerHTML = '<span class="helper-text">Nessuna categoria personalizzata.</span>';
-    } else {
-      customEl.innerHTML = customCats.map((name) => `
-        <span class="custom-cat-chip">
-          <span>${escapeHtml(name)}</span>
-          <button type="button" data-del-custom-cat="${escapeHtml(name)}" title="Rimuovi categoria" aria-label="Rimuovi ${escapeHtml(name)}">✕</button>
-        </span>
-      `).join('');
+  // Tab Categorie: rinomina / elimina QUALSIASI categoria di spesa tranne "Altro"
+  const catListEl = document.getElementById('allCategoriesList');
+  if (catListEl) {
+    const customSet = new Set((dash.customCategories || []).map((c) => c.toLowerCase()));
+    const ruleCntByCat = {};
+    rules.forEach((r) => {
+      const k = String(r.categoria || '').toLowerCase();
+      ruleCntByCat[k] = (ruleCntByCat[k] || 0) + 1;
+    });
 
-      customEl.querySelectorAll('[data-del-custom-cat]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const name = btn.dataset.delCustomCat;
-          if (!window.confirm(`Rimuovere la categoria personalizzata "${name}"? I movimenti collegati passeranno su "Altro".`)) return;
-          btn.disabled = true;
-          try {
-            const res = await deleteCustomCategory(state.settings, name);
-            applyFreshDashboard(res.dashboard);
-            renderRulesManagerModal();
-            populateCashCategorySelect();
-            await Promise.all([loadReviewList({ resetPage: false }), loadDetailAccountData()]);
-            renderAll();
-            showToast(`Categoria "${name}" rimossa (${res.reassignedCount || 0} movimenti → Altro).`, 'info');
-          } catch (err) {
-            showToast(err.message, 'error');
-            btn.disabled = false;
-          }
-        });
+    catListEl.innerHTML = outCats.map((name) => {
+      const isAltro = name.toLowerCase() === 'altro';
+      const isCustom = customSet.has(name.toLowerCase());
+      const color = getCategoryColor(name);
+      const rCnt = ruleCntByCat[name.toLowerCase()] || 0;
+      const isEditing = state.editingCategoryName === name;
+
+      if (isEditing) {
+        return `
+          <div class="cat-mgr-item editing">
+            <div class="cat-mgr-edit-row">
+              <input class="input input-sm" type="text" maxlength="32" data-rename-cat-input="${escapeHtml(name)}" value="${escapeHtml(name)}" aria-label="Nuovo nome per ${escapeHtml(name)}" style="flex:1;" />
+              <button class="btn btn-primary btn-sm" type="button" data-save-rename-cat="${escapeHtml(name)}">Salva</button>
+              <button class="btn btn-secondary btn-sm" type="button" data-cancel-rename-cat="1">✕</button>
+            </div>
+          </div>
+        `;
+      }
+
+      const badges = `${isCustom ? '<span class="badge manuale">Custom</span>' : ''}${isAltro ? '<span class="badge">Sistema</span>' : ''}${rCnt > 0 ? `<span class="badge">${rCnt} reg.</span>` : ''}`;
+      const actions = isAltro
+        ? ''
+        : `<button class="btn btn-secondary btn-sm" type="button" data-edit-cat="${escapeHtml(name)}" title="Rinomina categoria" aria-label="Rinomina ${escapeHtml(name)}">✎</button>
+           <button class="btn btn-danger btn-sm" type="button" data-del-cat="${escapeHtml(name)}" title="Elimina categoria" aria-label="Elimina ${escapeHtml(name)}">🗑</button>`;
+
+      return `
+        <div class="cat-mgr-item">
+          <div class="cat-mgr-left">
+            <span class="cat-mgr-dot" style="background:${escapeHtml(color)};"></span>
+            <span class="cat-mgr-name">${escapeHtml(name)}</span>
+            ${badges}
+          </div>
+          <div class="cat-mgr-actions">${actions}</div>
+        </div>
+      `;
+    }).join('');
+
+    catListEl.querySelectorAll('[data-edit-cat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.editingCategoryName = btn.dataset.editCat;
+        renderRulesManagerModal();
+        const inp = catListEl.querySelector('[data-rename-cat-input]');
+        if (inp) { inp.focus(); inp.select(); }
       });
-    }
+    });
+
+    catListEl.querySelectorAll('[data-cancel-rename-cat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.editingCategoryName = '';
+        renderRulesManagerModal();
+      });
+    });
+
+    catListEl.querySelectorAll('[data-save-rename-cat]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const oldName = btn.dataset.saveRenameCat;
+        const inp = catListEl.querySelector('[data-rename-cat-input]');
+        const newName = inp ? inp.value.trim() : '';
+        if (!newName || newName.length < 2) {
+          showToast('Inserisci un nome categoria valido (almeno 2 caratteri).', 'error');
+          return;
+        }
+        btn.disabled = true;
+        try {
+          const res = await renameCategory(state.settings, { oldName, newName });
+          state.editingCategoryName = '';
+          if (state.ui.detailCategory === oldName) {
+            state.ui.detailCategory = newName;
+            saveUiPrefs(state.ui);
+          }
+          applyFreshDashboard(res.dashboard);
+          renderRulesManagerModal();
+          populateCashCategorySelect();
+          await Promise.all([loadReviewList({ resetPage: false }), loadDetailAccountData()]);
+          renderAll();
+          showToast(`Rinominata "${oldName}" → "${newName}" (${res.updatedTx || 0} mov., ${res.updatedRules || 0} reg.).`, 'success');
+        } catch (err) {
+          showToast(err.message, 'error');
+          btn.disabled = false;
+        }
+      });
+    });
+
+    catListEl.querySelectorAll('[data-del-cat]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const name = btn.dataset.delCat;
+        if (!window.confirm(`Eliminare la categoria "${name}"? I movimenti e le regole collegati saranno spostati su "Altro" (e gli eventuali budget mensili rimossi).`)) return;
+        btn.disabled = true;
+        try {
+          const res = await deleteCategory(state.settings, { name, reassignTo: 'Altro' });
+          if (state.ui.detailCategory === name) {
+            state.ui.detailCategory = 'all';
+            saveUiPrefs(state.ui);
+          }
+          applyFreshDashboard(res.dashboard);
+          renderRulesManagerModal();
+          populateCashCategorySelect();
+          await Promise.all([loadReviewList({ resetPage: false }), loadDetailAccountData()]);
+          renderAll();
+          showToast(`Categoria "${name}" eliminata (${res.reassignedCount || 0} mov. → ${res.reassignTo || 'Altro'}).`, 'info');
+        } catch (err) {
+          showToast(err.message, 'error');
+          btn.disabled = false;
+        }
+      });
+    });
   }
+}
+
+function renderRefundVerificationCard() {
+  const dash = state.dashboard;
+  const card = document.getElementById('refundVerificationCard');
+  if (!dash || !card) return;
+  const rm = dash.refundMatching || { pending: [], verified: [], ignored: [], totalExcludedEur50: 0, totalExcludedEur100: 0 };
+  const pending = rm.pending || [];
+  const verified = rm.verified || [];
+  const ignored = rm.ignored || [];
+  if (pending.length === 0 && verified.length === 0 && ignored.length === 0) {
+    card.style.display = 'none';
+    card.innerHTML = '';
+    return;
+  }
+  card.style.display = 'block';
+  const exclEur = state.ui.shareMode === '100' ? rm.totalExcludedEur100 : rm.totalExcludedEur50;
+
+  const pendingHtml = pending.length === 0
+    ? '<div class="alert-ok" style="margin-bottom:8px;">Nessun rimborso dubbio in attesa di conferma.</div>'
+    : pending.map((r) => {
+      const sugSet = new Set(r.suggestedIds || []);
+      const candsHtml = (r.candidates || []).length === 0
+        ? '<p class="helper-text" style="margin:0;">Nessuna spesa simile trovata negli ultimi 60 giorni. Puoi ignorare il rimborso.</p>'
+        : (r.candidates || []).map((c) => `
+            <label class="refund-cand-row">
+              <input type="checkbox" data-refund-cand="${escapeHtml(r.refundId)}" data-cand-amt="${c.remaining}" value="${escapeHtml(c.id)}"${sugSet.has(c.id) ? ' checked' : ''} />
+              <div class="refund-cand-main">
+                <div style="font-weight:600;color:var(--text);">${escapeHtml(c.desc)}</div>
+                <div class="tx-meta">
+                  <span class="mono">${escapeHtml(formatDateIT(c.date))}</span>
+                  <span class="badge">${escapeHtml(c.account)}</span>
+                  <span class="badge">${escapeHtml(c.category)}</span>
+                  ${c.sameMerchant ? '<span class="badge refund">Esercente simile</span>' : ''}
+                  ${c.exactAmount ? '<span class="badge refund-verified">Importo esatto</span>' : ''}
+                </div>
+              </div>
+              <div class="tx-amt neg">${moneySpan(-c.remaining)}</div>
+            </label>
+          `).join('');
+      return `
+        <div class="refund-item" data-refund-box="${escapeHtml(r.refundId)}" data-refund-target="${r.amount}">
+          <div class="refund-item-head">
+            <div class="tx-main">
+              <div class="tx-desc">${escapeHtml(r.desc)}</div>
+              <div class="tx-meta">
+                <span class="mono">${escapeHtml(formatDateIT(r.date))}</span>
+                <span class="badge">${escapeHtml(r.account)}</span>
+                <span class="badge refund">Rimborso dubbio</span>
+              </div>
+            </div>
+            <div class="tx-amt refund">${moneySpan(r.amount, { signed: true })}</div>
+          </div>
+          <div class="refund-candidates">${candsHtml}</div>
+          <div class="refund-sum-bar" data-refund-sum="${escapeHtml(r.refundId)}"></div>
+          <div class="btn-row">
+            ${(r.candidates || []).length > 0 ? `<button class="btn btn-primary btn-sm" type="button" data-refund-confirm="${escapeHtml(r.refundId)}">Conferma rimborso</button>` : ''}
+            <button class="btn btn-secondary btn-sm" type="button" data-refund-ignore="${escapeHtml(r.refundId)}">Non è un rimborso</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+  const verifiedListHtml = verified.map((v) => `
+    <div class="tx-row">
+      <div class="tx-main">
+        <div class="tx-desc">${escapeHtml(v.desc)}</div>
+        <div class="tx-meta">
+          <span class="mono">${escapeHtml(formatDateIT(v.date))}</span>
+          <span class="badge">${escapeHtml(v.account)}</span>
+          <span class="badge refund-verified">${v.autoVerified ? 'Auto-verificato' : 'Verificato'}</span>
+        </div>
+      </div>
+      <div class="detail-tx-right">
+        <div class="tx-amt refund">${moneySpan(v.amount, { signed: true })}</div>
+        ${!v.autoVerified ? `<button class="btn btn-secondary btn-sm" type="button" data-refund-reset="${escapeHtml(v.refundId)}">Ripristina</button>` : ''}
+      </div>
+    </div>
+  `).join('');
+
+  const ignoredListHtml = ignored.map((ig) => `
+    <div class="tx-row">
+      <div class="tx-main">
+        <div class="tx-desc">${escapeHtml(ig.desc)}</div>
+        <div class="tx-meta">
+          <span class="mono">${escapeHtml(formatDateIT(ig.date))}</span>
+          <span class="badge">${escapeHtml(ig.account)}</span>
+          <span class="badge">Ignorato</span>
+        </div>
+      </div>
+      <div class="detail-tx-right">
+        <div class="tx-amt refund">${moneySpan(ig.amount, { signed: true })}</div>
+        <button class="btn btn-secondary btn-sm" type="button" data-refund-reset="${escapeHtml(ig.refundId)}">Ripristina</button>
+      </div>
+    </div>
+  `).join('');
+
+  card.innerHTML = `
+    <div class="card-header">
+      <div>
+        <h2 class="card-title">Verifica Rimborsi (${pending.length} da verificare)</h2>
+        <p class="card-subtitle">I rimborsi verificati vengono esclusi sia dalle spese sia dalle entrate (netto escluso: ${moneySpan(exclEur)})</p>
+      </div>
+    </div>
+    <div class="tx-list">${pendingHtml}</div>
+    ${(verified.length > 0 || ignored.length > 0) ? `
+      <details class="settings-details" style="margin-top:12px;">
+        <summary>Storico rimborsi (${verified.length} verificati · ${ignored.length} ignorati)</summary>
+        <div class="settings-details-body">
+          <div class="tx-list">${verifiedListHtml}${ignoredListHtml}</div>
+        </div>
+      </details>
+    ` : ''}
+  `;
+
+  const refreshSum = (refundId) => {
+    const box = card.querySelector(`[data-refund-box="${refundId}"]`);
+    const sumEl = card.querySelector(`[data-refund-sum="${refundId}"]`);
+    if (!box || !sumEl) return;
+    const target = Number(box.dataset.refundTarget) || 0;
+    const checked = Array.from(box.querySelectorAll(`[data-refund-cand="${refundId}"]:checked`));
+    const sum = round2(checked.reduce((s, el) => s + (Number(el.dataset.candAmt) || 0), 0));
+    const exact = checked.length > 0 && Math.abs(sum - target) <= 0.05;
+    sumEl.className = `refund-sum-bar${exact ? ' exact' : ''}`;
+    sumEl.textContent = checked.length === 0
+      ? `Seleziona le spese collegate al rimborso da ${formatEur(target)}`
+      : `Totale spese selezionate: ${formatEur(sum)} vs rimborso ${formatEur(target)}${exact ? ' ✓ Match esatto' : (sum > target ? ' (rimborso parziale)' : '')}`;
+  };
+
+  pending.forEach((r) => refreshSum(r.refundId));
+  card.querySelectorAll('[data-refund-cand]').forEach((cb) => {
+    cb.addEventListener('change', () => refreshSum(cb.dataset.refundCand));
+  });
+
+  const handleAction = async (refundId, status, expenseIds = [], btn = null) => {
+    if (btn) btn.disabled = true;
+    try {
+      const res = await resolveRefundMatch(state.settings, { refundId, status, expenseIds });
+      applyFreshDashboard(res.dashboard);
+      await loadDetailAccountData();
+      renderAll();
+      showToast(status === 'verified' ? 'Rimborso verificato ed escluso dai conteggi.' : (status === 'ignored' ? 'Rimborso segnato come non collegato.' : 'Rimborso ripristinato.'), 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  card.querySelectorAll('[data-refund-confirm]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const refundId = btn.dataset.refundConfirm;
+      const box = card.querySelector(`[data-refund-box="${refundId}"]`);
+      const expenseIds = box
+        ? Array.from(box.querySelectorAll(`[data-refund-cand="${refundId}"]:checked`)).map((el) => el.value)
+        : [];
+      if (expenseIds.length === 0) {
+        showToast('Seleziona almeno una spesa da collegare.', 'error');
+        return;
+      }
+      handleAction(refundId, 'verified', expenseIds, btn);
+    });
+  });
+  card.querySelectorAll('[data-refund-ignore]').forEach((btn) => {
+    btn.addEventListener('click', () => handleAction(btn.dataset.refundIgnore, 'ignored', [], btn));
+  });
+  card.querySelectorAll('[data-refund-reset]').forEach((btn) => {
+    btn.addEventListener('click', () => handleAction(btn.dataset.refundReset, 'reset', [], btn));
+  });
 }
 
 function renderSyncView() {
@@ -2073,10 +2562,12 @@ function renderSyncView() {
   const openRulesBtn = document.getElementById('openRulesManagerBtn');
   if (openRulesBtn) {
     const rCnt = (dash.rules || []).length;
-    openRulesBtn.textContent = `Gestisci Regole (${rCnt})`;
+    const cCnt = activeOutCategories().length;
+    openRulesBtn.textContent = `Regole (${rCnt}) · Cat. (${cCnt})`;
   }
 
   renderAiProgressBar();
+  renderRefundVerificationCard();
   renderCategoryProposals();
   renderSyncStatsBox(dash.meta.lastSyncStats, document.getElementById('syncFeedbackBox'));
 
@@ -2113,13 +2604,17 @@ function renderSyncView() {
 
   const allCats = activeAllCategories();
   listEl.innerHTML = state.reviewItems.map((tx) => {
+    const isRef = tx.Tipo === 'Entrata_Rimborso' || (tx.Tipo === 'Entrata' && tx.Categoria === 'Rimborsi');
+    const amtCls = isRef ? 'refund' : (tx.Importo_Netto >= 0 ? 'pos' : 'neg');
     const flagBadge = tx.Flag_Verifica === 'Verifica'
       ? '<span class="badge verifica">Verifica</span>'
-      : (tx.Fonte_Categoria === 'AI'
-        ? '<span class="badge ai">AI</span>'
-        : (tx.Fonte_Categoria === 'Da_Categorizzare'
-          ? '<span class="badge verifica">Da cat.</span>'
-          : (tx.Fonte_Categoria === 'Manuale' ? '<span class="badge manuale">Manuale</span>' : '')));
+      : (isRef
+        ? '<span class="badge refund">Rimborso</span>'
+        : (tx.Fonte_Categoria === 'AI'
+          ? '<span class="badge ai">AI</span>'
+          : (tx.Fonte_Categoria === 'Da_Categorizzare'
+            ? '<span class="badge verifica">Da cat.</span>'
+            : (tx.Fonte_Categoria === 'Manuale' ? '<span class="badge manuale">Manuale</span>' : ''))));
 
     const opts = allCats.map((c) =>
       `<option value="${escapeHtml(c)}" ${c === tx.Categoria ? 'selected' : ''}>${escapeHtml(c)}</option>`
@@ -2136,7 +2631,7 @@ function renderSyncView() {
               ${flagBadge}
             </div>
           </div>
-          <div class="tx-amt ${tx.Importo_Netto >= 0 ? 'pos' : 'neg'}">${moneySpan(tx.Importo_Netto, { signed: true })}</div>
+          <div class="tx-amt ${amtCls}">${moneySpan(tx.Importo_Netto, { signed: true })}</div>
         </div>
         <div class="review-row-actions">
           <select class="select" data-tx-cat="${escapeHtml(tx.ID_Hash)}" aria-label="Categoria per ${escapeHtml(tx.Descrizione)}">${opts}</select>
@@ -2168,29 +2663,39 @@ function renderAll() {
   renderPeriodButtons();
   renderSilosView();
   renderAnalisiView();
+  renderProjectionSection();
   renderContantiView();
   renderSyncView();
 }
 
 function switchTab(tab) {
-  state.ui.activeTab = tab;
+  const safeTab = ['silos', 'analisi', 'prospetto', 'contanti', 'sync'].includes(tab) ? tab : 'silos';
+  if (safeTab !== 'analisi') {
+    state.categoryDrillBack = null;
+    const bar = document.getElementById('analisiBackBar');
+    if (bar) bar.style.display = 'none';
+  }
+  state.ui.activeTab = safeTab;
   saveUiPrefs(state.ui);
   document.querySelectorAll('.view-panel').forEach((p) => {
-    p.classList.toggle('active', p.id === `view-${tab}`);
+    p.classList.toggle('active', p.id === `view-${safeTab}`);
   });
   document.querySelectorAll('.nav-btn').forEach((b) => {
-    b.classList.toggle('active', b.dataset.tab === tab);
+    b.classList.toggle('active', b.dataset.tab === safeTab);
   });
-  if (tab === 'silos') {
+  if (safeTab === 'silos') {
     renderSilosView();
     setTimeout(resizeAllCharts, 40);
-  } else if (tab === 'analisi') {
+  } else if (safeTab === 'analisi') {
     renderNetWorthHistoryCard();
     loadDetailAccountData();
     setTimeout(resizeAllCharts, 40);
-  } else if (tab === 'contanti') {
+  } else if (safeTab === 'prospetto') {
+    renderProjectionSection();
+    setTimeout(resizeAllCharts, 40);
+  } else if (safeTab === 'contanti') {
     loadRecentCash();
-  } else if (tab === 'sync') {
+  } else if (safeTab === 'sync') {
     loadReviewList({ resetPage: true });
   }
 }
@@ -2302,34 +2807,46 @@ async function loadAllData() {
   }
 }
 
-function updateSettingsConfigLockState(selectedMode) {
-  const switchingDemoToLive = state.settings.mode !== 'live' && selectedMode === 'live';
-  const ids = ['cfgPacInit', 'cfgCashInit', 'cfgOverrideBbva', 'cfgOverrideRev'];
-  ids.forEach((id) => {
-    const el = document.getElementById(id);
-    if (el) el.disabled = switchingDemoToLive;
-  });
-  const hint = document.getElementById('settingsConfigHint');
-  if (hint) {
-    hint.innerHTML = switchingDemoToLive
-      ? 'I saldi iniziali Live vengono letti dal Google Sheet dopo il salvataggio della connessione (riapri ⚙️ per modificarli).'
-      : 'Saldi iniziali e override (salvati in <strong>Config</strong> su Google Sheets in modalità Live).';
+function updatePacModalPreview() {
+  const dash = state.dashboard;
+  if (!dash) return;
+  const contributed = Number(dash.silosBase.pacContributed !== undefined ? dash.silosBase.pacContributed : dash.silosBase.pac) || 0;
+  const pctVal = parseFloat(document.getElementById('pacModalReturnPct')?.value);
+  const pct = Number.isFinite(pctVal) ? Math.max(-95, Math.min(500, pctVal)) : 0;
+  const useRet = Boolean(document.getElementById('pacModalUseReturn')?.checked);
+  const estVal = useRet ? round2(contributed * (1 + pct / 100)) : round2(contributed);
+  const gain = round2(estVal - contributed);
+  const cEl = document.getElementById('pacModalContributed');
+  const vEl = document.getElementById('pacModalPreviewVal');
+  const gEl = document.getElementById('pacModalPreviewGain');
+  if (cEl) cEl.textContent = formatEur(contributed);
+  if (vEl) vEl.textContent = formatEur(estVal);
+  if (gEl) {
+    gEl.textContent = formatEur(gain, { signed: true });
+    gEl.style.color = gain > 0 ? 'var(--contanti)' : (gain < 0 ? 'var(--expense)' : 'var(--text-secondary)');
   }
+}
+
+function openPacReturnModal() {
+  const dash = state.dashboard;
+  if (!dash) return;
+  const cfg = dash.config || {};
+  const pctEl = document.getElementById('pacModalReturnPct');
+  const flagEl = document.getElementById('pacModalUseReturn');
+  if (pctEl) pctEl.value = String(cfg.pac_rendimento_attuale_pct !== undefined ? cfg.pac_rendimento_attuale_pct : 0);
+  if (flagEl) flagEl.checked = Boolean(cfg.pac_usa_rendimento_attuale);
+  updatePacModalPreview();
+  document.getElementById('pacReturnModal')?.classList.add('open');
 }
 
 function openSettingsModal() {
   const s = state.settings;
-  const cfg = state.dashboard ? state.dashboard.config : {};
   document.getElementById('modeDemoBtn').classList.toggle('active', s.mode !== 'live');
   document.getElementById('modeLiveBtn').classList.toggle('active', s.mode === 'live');
-  document.getElementById('cfgApiUrl').value = s.apiUrl || '';
+  document.getElementById('cfgApiUrl').value = s.apiUrl || DEFAULT_LIVE_API_URL;
   document.getElementById('cfgAppToken').value = s.appToken || '';
-  document.getElementById('cfgPacInit').value = cfg.pac_capitale_iniziale !== undefined ? cfg.pac_capitale_iniziale : 0;
-  document.getElementById('cfgCashInit').value = cfg.contanti_iniziali !== undefined ? cfg.contanti_iniziali : 0;
-  document.getElementById('cfgOverrideBbva').value = cfg.override_saldo_bbva || '';
-  document.getElementById('cfgOverrideRev').value = cfg.override_saldo_revolut || '';
   document.getElementById('testConnStatus').textContent = '';
-  updateSettingsConfigLockState(s.mode);
+  populateCashCategorySelect();
   document.getElementById('settingsModal').classList.add('open');
 }
 
@@ -2343,6 +2860,7 @@ async function handleSendChatMessage(textOverride) {
 
   const historySnapshot = state.chatHistory.slice(-8).map((m) => ({ role: m.role, text: m.text }));
   state.chatHistory.push({ role: 'user', text: message });
+  saveChatHistory();
   state.chatSending = true;
   if (sendBtn) { sendBtn.disabled = true; sendBtn.textContent = '...'; }
   renderAiChatMessages();
@@ -2354,14 +2872,22 @@ async function handleSendChatMessage(textOverride) {
       shareMode: state.ui.shareMode || '50',
     });
     const tok = (res.usage && res.usage.totalTokenCount) || 0;
-    state.chatHistory.push({ role: 'model', text: res.reply, tokens: tok, isDemo: Boolean(res.isDemo) });
-    if (state.chatHistory.length > 24) state.chatHistory = state.chatHistory.slice(-24);
+    state.chatHistory.push({
+      role: 'model',
+      text: res.reply,
+      tokens: tok,
+      queriesExecuted: Array.isArray(res.queriesExecuted) ? res.queriesExecuted : [],
+      isDemo: Boolean(res.isDemo),
+    });
+    if (state.chatHistory.length > 30) state.chatHistory = state.chatHistory.slice(-30);
+    saveChatHistory();
     if (res.tokenUsage && state.dashboard) {
       state.dashboard.meta.tokenUsage = res.tokenUsage;
       renderTokenUsageBar(res.tokenUsage);
     }
   } catch (err) {
     state.chatHistory.push({ role: 'model', text: `Errore: ${err.message}` });
+    saveChatHistory();
     showToast(err.message, 'error');
   } finally {
     state.chatSending = false;
@@ -2474,6 +3000,9 @@ function bindEvents() {
     if (state.ui.activeTab === 'analisi') {
       renderDetailTrendChartSection(state.detailResult);
       renderNetWorthHistoryCard();
+    }
+    if (state.ui.activeTab === 'prospetto') {
+      renderProjectionSection();
     }
   });
 
@@ -2983,8 +3512,9 @@ function bindEvents() {
     }, 220);
   });
 
-  // Settings Modal
+  // Settings Modal (essenziale: Token + details)
   document.getElementById('settingsBtn')?.addEventListener('click', openSettingsModal);
+  document.getElementById('headerNetChipBtn')?.addEventListener('click', openPacReturnModal);
   document.getElementById('refreshLiveBtn')?.addEventListener('click', async () => {
     if (state.settings.mode !== 'live' || state.isRefreshingLive) return;
     await refreshLiveFromServer({ forceRefresh: true, showDoneToast: true });
@@ -3001,14 +3531,138 @@ function bindEvents() {
   document.getElementById('settingsModal')?.addEventListener('click', (e) => {
     if (e.target.id === 'settingsModal') e.currentTarget.classList.remove('open');
   });
+  document.getElementById('restoreDefaultUrlBtn')?.addEventListener('click', () => {
+    const urlEl = document.getElementById('cfgApiUrl');
+    if (urlEl) urlEl.value = DEFAULT_LIVE_API_URL;
+    showToast('URL Backend predefinito ripristinato.', 'info');
+  });
 
-  // Rules Manager Modal
+  // PAC Return Modal
+  const closePacModal = () => document.getElementById('pacReturnModal')?.classList.remove('open');
+  document.getElementById('closePacReturnBtn')?.addEventListener('click', closePacModal);
+  document.getElementById('cancelPacReturnBtn')?.addEventListener('click', closePacModal);
+  document.getElementById('pacReturnModal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'pacReturnModal') closePacModal();
+  });
+  document.getElementById('pacModalReturnPct')?.addEventListener('input', updatePacModalPreview);
+  document.getElementById('pacModalUseReturn')?.addEventListener('change', updatePacModalPreview);
+  document.getElementById('savePacReturnBtn')?.addEventListener('click', async () => {
+    const btn = document.getElementById('savePacReturnBtn');
+    const pctVal = parseFloat(document.getElementById('pacModalReturnPct').value);
+    const pct = Number.isFinite(pctVal) ? Math.max(-95, Math.min(500, round2(pctVal))) : 0;
+    const useRet = Boolean(document.getElementById('pacModalUseReturn').checked);
+    btn.disabled = true;
+    try {
+      const res = await saveConfigValues(state.settings, {
+        pac_rendimento_attuale_pct: String(pct),
+        pac_usa_rendimento_attuale: useRet,
+      });
+      applyFreshDashboard(res.dashboard);
+      syncProjDraftFromDashboard();
+      renderAll();
+      closePacModal();
+      showToast(useRet ? `Rendimento TR (${formatPct(pct, { signed: true })}) applicato al Patrimonio.` : 'Patrimonio impostato sul solo capitale versato.', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // Back button & Android popstate / swipe gestures
+  document.getElementById('analisiBackBtn')?.addEventListener('click', () => {
+    returnFromCategoryDrill({ viaHistory: false });
+  });
+  window.addEventListener('popstate', () => {
+    if (state.categoryDrillBack && state.ui.activeTab === 'analisi') {
+      returnFromCategoryDrill({ viaHistory: true });
+    }
+  });
+
+  // Android horizontal swipe gestures on main content
+  const mainEl = document.querySelector('main.app-main');
+  if (mainEl) {
+    let sx = 0;
+    let sy = 0;
+    let ignoreSwipe = false;
+    mainEl.addEventListener('touchstart', (e) => {
+      if (!e.touches || e.touches.length !== 1) { ignoreSwipe = true; return; }
+      const tgt = e.target;
+      ignoreSwipe = Boolean(tgt && tgt.closest && tgt.closest('.chart-box, input, select, textarea, .detail-top-bar, .wrap-pills, .chat-messages'));
+      sx = e.touches[0].clientX;
+      sy = e.touches[0].clientY;
+    }, { passive: true });
+    mainEl.addEventListener('touchend', (e) => {
+      if (ignoreSwipe || !e.changedTouches || e.changedTouches.length !== 1) return;
+      const dx = e.changedTouches[0].clientX - sx;
+      const dy = e.changedTouches[0].clientY - sy;
+      if (Math.abs(dx) < 64 || Math.abs(dx) < Math.abs(dy) * 1.6) return;
+      if (state.categoryDrillBack && state.ui.activeTab === 'analisi' && dx > 0) {
+        returnFromCategoryDrill({ viaHistory: false });
+        return;
+      }
+      const tabs = ['silos', 'analisi', 'prospetto', 'contanti', 'sync'];
+      const curIdx = tabs.indexOf(state.ui.activeTab);
+      if (curIdx === -1) return;
+      if (dx < 0 && curIdx < tabs.length - 1) switchTab(tabs[curIdx + 1]);
+      else if (dx > 0 && curIdx > 0) switchTab(tabs[curIdx - 1]);
+    }, { passive: true });
+  }
+
+  // Detail filter drawer, sub-tabs & Top limit
+  document.getElementById('detailFilterToggleBtn')?.addEventListener('click', () => {
+    state.detailFilterOpen = !state.detailFilterOpen;
+    const drawer = document.getElementById('detailFilterDrawer');
+    const btn = document.getElementById('detailFilterToggleBtn');
+    if (drawer) drawer.style.display = state.detailFilterOpen ? 'flex' : 'none';
+    if (btn) {
+      btn.setAttribute('aria-expanded', state.detailFilterOpen ? 'true' : 'false');
+      btn.classList.toggle('active', state.detailFilterOpen);
+    }
+  });
+  document.querySelectorAll('[data-detail-subtab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.ui.detailSubTab = btn.dataset.detailSubtab;
+      saveUiPrefs(state.ui);
+      renderDetailSection();
+    });
+  });
+  document.querySelectorAll('[data-top-limit]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const raw = btn.dataset.topLimit;
+      state.ui.detailTopLimit = raw === 'all' ? 'all' : (parseInt(raw, 10) || 5);
+      saveUiPrefs(state.ui);
+      renderDetailSection();
+    });
+  });
+
+  // Clear AI Chat
+  document.getElementById('clearChatBtn')?.addEventListener('click', () => {
+    state.chatHistory = [];
+    saveChatHistory();
+    renderAiChatMessages();
+    showToast('Cronologia chat pulita.', 'info');
+  });
+
+  // Rules & Categories Manager Modal
   document.getElementById('openRulesManagerBtn')?.addEventListener('click', openRulesManagerModal);
   document.getElementById('closeRulesManagerBtn')?.addEventListener('click', () => {
+    state.editingCategoryName = '';
     document.getElementById('rulesManagerModal').classList.remove('open');
   });
   document.getElementById('rulesManagerModal')?.addEventListener('click', (e) => {
-    if (e.target.id === 'rulesManagerModal') e.currentTarget.classList.remove('open');
+    if (e.target.id === 'rulesManagerModal') {
+      state.editingCategoryName = '';
+      e.currentTarget.classList.remove('open');
+    }
+  });
+  document.querySelectorAll('[data-rules-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.ui.rulesModalTab = btn.dataset.rulesTab === 'categories' ? 'categories' : 'rules';
+      state.editingCategoryName = '';
+      saveUiPrefs(state.ui);
+      renderRulesManagerModal();
+    });
   });
   document.querySelectorAll('[data-rule-filter]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -3075,23 +3729,21 @@ function bindEvents() {
     }
   });
 
-  let tempMode = state.settings.mode;
   document.querySelectorAll('[data-mode]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      tempMode = btn.dataset.mode;
+      const tempMode = btn.dataset.mode;
       document.getElementById('modeDemoBtn').classList.toggle('active', tempMode === 'demo');
       document.getElementById('modeLiveBtn').classList.toggle('active', tempMode === 'live');
-      updateSettingsConfigLockState(tempMode);
     });
   });
 
   document.getElementById('testConnBtn')?.addEventListener('click', async () => {
     const status = document.getElementById('testConnStatus');
-    const url = document.getElementById('cfgApiUrl').value.trim();
+    const url = (document.getElementById('cfgApiUrl')?.value || '').trim() || DEFAULT_LIVE_API_URL;
     status.textContent = 'Verifica...';
     try {
       const res = await pingBackend(url);
-      status.textContent = `OK (v${res.version || '2.5.0'})`;
+      status.textContent = `OK (v${res.version || '2.6.0'})`;
       status.style.color = 'var(--contanti)';
     } catch (err) {
       status.textContent = `Errore: ${err.message}`;
@@ -3103,9 +3755,10 @@ function bindEvents() {
     const prevMode = state.settings.mode;
     const prevUrl = state.settings.apiUrl;
     const modeActive = document.getElementById('modeLiveBtn').classList.contains('active') ? 'live' : 'demo';
+    const rawUrl = (document.getElementById('cfgApiUrl')?.value || '').trim();
     const nextSettings = {
       mode: modeActive,
-      apiUrl: document.getElementById('cfgApiUrl').value.trim(),
+      apiUrl: rawUrl || DEFAULT_LIVE_API_URL,
       appToken: document.getElementById('cfgAppToken').value.trim(),
     };
     if (prevMode !== nextSettings.mode || prevUrl !== nextSettings.apiUrl) {
@@ -3117,18 +3770,6 @@ function bindEvents() {
     saveSettings(nextSettings);
 
     try {
-      if (prevMode === nextSettings.mode) {
-        const configPayload = {
-          pac_capitale_iniziale: document.getElementById('cfgPacInit').value,
-          contanti_iniziali: document.getElementById('cfgCashInit').value,
-          override_saldo_bbva: document.getElementById('cfgOverrideBbva').value.trim(),
-          override_saldo_revolut: document.getElementById('cfgOverrideRev').value.trim(),
-        };
-        if (nextSettings.mode === 'demo' || (nextSettings.apiUrl && nextSettings.appToken)) {
-          const res = await saveConfigValues(nextSettings, configPayload);
-          applyFreshDashboard(res.dashboard);
-        }
-      }
       document.getElementById('settingsModal').classList.remove('open');
       await loadAllData();
       showToast('Impostazioni salvate.', 'success');
@@ -3143,6 +3784,7 @@ function bindEvents() {
     state.liveCacheStatus = 'none';
     state.liveCacheSavedAt = '';
     state.chatHistory = [];
+    saveChatHistory();
     state.settings = { ...state.settings, mode: 'demo' };
     saveSettings(state.settings);
     document.getElementById('settingsModal').classList.remove('open');

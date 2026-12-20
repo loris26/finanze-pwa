@@ -86,6 +86,21 @@ In Apps Script vai su **Impostazioni progetto** (icona ⚙️ a sinistra) → sc
 
 ---
 
+## Novità v2.6.0
+
+- **Rimborsi verificati esclusi da spese ed entrate + colori semantici:** i rimborsi esatti (stesso conto, esercente simile e importo corrispondente) vengono collegati automaticamente ed esclusi sia dalle spese sia dalle entrate; quelli parziali/ambigui (incluse coppie dello stesso esercente entro ±14 giorni) compaiono in *Sync → Verifica Rimborsi* per conferma manuale. Palette semantica aggiornata in tema scuro e chiaro (corallo/rosa per le uscite, viola per i rimborsi).
+- **Prospetto Futuro dedicato:** spostato in una propria 5ª scheda (**`Prospetto`**) nella navigazione inferiore, con nuovo grafico ad area impilata (**Liquidità + PAC stimato**) lungo l'orizzonte selezionato.
+- **Rendimento Trade Republic opzionale dal Patrimonio / silos PAC:** toccando il chip **Patrimonio** nell'header, la card KPI **Patrimonio Netto** o il silos **PAC / Titoli** si apre una modale per inserire il `%` attuale di Trade Republic e attivare/disattivare il flag `Applica questo rendimento` (senza doppio conteggio nel Prospetto Futuro).
+- **Impostazioni essenziali:** visibile solo l'**App Token**; **URL Web App Backend** (precompilato e ripristinabile) e **Allinea saldo reale contanti** sono raccolti in sezioni richiudibili (`<details>`).
+- **Sankey spese & drill-down con Indietro / swipe Android:** aggiunto il grafico **Sankey** (`Conto → Categorie`) in *Dove vanno i soldi*; toccando qualsiasi categoria (barre, ciambella o Sankey) si passa ad *Analisi → Dettaglio Conti* filtrato con barra **`← Torna a Silos`**, supporto tasto Indietro (`popstate`) e swipe orizzontale Android.
+- **Bilancio Coppia Revolut solo mese corrente:** la card mostra esclusivamente i versamenti del mese in corso (non l'intero anno/periodo).
+- **Dettaglio Conti minimal:** icona calendario compatta per aprire/chiudere il drawer filtri, strip di chip attivi, sotto-schede **`Categorie` | `Top spese` | `Movimenti`** e selettore **`5 | 10 | 20 | Tutte`** con badge classifica per le spese più alte (cap alzato a 500 movimenti per *Tutte* e 5.000 per singola categoria).
+- **Chat AI con query in tempo reale:** Gemini può interrogare tutto lo storico tramite *function calling* (`query_transactions`, `aggregate_by`, `get_cashflow_summary`, `query_future_and_budget`) con badge `🔍 N query`, fallback automatico single-shot, mascheramento IBAN, cronologia salvata in locale e tasto **`Pulisci`**.
+- **Rinomina / Elimina qualsiasi categoria di spesa:** in *Sync → Regole & Categorie* (scheda **Categorie**) puoi rinominare o eliminare anche le categorie standard (tranne `Altro`, protetta), aggiornando automaticamente `Transazioni`, `Regole` e budget mensili in `Spese_Future`.
+- **Service Worker `v11` e cache backend `v26`.**
+
+---
+
 ## Novità v2.5.0
 
 - **Budget Mese Corrente:** confronto live tra speso del mese e budget mensili per categoria confermati in *Cash & Future*, con tacca verticale di ritmo sul giorno corrente, stato (`ok` / `warn` / `over`), residuo giornaliero consigliato, spese fuori budget e click diretto per aprire i movimenti del mese in *Dettaglio Conti*.

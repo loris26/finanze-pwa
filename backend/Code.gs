@@ -12,7 +12,7 @@
  *   USER_CARD_LAST4, PARTNER_CARD_LAST4, USER_NAME_MATCH, PARTNER_NAME_MATCH
  */
 
-const APP_VERSION = '2.5.0';
+const APP_VERSION = '2.6.0';
 const MAX_EXEC_MS = 230000; // Margine di sicurezza rispetto al limite di 6 min di Apps Script
 const GEMINI_CHUNK_SIZE = 60;
 const GEMINI_SEARCH_CHUNK_SIZE = 20;
@@ -116,6 +116,9 @@ const DEFAULT_CONFIG = [
   ['stipendio_prospetto', '', 'Override opzionale entrate/stipendio mensile nel Prospetto Futuro (vuoto = automatico)'],
   ['pac_rendimento_attuale_pct', '0', 'Rendimento attuale % inserito manualmente da Trade Republic per il Prospetto Futuro'],
   ['pac_rendimento_atteso_pct', '0', 'Rendimento annuo atteso % PAC usato nel Prospetto Futuro'],
+  ['pac_usa_rendimento_attuale', 'false', 'Flag per applicare il rendimento attuale % Trade Republic al Patrimonio Netto e al silos PAC'],
+  ['rimborsi_links', '[]', 'JSON array collegamenti rimborso-spesa verificati o ignorati manualmente'],
+  ['categorie_out_config', '', 'JSON array categorie di spesa attive (rinomina/eliminazione di categorie standard e custom)'],
 ];
 
 /**
@@ -195,7 +198,18 @@ function getCustomCategories(configMap) {
 function getActiveOutCategories(configMap) {
   const seen = {};
   const list = [];
-  CATEGORIES_OUT.concat(getCustomCategories(configMap)).forEach((c) => {
+  let sourceList = null;
+  const rawCfg = String((configMap && configMap.categorie_out_config) || '').trim();
+  if (rawCfg) {
+    try {
+      const parsed = JSON.parse(rawCfg);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        sourceList = parsed;
+      }
+    } catch (_) {}
+  }
+  const base = sourceList ? sourceList : CATEGORIES_OUT.concat(getCustomCategories(configMap));
+  base.forEach((c) => {
     const clean = String(c || '').trim();
     const key = clean.toLowerCase();
     if (clean && !seen[key]) {
@@ -203,7 +217,21 @@ function getActiveOutCategories(configMap) {
       list.push(clean);
     }
   });
+  if (!seen['altro']) {
+    list.push('Altro');
+  }
   return list;
+}
+
+function getRefundLinks(configMap) {
+  try {
+    const arr = JSON.parse(String((configMap && configMap.rimborsi_links) || '[]'));
+    return Array.isArray(arr)
+      ? arr.filter((x) => x && x.refundId && (x.status === 'verified' || x.status === 'ignored'))
+      : [];
+  } catch (_) {
+    return [];
+  }
 }
 
 function getCategoryProposals(configMap) {
@@ -272,7 +300,7 @@ function recordTokenUsage(ss, source, usageMeta) {
   return current;
 }
 
-const DASH_CACHE_PREFIX = 'finanze_dash_v25_';
+const DASH_CACHE_PREFIX = 'finanze_dash_v26_';
 const DASH_CACHE_CHUNK_SIZE = 85000;
 const DASH_CACHE_TTL_SEC = 1800;
 
@@ -471,8 +499,13 @@ function doPost(e) {
         return jsonResponse(runLockedMut(() => handleResolveCategoryProposal(payload)));
       case 'addCustomCategory':
         return jsonResponse(runLockedMut(() => handleAddCustomCategory(payload)));
+      case 'renameCategory':
+        return jsonResponse(runLockedMut(() => handleRenameCategory(payload)));
+      case 'deleteCategory':
       case 'deleteCustomCategory':
-        return jsonResponse(runLockedMut(() => handleDeleteCustomCategory(payload)));
+        return jsonResponse(runLockedMut(() => handleDeleteCategory(payload)));
+      case 'resolveRefundMatch':
+        return jsonResponse(runLockedMut(() => handleResolveRefundMatch(payload)));
       case 'generateWeeklyReport':
         return jsonResponse(runLockedMut(() => handleGenerateWeeklyReport()));
       case 'generateMonthlyReport':
@@ -1813,7 +1846,7 @@ function extractJsonFromText(rawText) {
   }
 }
 
-function callGeminiRaw(cfg, { prompt, contents, systemInstruction, temperature, responseMimeType, enableSearch }) {
+function callGeminiRaw(cfg, { prompt, contents, systemInstruction, temperature, responseMimeType, enableSearch, tools }) {
   if (!cfg.GEMINI_API_KEY) {
     throw new Error('GEMINI_API_KEY non configurata nelle Script Properties.');
   }
@@ -1826,8 +1859,10 @@ function callGeminiRaw(cfg, { prompt, contents, systemInstruction, temperature, 
       temperature: temperature === undefined ? 0.1 : temperature,
     },
   };
-  // Gemini 2.5 REST API restituisce HTTP 400 se si combinano tools google_search e responseMimeType application/json
-  if (enableSearch) {
+  // Gemini 2.5 REST API restituisce HTTP 400 se si combinano tools e responseMimeType application/json
+  if (Array.isArray(tools) && tools.length > 0) {
+    reqBody.tools = tools;
+  } else if (enableSearch) {
     reqBody.tools = [{ google_search: {} }];
   } else if (responseMimeType) {
     reqBody.generationConfig.responseMimeType = responseMimeType;
@@ -1857,11 +1892,13 @@ function callGeminiRaw(cfg, { prompt, contents, systemInstruction, temperature, 
     .filter(Boolean)
     .join('\n')
     .trim();
-  if (!candidateText) {
+  const hasFunctionCall = parts.some((pt) => pt && pt.functionCall && pt.functionCall.name);
+  if (!candidateText && !hasFunctionCall) {
     throw new Error('Risposta Gemini vuota.');
   }
   return {
     text: candidateText,
+    parts: parts,
     usage: data.usageMetadata || null,
   };
 }
@@ -3057,42 +3094,274 @@ function handleAddCustomCategory(payload) {
   if (!name || name.length < 2) throw new Error('Nome categoria non valido.');
   const cfgMap = readConfigMap(ss);
   const custom = getCustomCategories(cfgMap);
-  const exists = getActiveOutCategories(cfgMap).some((c) => normalizeDesc(c) === normalizeDesc(name));
+  const active = getActiveOutCategories(cfgMap);
+  const exists = active.some((c) => normalizeDesc(c) === normalizeDesc(name));
   if (!exists) {
     custom.push(name);
-    setConfigValues(ss, { categorie_custom: JSON.stringify(custom) });
+    const updates = { categorie_custom: JSON.stringify(custom) };
+    if (String(cfgMap.categorie_out_config || '').trim()) {
+      updates.categorie_out_config = JSON.stringify(active.concat([name]));
+    }
+    setConfigValues(ss, updates);
   }
   return { ok: true, name: name, dashboard: buildDashboardResponse(ss).dashboard };
 }
 
-function handleDeleteCustomCategory(payload) {
+function handleRenameCategory(payload) {
   const ss = getSpreadsheet();
-  const name = String(payload.name || '').trim();
-  if (!name) throw new Error('Nome categoria mancante.');
-  const targetNorm = normalizeDesc(name);
-  if (CATEGORIES_OUT.some((c) => normalizeDesc(c) === targetNorm)) {
-    throw new Error('Le categorie standard non possono essere eliminate.');
+  const oldName = String((payload && payload.oldName) || '').trim();
+  const newName = String((payload && payload.newName) || '').trim().slice(0, 32);
+  if (!oldName || !newName || newName.length < 2) {
+    throw new Error('Specificare nome attuale e nuovo nome categoria valido.');
+  }
+  const oldNorm = normalizeDesc(oldName);
+  const newNorm = normalizeDesc(newName);
+  if (oldNorm === normalizeDesc('Altro')) {
+    throw new Error('La categoria di sistema "Altro" non può essere rinominata.');
+  }
+  if (oldNorm === newNorm) {
+    return { ok: true, renamed: false, dashboard: buildDashboardResponse(ss).dashboard };
   }
   const cfgMap = readConfigMap(ss);
-  const custom = getCustomCategories(cfgMap);
-  const filtered = custom.filter((c) => normalizeDesc(c) !== targetNorm);
-  if (filtered.length !== custom.length) {
-    setConfigValues(ss, { categorie_custom: JSON.stringify(filtered) });
+  const active = getActiveOutCategories(cfgMap);
+  const existingIdx = active.findIndex((c) => normalizeDesc(c) === oldNorm);
+  if (existingIdx === -1) {
+    throw new Error('Categoria non trovata: ' + oldName);
   }
+  if (active.some((c, i) => i !== existingIdx && normalizeDesc(c) === newNorm)) {
+    throw new Error('Esiste già una categoria con questo nome: ' + newName);
+  }
+
+  const nextActive = active.map((c, i) => (i === existingIdx ? newName : c));
+  const custom = getCustomCategories(cfgMap).map((c) => (normalizeDesc(c) === oldNorm ? newName : c));
+  setConfigValues(ss, {
+    categorie_out_config: JSON.stringify(nextActive),
+    categorie_custom: JSON.stringify(custom),
+  });
+
+  // 1) Aggiorna Transazioni (col 13 = Categoria)
+  const txSheet = ss.getSheetByName(SHEET_NAMES.TX);
+  const allTx = readTransactions(ss);
+  let updatedTx = 0;
+  if (txSheet && txSheet.getLastRow() >= 2) {
+    const colRange = txSheet.getRange(2, 13, txSheet.getLastRow() - 1, 1);
+    const colVals = colRange.getValues();
+    let dirty = false;
+    allTx.forEach((tx) => {
+      if (normalizeDesc(tx.Categoria) === oldNorm) {
+        const idx = tx._row - 2;
+        if (idx >= 0 && idx < colVals.length) {
+          colVals[idx][0] = newName;
+          dirty = true;
+          updatedTx++;
+        }
+      }
+    });
+    if (dirty) colRange.setValues(colVals);
+  }
+
+  // 2) Aggiorna Regole (col 3 = Categoria)
+  const rulesSheet = ss.getSheetByName(SHEET_NAMES.RULES);
+  const rules = readRules(ss);
+  let updatedRules = 0;
+  if (rulesSheet && rulesSheet.getLastRow() >= 2) {
+    const colRange = rulesSheet.getRange(2, 3, rulesSheet.getLastRow() - 1, 1);
+    const colVals = colRange.getValues();
+    let dirty = false;
+    rules.forEach((r) => {
+      if (normalizeDesc(r.categoria) === oldNorm) {
+        const idx = r._row - 2;
+        if (idx >= 0 && idx < colVals.length) {
+          colVals[idx][0] = newName;
+          dirty = true;
+          updatedRules++;
+        }
+      }
+    });
+    if (dirty) colRange.setValues(colVals);
+  }
+
+  // 3) Aggiorna Spese_Future (Stima_Categoria: Titolo col 2 e Pattern_Match col 10)
+  const futSheet = ss.getSheetByName(SHEET_NAMES.FUTURE);
+  const futures = readFutureExpenses(ss);
+  let updatedFuture = 0;
+  if (futSheet && futSheet.getLastRow() >= 2) {
+    const allFutRange = futSheet.getRange(2, 1, futSheet.getLastRow() - 1, HEADERS.FUTURE.length);
+    const futVals = allFutRange.getValues();
+    let dirty = false;
+    const oldPattern = 'cat:' + oldNorm;
+    const newPattern = 'cat:' + newNorm;
+    futures.forEach((f) => {
+      const idx = f._row - 2;
+      if (idx < 0 || idx >= futVals.length) return;
+      const isCatBudget = String(f.origine || '') === 'Stima_Categoria' || normalizeDesc(f.patternMatch || '') === oldPattern;
+      if (isCatBudget && (normalizeDesc(f.titolo) === oldNorm || normalizeDesc(f.patternMatch || '') === oldPattern)) {
+        futVals[idx][1] = newName;
+        futVals[idx][5] = 'Budget mensile stimato per categoria (' + newName + ')';
+        futVals[idx][9] = newPattern;
+        dirty = true;
+        updatedFuture++;
+      }
+    });
+    if (dirty) allFutRange.setValues(futVals);
+  }
+
+  return {
+    ok: true,
+    renamed: true,
+    oldName: oldName,
+    newName: newName,
+    updatedTx: updatedTx,
+    updatedRules: updatedRules,
+    updatedFuture: updatedFuture,
+    dashboard: buildDashboardResponse(ss).dashboard,
+  };
+}
+
+function handleDeleteCategory(payload) {
+  const ss = getSpreadsheet();
+  const name = String((payload && payload.name) || '').trim();
+  if (!name) throw new Error('Nome categoria mancante.');
+  const targetNorm = normalizeDesc(name);
+  if (targetNorm === normalizeDesc('Altro')) {
+    throw new Error('La categoria di sistema "Altro" non può essere eliminata.');
+  }
+  const cfgMap = readConfigMap(ss);
+  const active = getActiveOutCategories(cfgMap);
+  if (!active.some((c) => normalizeDesc(c) === targetNorm)) {
+    throw new Error('Categoria non trovata: ' + name);
+  }
+
+  let reassignTo = String((payload && payload.reassignTo) || 'Altro').trim();
+  if (!reassignTo || normalizeDesc(reassignTo) === targetNorm) {
+    reassignTo = 'Altro';
+  }
+  const matchedReassign = active.find((c) => normalizeDesc(c) === normalizeDesc(reassignTo));
+  reassignTo = matchedReassign || 'Altro';
+
+  const nextActive = active.filter((c) => normalizeDesc(c) !== targetNorm);
+  if (!nextActive.some((c) => normalizeDesc(c) === normalizeDesc('Altro'))) {
+    nextActive.push('Altro');
+  }
+  const custom = getCustomCategories(cfgMap).filter((c) => normalizeDesc(c) !== targetNorm);
+  setConfigValues(ss, {
+    categorie_out_config: JSON.stringify(nextActive),
+    categorie_custom: JSON.stringify(custom),
+  });
+
+  // 1) Riassegna Transazioni (col 13)
   const txSheet = ss.getSheetByName(SHEET_NAMES.TX);
   const allTx = readTransactions(ss);
   let reassignedCount = 0;
-  allTx.forEach((tx) => {
-    if (normalizeDesc(tx.Categoria) === targetNorm) {
-      tx.Categoria = 'Altro';
-      txSheet.getRange(tx._row, 13).setValue('Altro');
-      reassignedCount++;
-    }
-  });
+  if (txSheet && txSheet.getLastRow() >= 2) {
+    const colRange = txSheet.getRange(2, 13, txSheet.getLastRow() - 1, 1);
+    const colVals = colRange.getValues();
+    let dirty = false;
+    allTx.forEach((tx) => {
+      if (normalizeDesc(tx.Categoria) === targetNorm) {
+        const idx = tx._row - 2;
+        if (idx >= 0 && idx < colVals.length) {
+          colVals[idx][0] = reassignTo;
+          dirty = true;
+          reassignedCount++;
+        }
+      }
+    });
+    if (dirty) colRange.setValues(colVals);
+  }
+
+  // 2) Riassegna Regole (col 3)
+  const rulesSheet = ss.getSheetByName(SHEET_NAMES.RULES);
+  const rules = readRules(ss);
+  let updatedRules = 0;
+  if (rulesSheet && rulesSheet.getLastRow() >= 2) {
+    const colRange = rulesSheet.getRange(2, 3, rulesSheet.getLastRow() - 1, 1);
+    const colVals = colRange.getValues();
+    let dirty = false;
+    rules.forEach((r) => {
+      if (normalizeDesc(r.categoria) === targetNorm) {
+        const idx = r._row - 2;
+        if (idx >= 0 && idx < colVals.length) {
+          colVals[idx][0] = reassignTo;
+          dirty = true;
+          updatedRules++;
+        }
+      }
+    });
+    if (dirty) colRange.setValues(colVals);
+  }
+
+  // 3) Elimina eventuali budget Stima_Categoria in Spese_Future (dall'alto verso il basso inverso)
+  const futSheet = ss.getSheetByName(SHEET_NAMES.FUTURE);
+  const futures = readFutureExpenses(ss);
+  let deletedFuture = 0;
+  if (futSheet) {
+    const catPattern = 'cat:' + targetNorm;
+    const rowsToDel = futures
+      .filter((f) => (String(f.origine || '') === 'Stima_Categoria' && normalizeDesc(f.titolo) === targetNorm)
+        || normalizeDesc(f.patternMatch || '') === catPattern)
+      .map((f) => f._row)
+      .sort((a, b) => b - a);
+    rowsToDel.forEach((rIdx) => {
+      futSheet.deleteRow(rIdx);
+      deletedFuture++;
+    });
+  }
+
   return {
     ok: true,
     deleted: true,
+    name: name,
+    reassignTo: reassignTo,
     reassignedCount: reassignedCount,
+    updatedRules: updatedRules,
+    deletedFuture: deletedFuture,
+    dashboard: buildDashboardResponse(ss).dashboard,
+  };
+}
+
+function handleDeleteCustomCategory(payload) {
+  return handleDeleteCategory(payload);
+}
+
+function handleResolveRefundMatch(payload) {
+  const ss = getSpreadsheet();
+  const refundId = String((payload && payload.refundId) || '').trim();
+  const status = String((payload && payload.status) || '').trim().toLowerCase();
+  if (!refundId) throw new Error('ID rimborso mancante.');
+  if (['verified', 'ignored', 'reset'].indexOf(status) === -1) {
+    throw new Error('Stato rimborso non valido.');
+  }
+
+  const expenseIds = Array.isArray(payload.expenseIds)
+    ? payload.expenseIds.map((x) => String(x || '').trim()).filter(Boolean)
+    : [];
+
+  const cfgMap = readConfigMap(ss);
+  const links = getRefundLinks(cfgMap).filter((l) => String(l.refundId) !== refundId);
+  if (status === 'verified') {
+    if (expenseIds.length === 0) {
+      throw new Error('Seleziona almeno una spesa da collegare al rimborso verificato.');
+    }
+    links.push({
+      refundId: refundId,
+      status: 'verified',
+      expenseIds: expenseIds,
+      updatedAt: new Date().toISOString(),
+    });
+  } else if (status === 'ignored') {
+    links.push({
+      refundId: refundId,
+      status: 'ignored',
+      expenseIds: [],
+      updatedAt: new Date().toISOString(),
+    });
+  }
+  setConfigValues(ss, { rimborsi_links: JSON.stringify(links) });
+  return {
+    ok: true,
+    refundId: refundId,
+    status: status,
     dashboard: buildDashboardResponse(ss).dashboard,
   };
 }
@@ -3114,10 +3383,15 @@ function handleResolveCategoryProposal(payload) {
     if (!approvedName) throw new Error('Nome categoria non valido.');
 
     const custom = getCustomCategories(cfgMap);
-    const exists = getActiveOutCategories(cfgMap).some((c) => normalizeDesc(c) === normalizeDesc(approvedName));
+    const active = getActiveOutCategories(cfgMap);
+    const exists = active.some((c) => normalizeDesc(c) === normalizeDesc(approvedName));
     if (!exists) {
       custom.push(approvedName);
-      setConfigValues(ss, { categorie_custom: JSON.stringify(custom) });
+      const updates = { categorie_custom: JSON.stringify(custom) };
+      if (String(cfgMap.categorie_out_config || '').trim()) {
+        updates.categorie_out_config = JSON.stringify(active.concat([approvedName]));
+      }
+      setConfigValues(ss, updates);
     }
 
     const hashSet = {};
@@ -3179,6 +3453,8 @@ function handleGetAccountDetail(payload) {
   const category = String(payload.category || 'all');
   const shareMode = String(payload.shareMode || '50') === '100' ? '100' : '50';
   const revFactor = shareMode === '50' ? 0.5 : 1.0;
+  const refundLinks = getRefundLinks(configMap);
+  const refundMatching = computeRefundMatching(sortedAll, refundLinks, shareMode);
 
   const sMs = parseIsoToUtcMs(startIso);
   const eMs = parseIsoToUtcMs(endIso);
@@ -3321,6 +3597,7 @@ function handleGetAccountDetail(payload) {
   let refunds = 0;
   let totalIncome = 0;
   let txCount = 0;
+  let refundedExcludedCount = 0;
   const catMap = {};
   const matchingTx = [];
 
@@ -3341,6 +3618,9 @@ function handleGetAccountDetail(payload) {
     }
 
     if (t.Tipo === 'Entrata_Rimborso' || (t.Tipo === 'Entrata' && t.Categoria === 'Rimborsi')) {
+      if (refundMatching.verifiedRefundIdSet[t.ID_Hash]) {
+        return;
+      }
       const refAmt = round2(Math.abs(t.Importo_Netto) * factor);
       if (category === 'all') {
         if (perAccountNet[t.Conto]) {
@@ -3367,12 +3647,22 @@ function handleGetAccountDetail(payload) {
     let effAmt = 0;
     let effCat = t.Categoria;
     let isFee = false;
+    let partialRefund = 0;
+    let rawAmount = 0;
     if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'Contanti' && t.Costo > 0) {
       effAmt = round2(t.Costo * factor);
+      rawAmount = effAmt;
       effCat = 'Altro';
       isFee = true;
     } else if (t.Tipo === 'Uscita') {
-      effAmt = round2(Math.abs(t.Importo_Netto) * factor);
+      const eff = getEffectiveExpenseAmount(t, shareMode, refundMatching);
+      if (eff.fullyRefunded) {
+        if (account === 'all' || t.Conto === account) refundedExcludedCount++;
+        return;
+      }
+      effAmt = eff.amount;
+      rawAmount = round2(Math.abs(t.Importo_Netto) * factor);
+      partialRefund = eff.refundedAmt;
     } else {
       return;
     }
@@ -3401,6 +3691,8 @@ function handleGetAccountDetail(payload) {
       account: t.Conto,
       category: effCat,
       amount: effAmt,
+      rawAmount: rawAmount,
+      partialRefund: partialRefund,
       isFee: isFee,
     });
   });
@@ -3416,8 +3708,8 @@ function handleGetAccountDetail(payload) {
     .sort((a, b) => b.amount - a.amount);
 
   const totalTransactionsCount = matchingTx.length;
-  const txLimit = category !== 'all' ? 5000 : 250;
-  const topExpenses = matchingTx.slice().sort((a, b) => b.amount - a.amount).slice(0, 15);
+  const txLimit = category !== 'all' ? 5000 : 500;
+  const topExpenses = matchingTx.slice().sort((a, b) => b.amount - a.amount).slice(0, 100);
   const transactions = matchingTx.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, txLimit);
 
   return {
@@ -3435,6 +3727,7 @@ function handleGetAccountDetail(payload) {
       netExpenses: netExpenses,
       txCount: txCount,
       totalTransactionsCount: totalTransactionsCount,
+      refundedExcludedCount: refundedExcludedCount,
       perAccountNet: perAccountNet,
       categories: categories,
       topExpenses: topExpenses,
@@ -3613,6 +3906,274 @@ function handleRequeueAltroForSearch() {
   };
 }
 
+const AI_CHAT_TOOL_DECLARATIONS = [
+  {
+    name: 'query_transactions',
+    description: 'Cerca e filtra i singoli movimenti su TUTTO lo storico (rispettando la vista 50% o 100% e i rimborsi verificati). Utile per trovare spese specifiche, date, importi, conti o esercenti.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        startDate: { type: 'STRING', description: 'Data inizio YYYY-MM-DD (opzionale)' },
+        endDate: { type: 'STRING', description: 'Data fine YYYY-MM-DD (opzionale)' },
+        account: { type: 'STRING', description: 'BBVA, Revolut, Contanti o all (opzionale)' },
+        category: { type: 'STRING', description: 'Nome categoria esatto o parziale (opzionale)' },
+        type: { type: 'STRING', description: 'Uscita, Entrata, Entrata_Partner, Giroconto, Rimborso o all' },
+        search: { type: 'STRING', description: 'Testo libero su descrizione/categoria (opzionale)' },
+        minAmount: { type: 'NUMBER', description: 'Importo minimo assoluto EUR (opzionale)' },
+        maxAmount: { type: 'NUMBER', description: 'Importo massimo assoluto EUR (opzionale)' },
+        sortBy: { type: 'STRING', description: 'date_desc (default), date_asc, amount_desc, amount_asc' },
+        limit: { type: 'INTEGER', description: 'Numero massimo di righe (default 25, max 50)' },
+      },
+    },
+  },
+  {
+    name: 'aggregate_by',
+    description: 'Aggrega e somma movimenti su TUTTO lo storico per categoria, mese, anno, esercente o conto. Usalo per totali esatti, confronti fra mesi/anni o classifiche.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        groupBy: { type: 'STRING', description: 'category | month | merchant | account | year' },
+        startDate: { type: 'STRING', description: 'Data inizio YYYY-MM-DD (opzionale)' },
+        endDate: { type: 'STRING', description: 'Data fine YYYY-MM-DD (opzionale)' },
+        account: { type: 'STRING', description: 'BBVA, Revolut, Contanti o all' },
+        category: { type: 'STRING', description: 'Filtro categoria (opzionale)' },
+        type: { type: 'STRING', description: 'Uscita (default), Entrata, Entrata_Partner o all' },
+        search: { type: 'STRING', description: 'Filtro testo su descrizione (opzionale)' },
+        topN: { type: 'INTEGER', description: 'Numero massimo di gruppi (default 15, max 36)' },
+      },
+      required: ['groupBy'],
+    },
+  },
+  {
+    name: 'get_cashflow_summary',
+    description: 'Restituisce riepilogo entrate, uscite nette (depurate dai rimborsi verificati), giroconti verso Revolut/PAC/Contanti e risparmio netto per un intervallo di date.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        startDate: { type: 'STRING', description: 'Data inizio YYYY-MM-DD (opzionale)' },
+        endDate: { type: 'STRING', description: 'Data fine YYYY-MM-DD (opzionale)' },
+      },
+    },
+  },
+  {
+    name: 'query_future_and_budget',
+    description: 'Restituisce budget mese corrente per categoria, bilancio coppia Revolut del mese corrente, spese future confermate, stime e stato rimborsi in attesa.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {},
+    },
+  },
+];
+
+function sanitizeChatText(str) {
+  return String(str || '').replace(/IT\d{2}[A-Z0-9]{10,27}/gi, '[IBAN]');
+}
+
+function executeAiChatTool(name, args, ctx) {
+  const a = args && typeof args === 'object' ? args : {};
+  const mode = ctx.shareMode;
+  const revFactor = mode === '50' ? 0.5 : 1.0;
+  const rm = ctx.refundMatching;
+  const allTx = ctx.allTx;
+  const start = a.startDate ? String(a.startDate).slice(0, 10) : '';
+  const end = a.endDate ? String(a.endDate).slice(0, 10) : '';
+  const accFilter = a.account && String(a.account).toLowerCase() !== 'all' ? String(a.account).trim().toLowerCase() : '';
+  const catFilter = a.category && String(a.category).toLowerCase() !== 'all' ? normalizeDesc(a.category) : '';
+  const typeFilter = a.type && String(a.type).toLowerCase() !== 'all' ? String(a.type).trim().toLowerCase() : '';
+  const searchFilter = a.search ? normalizeDesc(a.search) : '';
+
+  function matchCommon(t) {
+    if (start && t.Data < start) return false;
+    if (end && t.Data > end) return false;
+    if (accFilter && String(t.Conto || '').toLowerCase() !== accFilter) return false;
+    if (catFilter && normalizeDesc(t.Categoria || '').indexOf(catFilter) === -1) return false;
+    if (searchFilter) {
+      const hay = normalizeDesc([t.Descrizione, t.Categoria, t.Conto].join(' '));
+      if (hay.indexOf(searchFilter) === -1) return false;
+    }
+    return true;
+  }
+
+  function effectiveRow(t) {
+    if (t.Tipo === 'Uscita') {
+      const eff = getEffectiveExpenseAmount(t, mode, rm);
+      if (eff.fullyRefunded) return null;
+      return { kind: 'Uscita', amt: eff.amount, signed: -eff.amount, refunded: eff.refundedAmt };
+    }
+    if (t.Tipo === 'Entrata_Rimborso' || (t.Tipo === 'Entrata' && t.Categoria === 'Rimborsi')) {
+      if (rm.verifiedRefundIdSet[t.ID_Hash]) return null;
+      const v = round2(Math.abs(t.Importo_Netto) * (t.Conto === 'Revolut' ? revFactor : 1.0));
+      return { kind: 'Rimborso', amt: v, signed: v, refunded: 0 };
+    }
+    if (t.Tipo === 'Entrata_Partner') {
+      if (mode !== '100') return null;
+      const v = round2(Math.abs(t.Importo_Netto));
+      return { kind: 'Entrata_Partner', amt: v, signed: v, refunded: 0 };
+    }
+    if (t.Tipo === 'Entrata') {
+      const v = round2(Math.abs(t.Importo_Netto) * (t.Conto === 'Revolut' ? revFactor : 1.0));
+      return { kind: 'Entrata', amt: v, signed: v, refunded: 0 };
+    }
+    if (t.Tipo === 'Giroconto') {
+      const v = round2(Math.abs(t.Importo_Netto));
+      return { kind: 'Giroconto', amt: v, signed: -v, refunded: 0 };
+    }
+    return null;
+  }
+
+  if (name === 'query_transactions') {
+    const minAmt = a.minAmount !== undefined && a.minAmount !== '' ? Number(a.minAmount) : null;
+    const maxAmt = a.maxAmount !== undefined && a.maxAmount !== '' ? Number(a.maxAmount) : null;
+    const limit = Math.min(50, Math.max(1, parseInt(a.limit, 10) || 25));
+    const matches = [];
+    for (let i = 0; i < allTx.length; i++) {
+      const t = allTx[i];
+      if (!matchCommon(t)) continue;
+      const er = effectiveRow(t);
+      if (!er) continue;
+      if (typeFilter && er.kind.toLowerCase() !== typeFilter) continue;
+      if (minAmt !== null && isFinite(minAmt) && er.amt < minAmt) continue;
+      if (maxAmt !== null && isFinite(maxAmt) && er.amt > maxAmt) continue;
+      matches.push({
+        d: t.Data,
+        c: t.Conto,
+        t: er.kind,
+        cat: t.Categoria,
+        desc: sanitizeChatText(String(t.Descrizione || '').slice(0, 50)),
+        eur: er.signed,
+        abs: er.amt,
+        ...(er.refunded > 0 ? { rimborso_parz: er.refunded } : {}),
+      });
+    }
+    const sortBy = String(a.sortBy || 'date_desc');
+    matches.sort((x, y) => {
+      if (sortBy === 'date_asc') return x.d.localeCompare(y.d);
+      if (sortBy === 'amount_desc') return y.abs - x.abs;
+      if (sortBy === 'amount_asc') return x.abs - y.abs;
+      return y.d.localeCompare(x.d);
+    });
+    const totalSum = round2(matches.reduce((s, r) => s + r.abs, 0));
+    return {
+      total_matches: matches.length,
+      sum_abs_eur: totalSum,
+      items: matches.slice(0, limit).map((r) => ({ d: r.d, c: r.c, t: r.t, cat: r.cat, desc: r.desc, eur: r.eur, ...(r.rimborso_parz ? { rimborso_parz: r.rimborso_parz } : {}) })),
+    };
+  }
+
+  if (name === 'aggregate_by') {
+    const groupBy = String(a.groupBy || 'category').toLowerCase();
+    const effType = typeFilter || 'uscita';
+    const topN = Math.min(36, Math.max(1, parseInt(a.topN, 10) || 15));
+    const groups = {};
+    let grandTotal = 0;
+    let totalCount = 0;
+
+    allTx.forEach((t) => {
+      if (!matchCommon(t)) return;
+      const er = effectiveRow(t);
+      if (!er) return;
+      if (effType !== 'all' && er.kind.toLowerCase() !== effType) return;
+
+      let key = t.Categoria || 'Altro';
+      if (groupBy === 'month') key = String(t.Data || '').slice(0, 7);
+      else if (groupBy === 'year') key = String(t.Data || '').slice(0, 4);
+      else if (groupBy === 'account') key = t.Conto || 'Altro';
+      else if (groupBy === 'merchant') key = sanitizeChatText(String(t.Descrizione || '').trim().slice(0, 40));
+
+      if (!groups[key]) groups[key] = { key: key, total: 0, count: 0 };
+      groups[key].total = round2(groups[key].total + er.amt);
+      groups[key].count++;
+      grandTotal = round2(grandTotal + er.amt);
+      totalCount++;
+    });
+
+    const list = Object.keys(groups).map((k) => ({
+      key: groups[k].key,
+      total_eur: groups[k].total,
+      count: groups[k].count,
+      pct: grandTotal > 0 ? round2((groups[k].total / grandTotal) * 100) : 0,
+    }));
+    if (groupBy === 'month' || groupBy === 'year') {
+      list.sort((x, y) => x.key.localeCompare(y.key));
+    } else {
+      list.sort((x, y) => y.total_eur - x.total_eur);
+    }
+    return {
+      groupBy: groupBy,
+      type: effType,
+      grand_total_eur: grandTotal,
+      total_count: totalCount,
+      groups: (groupBy === 'month' || groupBy === 'year') ? list.slice(-topN) : list.slice(0, topN),
+    };
+  }
+
+  if (name === 'get_cashflow_summary') {
+    let income = 0;
+    let partnerIncome = 0;
+    let expenses = 0;
+    let unverifiedRefunds = 0;
+    let toRevolut = 0;
+    let toPac = 0;
+    let toCash = 0;
+    allTx.forEach((t) => {
+      if (start && t.Data < start) return;
+      if (end && t.Data > end) return;
+      if (t.Tipo === 'Uscita') {
+        const eff = getEffectiveExpenseAmount(t, mode, rm);
+        if (!eff.fullyRefunded) expenses = round2(expenses + eff.amount);
+      } else if (t.Tipo === 'Entrata_Rimborso' || (t.Tipo === 'Entrata' && t.Categoria === 'Rimborsi')) {
+        if (!rm.verifiedRefundIdSet[t.ID_Hash]) {
+          unverifiedRefunds = round2(unverifiedRefunds + Math.abs(t.Importo_Netto) * (t.Conto === 'Revolut' ? revFactor : 1.0));
+        }
+      } else if (t.Tipo === 'Entrata_Partner') {
+        if (mode === '100') {
+          const v = round2(Math.abs(t.Importo_Netto));
+          income = round2(income + v);
+          partnerIncome = round2(partnerIncome + v);
+        }
+      } else if (t.Tipo === 'Entrata') {
+        income = round2(income + Math.abs(t.Importo_Netto) * (t.Conto === 'Revolut' ? revFactor : 1.0));
+      } else if (t.Tipo === 'Giroconto') {
+        if (t.Conto === 'BBVA' && t.Conto_Destinazione === 'Revolut') toRevolut = round2(toRevolut + Math.abs(t.Importo_Netto));
+        else if (t.Conto_Destinazione === 'PAC' && t.Conto === 'BBVA') toPac = round2(toPac + Math.abs(t.Importo_Netto));
+        else if (t.Conto_Destinazione === 'Contanti') toCash = round2(toCash + Math.abs(t.Importo_Lordo));
+      }
+    });
+    const netExpenses = round2(Math.max(0, expenses - unverifiedRefunds));
+    return {
+      startDate: start || ctx.analytics.meta.earliestDate,
+      endDate: end || ctx.analytics.meta.lastDate,
+      vista: mode + '%',
+      entrate_eur: income,
+      partner_incluse_eur: partnerIncome,
+      uscite_nette_eur: netExpenses,
+      rimborsi_non_verificati_detratti_eur: unverifiedRefunds,
+      risparmio_netto_eur: round2(income - netExpenses),
+      savings_rate_pct: income > 0 ? round2(((income - netExpenses) / income) * 100) : 0,
+      giroconti: { bbva_a_revolut: toRevolut, bbva_a_pac: toPac, prelievi_contanti: toCash },
+    };
+  }
+
+  if (name === 'query_future_and_budget') {
+    return {
+      budget_mese_corrente: ctx.analytics.currentMonthBudget[mode],
+      bilancio_coppia_mese_corrente: ctx.analytics.currentMonthCoupleBalance,
+      spese_future_confermate: (ctx.analytics.futureExpenses || []).filter((f) => f.attiva !== false).slice(0, 25),
+      stime_da_confermare: (ctx.analytics.predictedFutureExpenses || []).slice(0, 15).map((p) => ({
+        titolo: p.titolo,
+        importo_eur: mode === '50' ? p.medianAmount50 : p.medianAmount100,
+        ricorrenza: p.ricorrenza,
+        prossima_data: p.nextDate,
+      })),
+      rimborsi_in_attesa_verifica: (ctx.analytics.refundMatching && ctx.analytics.refundMatching.pending)
+        ? ctx.analytics.refundMatching.pending.length
+        : 0,
+    };
+  }
+
+  return { error: 'Tool non riconosciuto: ' + name };
+}
+
 function handleAiChat(payload) {
   const cfg = getScriptConfig();
   if (!cfg.GEMINI_API_KEY) {
@@ -3628,16 +4189,37 @@ function handleAiChat(payload) {
   const configMap = readConfigMap(ss);
   const futureExpenses = readFutureExpenses(ss);
   const analytics = computeDashboardPayload(allTx, configMap, futureExpenses, [], [], null);
-  const contextObj = buildAiChatContext(allTx, analytics, shareMode, message);
+  const refundLinks = getRefundLinks(configMap);
+  const refundMatching = computeRefundMatching(
+    allTx.slice().sort((a, b) => a.Timestamp.localeCompare(b.Timestamp)),
+    refundLinks
+  );
+
+  const briefCtx = {
+    vista_attiva: shareMode === '50' ? '50% personale (Revolut dimezzato)' : '100% Coppia (Revolut intero)',
+    data_aggiornamento: analytics.meta.lastDate,
+    periodo_storico: { da: analytics.meta.earliestDate, a: analytics.meta.lastDate, movimenti: analytics.meta.totalTransactions },
+    silos_attuali: {
+      bbva: analytics.silosBase.bbva,
+      revolut: shareMode === '50' ? analytics.silosBase.revolut50 : analytics.silosBase.revolut100,
+      pac_versato: analytics.silosBase.pacContributed,
+      pac_valore_attivo: analytics.silosBase.pac,
+      pac_usa_rendimento_attuale: analytics.silosBase.pacUseCurrentReturn,
+      contanti: analytics.silosBase.contanti,
+      patrimonio_netto: shareMode === '50' ? analytics.silosBase.netWorth50 : analytics.silosBase.netWorth100,
+    },
+    categorie_spesa: analytics.categories.out,
+    bilancio_coppia_mese: analytics.currentMonthCoupleBalance,
+  };
 
   const systemInstruction = [
     'Sei l’assistente finanziario personale integrato nella PWA "Finanze Silos".',
-    'Architettura del sistema: 4 silos — BBVA (conto personale hub dove arrivano stipendio, 13ª/14ª, interessi), Revolut (conto cointestato 50/50 di coppia; in vista 50% ogni movimento e saldo Revolut è dimezzato), PAC / Conto Titoli Trade Republic (storicamente solo capitale versato, zero rendimenti salvo proiezioni manuali dell’utente), Contanti (prelievi ATM da BBVA/Revolut + movimenti manuali).',
-    'Regole contabili: i giroconti BBVA→Revolut, BBVA→PAC e i prelievi ATM NON sono spese (evitano doppi conteggi). Le spese nette sono Uscite reali minus Rimborsi. In vista 50% personale i versamenti Entrata_Partner della partner sono esclusi; in vista 100% Coppia i versamenti Entrata_Partner rilevati su Revolut sono inclusi nelle entrate, nel Savings Rate di coppia e nel Prospetto Futuro.',
-    'Dati a tua disposizione: hai accesso ai saldi attuali, ai KPI su 3m/6m/12m/all, alle spese nette annuali per conto, alle categorie, ai top 25 esercenti, alle spese ricorrenti e future, agli ultimi 50 movimenti e fino a 40 movimenti filtrati sulla richiesta corrente. Non inventare cifre non presenti nel contesto: se manca un dettaglio storico molto vecchio, dichiaralo chiaramente.',
-    'Rispondi sempre in italiano, in modo chiaro, sintetico, pratico e con numeri precisi in EUR. Usa elenchi puntati brevi quando utile. Non includere mai IBAN o dati sensibili esterni.',
-    'CONTESTO FINANZIARIO ATTUALE (JSON):',
-    JSON.stringify(contextObj),
+    'Architettura: 4 silos — BBVA (conto personale hub), Revolut (cointestato 50/50), PAC/Trade Republic (capitale versato, rendimento manuale opzionale), Contanti.',
+    'Regole contabili: giroconti BBVA→Revolut, BBVA→PAC e prelievi ATM NON sono spese. I rimborsi verificati sono già esclusi sia dalle spese sia dalle entrate.',
+    'Hai accesso a strumenti (tool/function calling) che interrogano TUTTO lo storico reale in tempo reale: usali sempre quando ti servono totali esatti, confronti fra mesi/anni, spese per categoria/esercente, movimenti specifici, budget mese corrente o bilancio coppia.',
+    'Rispondi sempre in italiano, in modo chiaro, sintetico, pratico e con importi precisi in EUR. Non includere mai IBAN o chiavi.',
+    'STATO ATTUALE SINTETICO:',
+    JSON.stringify(briefCtx),
   ].join('\n\n');
 
   const contents = [];
@@ -3648,25 +4230,93 @@ function handleAiChat(payload) {
   });
   contents.push({ role: 'user', parts: [{ text: message.slice(0, 2000) }] });
 
-  const raw = callGeminiRaw(cfg, {
-    contents: contents,
-    systemInstruction: systemInstruction,
-    temperature: 0.35,
-  });
+  const queriesExecuted = [];
+  const totalUsage = { promptTokenCount: 0, candidatesTokenCount: 0, totalTokenCount: 0 };
+  const addUsage = (u) => {
+    if (!u) return;
+    totalUsage.promptTokenCount += Number(u.promptTokenCount || 0);
+    totalUsage.candidatesTokenCount += Number(u.candidatesTokenCount || 0);
+    totalUsage.totalTokenCount += Number(u.totalTokenCount || 0);
+  };
 
-  const tokenUsage = raw.usage
-    ? recordTokenUsage(ss, 'chat', raw.usage)
-    : readTokenUsage(configMap);
+  const toolCtx = { allTx: allTx, analytics: analytics, shareMode: shareMode, refundMatching: refundMatching };
+  let replyText = '';
+  let usedFallback = false;
+
+  try {
+    let workingContents = contents.slice();
+    for (let round = 0; round < 3; round++) {
+      const raw = callGeminiRaw(cfg, {
+        contents: workingContents,
+        systemInstruction: systemInstruction,
+        temperature: 0.25,
+        tools: [{ functionDeclarations: AI_CHAT_TOOL_DECLARATIONS }],
+      });
+      if (raw.usage) {
+        addUsage(raw.usage);
+        recordTokenUsage(ss, 'chat', raw.usage);
+      }
+
+      const fnCalls = (raw.parts || []).filter((p) => p && p.functionCall && p.functionCall.name);
+      if (fnCalls.length === 0) {
+        replyText = raw.text;
+        break;
+      }
+
+      workingContents.push({ role: 'model', parts: raw.parts });
+      const responseParts = [];
+      fnCalls.forEach((fcPart) => {
+        const fc = fcPart.functionCall;
+        const tName = String(fc.name || '');
+        const tArgs = fc.args || {};
+        const resultObj = executeAiChatTool(tName, tArgs, toolCtx);
+        queriesExecuted.push({ name: tName, args: tArgs });
+        responseParts.push({
+          functionResponse: {
+            name: tName,
+            response: { result: resultObj },
+          },
+        });
+      });
+      workingContents.push({ role: 'user', parts: responseParts });
+    }
+
+    if (!replyText) {
+      const finalRaw = callGeminiRaw(cfg, {
+        contents: workingContents,
+        systemInstruction: systemInstruction,
+        temperature: 0.3,
+      });
+      if (finalRaw.usage) {
+        addUsage(finalRaw.usage);
+        recordTokenUsage(ss, 'chat', finalRaw.usage);
+      }
+      replyText = finalRaw.text;
+    }
+  } catch (toolErr) {
+    // Fallback single-shot se il modello rifiuta functionDeclarations (es. HTTP 400)
+    usedFallback = true;
+    const contextObj = buildAiChatContext(allTx, analytics, shareMode, message);
+    const fbSystem = systemInstruction + '\n\nCONTESTO ESTESO (fallback):\n' + JSON.stringify(contextObj);
+    const fbRaw = callGeminiRaw(cfg, {
+      contents: contents,
+      systemInstruction: fbSystem,
+      temperature: 0.35,
+    });
+    if (fbRaw.usage) {
+      addUsage(fbRaw.usage);
+      recordTokenUsage(ss, 'chat', fbRaw.usage);
+    }
+    replyText = fbRaw.text;
+  }
 
   return {
     ok: true,
-    reply: raw.text,
-    usage: raw.usage ? {
-      promptTokenCount: Number(raw.usage.promptTokenCount || 0),
-      candidatesTokenCount: Number(raw.usage.candidatesTokenCount || 0),
-      totalTokenCount: Number(raw.usage.totalTokenCount || 0),
-    } : { promptTokenCount: 0, candidatesTokenCount: 0, totalTokenCount: 0 },
-    tokenUsage: tokenUsage,
+    reply: replyText,
+    queriesExecuted: queriesExecuted,
+    usedFallback: usedFallback,
+    usage: totalUsage,
+    tokenUsage: readTokenUsage(readConfigMap(ss)),
   };
 }
 
@@ -3689,6 +4339,10 @@ function handleSaveConfig(payload) {
       updates[k] = (v === '' || v === null || v === undefined) ? '' : String(round2(parseNumberEU(v)));
     }
   });
+  if (Object.prototype.hasOwnProperty.call(payload, 'pac_usa_rendimento_attuale')) {
+    const bv = payload.pac_usa_rendimento_attuale;
+    updates.pac_usa_rendimento_attuale = (bv === true || String(bv).toLowerCase() === 'true') ? 'true' : 'false';
+  }
   setConfigValues(ss, updates);
   return { ok: true, dashboard: buildDashboardResponse(ss).dashboard };
 }
@@ -4036,14 +4690,18 @@ function detectRecurringPatterns(sortedAll) {
   return { recurringKeySet: recurringKeySet, patterns: patterns };
 }
 
-function computeCategoryTrendsAndMonthlyAlerts(sortedAll, lastDate, revFactor) {
+function computeCategoryTrendsAndMonthlyAlerts(sortedAll, lastDate, revFactor, refundMatching) {
   const byMonthCat = {};
+  const shareMode = revFactor < 0.75 ? '50' : '100';
   const earliestYm = sortedAll.length > 0 ? sortedAll[0].Data.slice(0, 7) : lastDate.slice(0, 7);
   sortedAll.forEach((t) => {
     if (t.Tipo !== 'Uscita') return;
+    const eff = refundMatching
+      ? getEffectiveExpenseAmount(t, shareMode, refundMatching)
+      : { amount: round2(Math.abs(t.Importo_Netto) * (t.Conto === 'Revolut' ? revFactor : 1.0)), fullyRefunded: false };
+    if (eff.fullyRefunded) return;
     const ym = t.Data.slice(0, 7);
-    const factor = t.Conto === 'Revolut' ? revFactor : 1.0;
-    const amt = round2(Math.abs(t.Importo_Netto) * factor);
+    const amt = eff.amount;
     if (!byMonthCat[ym]) byMonthCat[ym] = {};
     byMonthCat[ym][t.Categoria] = round2((byMonthCat[ym][t.Categoria] || 0) + amt);
   });
@@ -4154,7 +4812,7 @@ function computeCategoryTrendsAndMonthlyAlerts(sortedAll, lastDate, revFactor) {
   };
 }
 
-function computeCategoryFutureEstimates(sortedAll, lastDate) {
+function computeCategoryFutureEstimates(sortedAll, lastDate, refundMatching) {
   const byMonthCat50 = {};
   const byMonthCat100 = {};
   const catMeta = {};
@@ -4166,13 +4824,18 @@ function computeCategoryFutureEstimates(sortedAll, lastDate) {
     if (!cat || cat === 'Altro') return;
     const ym = String(t.Data || '').slice(0, 7);
     if (!/^\d{4}-\d{2}$/.test(ym)) return;
+    const eff100 = refundMatching
+      ? getEffectiveExpenseAmount(t, '100', refundMatching)
+      : { amount: Math.abs(t.Importo_Netto), fullyRefunded: false };
+    const eff50 = refundMatching
+      ? getEffectiveExpenseAmount(t, '50', refundMatching)
+      : { amount: Math.abs(t.Importo_Netto) * (t.Conto === 'Revolut' ? 0.5 : 1.0), fullyRefunded: false };
+    if (eff100.fullyRefunded && eff50.fullyRefunded) return;
     allMonthsSet[ym] = true;
-    const amt100 = Math.abs(t.Importo_Netto);
-    const amt50 = amt100 * (t.Conto === 'Revolut' ? 0.5 : 1.0);
     if (!byMonthCat50[ym]) byMonthCat50[ym] = {};
     if (!byMonthCat100[ym]) byMonthCat100[ym] = {};
-    byMonthCat50[ym][cat] = round2((byMonthCat50[ym][cat] || 0) + amt50);
-    byMonthCat100[ym][cat] = round2((byMonthCat100[ym][cat] || 0) + amt100);
+    byMonthCat50[ym][cat] = round2((byMonthCat50[ym][cat] || 0) + eff50.amount);
+    byMonthCat100[ym][cat] = round2((byMonthCat100[ym][cat] || 0) + eff100.amount);
     if (!catMeta[cat]) {
       catMeta[cat] = { count: 0, lastDate: t.Data, accounts: {}, merchants: {} };
     }
@@ -4204,6 +4867,7 @@ function computeCategoryFutureEstimates(sortedAll, lastDate) {
   windowMonths.forEach((ym) => { winSet[ym] = true; });
   sortedAll.forEach((t) => {
     if (t.Tipo !== 'Uscita') return;
+    if (refundMatching && getEffectiveExpenseAmount(t, '100', refundMatching).fullyRefunded) return;
     const cat = String(t.Categoria || 'Altro').trim();
     if (!catMeta[cat] || !winSet[String(t.Data || '').slice(0, 7)]) return;
     const mName = String(t.Descrizione || '').trim().slice(0, 28);
@@ -4255,7 +4919,7 @@ function computeCategoryFutureEstimates(sortedAll, lastDate) {
   return results;
 }
 
-function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates, lastDate, shareMode, activeOutCats) {
+function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates, lastDate, shareMode, activeOutCats, refundMatching) {
   const mode = String(shareMode) === '100' ? '100' : '50';
   const revFactor = mode === '50' ? 0.5 : 1.0;
   const refDate = String(lastDate || todayIso()).slice(0, 10);
@@ -4281,7 +4945,11 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
   (sortedAll || []).forEach((t) => {
     if (String(t.Data || '').slice(0, 7) !== ym) return;
     if (t.Tipo === 'Uscita') {
-      const amt = round2(Math.abs(t.Importo_Netto) * (t.Conto === 'Revolut' ? revFactor : 1.0));
+      const eff = refundMatching
+        ? getEffectiveExpenseAmount(t, mode, refundMatching)
+        : { amount: round2(Math.abs(t.Importo_Netto) * (t.Conto === 'Revolut' ? revFactor : 1.0)), fullyRefunded: false };
+      if (eff.fullyRefunded) return;
+      const amt = eff.amount;
       const cat = String(t.Categoria || 'Altro').trim() || 'Altro';
       spentByCat[cat] = round2((spentByCat[cat] || 0) + amt);
       totalSpent = round2(totalSpent + amt);
@@ -4472,6 +5140,353 @@ function computeNetWorthHistory(sortedAll, pacCanonicalEvents, cashEvents, silos
   return history;
 }
 
+const REFUND_STOP_WORDS = {
+  pagamento: true, rimborso: true, refund: true, acquisto: true, ordine: true,
+  carta: true, pos: true, bonifico: true, spesa: true, online: true,
+  com: true, srl: true, spa: true, the: true, per: true, del: true, con: true,
+  reso: true, storno: true, accredito: true, transfer: true, from: true,
+};
+
+function refundMerchantTokens(str) {
+  const clean = normalizeDesc(str || '');
+  const raw = clean.split(/[^a-z0-9]+/);
+  const seen = {};
+  const out = [];
+  for (let i = 0; i < raw.length; i++) {
+    const w = raw[i];
+    if (w.length >= 3 && !REFUND_STOP_WORDS[w] && !seen[w]) {
+      seen[w] = true;
+      out.push(w);
+    }
+  }
+  return out;
+}
+
+function refundMerchantsMatch(descA, descB) {
+  const a = normalizeDesc(descA || '');
+  const b = normalizeDesc(descB || '');
+  if (!a || !b) return { exact: false, shared: 0 };
+  if (a === b) return { exact: true, shared: 2 };
+  if (a.length >= 4 && b.length >= 4 && (a.indexOf(b) !== -1 || b.indexOf(a) !== -1)) {
+    return { exact: false, shared: 2 };
+  }
+  const ta = refundMerchantTokens(a);
+  const tb = refundMerchantTokens(b);
+  const tbSet = {};
+  tb.forEach((w) => { tbSet[w] = true; });
+  let shared = 0;
+  ta.forEach((w) => { if (tbSet[w]) shared++; });
+  return { exact: false, shared: shared };
+}
+
+function getEffectiveExpenseAmount(tx, shareMode, refundMatching) {
+  const absRaw = round2(Math.abs(Number(tx.Importo_Netto) || 0));
+  const factor = (String(shareMode) === '50' && tx.Conto === 'Revolut') ? 0.5 : 1.0;
+  const info = refundMatching && refundMatching.expenseRefundedMap
+    ? refundMatching.expenseRefundedMap[tx.ID_Hash]
+    : null;
+  if (!info || info.totalRefunded <= 0) {
+    return { amount: round2(absRaw * factor), refundedAmt: 0, fullyRefunded: false };
+  }
+  const scaledRefund = round2(info.sameAccountRefunded * factor + info.crossAccountRefunded);
+  const remaining = Math.max(0, round2((absRaw - info.sameAccountRefunded) * factor - info.crossAccountRefunded));
+  return {
+    amount: remaining,
+    refundedAmt: round2(Math.min(round2(absRaw * factor), scaledRefund)),
+    fullyRefunded: remaining <= 0.01,
+  };
+}
+
+function computeRefundMatching(sortedAll, refundLinks) {
+  const linksByRefund = {};
+  (refundLinks || []).forEach((lnk) => {
+    if (lnk && lnk.refundId) {
+      linksByRefund[String(lnk.refundId)] = lnk;
+    }
+  });
+
+  const txById = {};
+  const expenses = [];
+  const refunds = [];
+  (sortedAll || []).forEach((t) => {
+    txById[t.ID_Hash] = t;
+    if (t.Tipo === 'Uscita' && t.Importo_Netto < 0) {
+      expenses.push(t);
+    } else if ((t.Tipo === 'Entrata_Rimborso' || (t.Tipo === 'Entrata' && t.Categoria === 'Rimborsi')) && t.Importo_Netto > 0) {
+      refunds.push(t);
+    }
+  });
+
+  const expenseRefundedMap = {};
+  const verifiedRefundIdSet = {};
+  const verified = [];
+  const ignored = [];
+  const pending = [];
+
+  function registerRefundAlloc(refTx, expTx, allocAmt) {
+    if (!expTx || allocAmt <= 0) return;
+    if (!expenseRefundedMap[expTx.ID_Hash]) {
+      expenseRefundedMap[expTx.ID_Hash] = {
+        totalRefunded: 0,
+        sameAccountRefunded: 0,
+        crossAccountRefunded: 0,
+        refundIds: [],
+      };
+    }
+    const rec = expenseRefundedMap[expTx.ID_Hash];
+    const isSame = expTx.Conto === refTx.Conto;
+    rec.totalRefunded = round2(rec.totalRefunded + allocAmt);
+    if (isSame) rec.sameAccountRefunded = round2(rec.sameAccountRefunded + allocAmt);
+    else rec.crossAccountRefunded = round2(rec.crossAccountRefunded + allocAmt);
+    if (rec.refundIds.indexOf(refTx.ID_Hash) === -1) rec.refundIds.push(refTx.ID_Hash);
+  }
+
+  function getRemainingRaw(expTx) {
+    const rec = expenseRefundedMap[expTx.ID_Hash];
+    return Math.max(0, round2(Math.abs(expTx.Importo_Netto) - (rec ? rec.totalRefunded : 0)));
+  }
+
+  // Fase 1: decisioni esplicite dell'utente
+  const undecidedRefunds = [];
+  refunds.forEach((r) => {
+    const refAmt = round2(Math.abs(r.Importo_Netto));
+    const lnk = linksByRefund[r.ID_Hash];
+    if (lnk && lnk.status === 'ignored') {
+      ignored.push({
+        refundId: r.ID_Hash,
+        date: r.Data,
+        account: r.Conto,
+        desc: r.Descrizione,
+        amount: refAmt,
+        status: 'ignored',
+        autoVerified: false,
+      });
+      return;
+    }
+    if (lnk && lnk.status === 'verified') {
+      verifiedRefundIdSet[r.ID_Hash] = true;
+      let remToAlloc = refAmt;
+      const linkedExpenses = [];
+      (lnk.expenseIds || []).forEach((eid) => {
+        const expTx = txById[String(eid)];
+        if (!expTx || remToAlloc <= 0.009) return;
+        const avail = getRemainingRaw(expTx);
+        const alloc = Math.min(remToAlloc, avail > 0 ? avail : Math.abs(expTx.Importo_Netto));
+        registerRefundAlloc(r, expTx, round2(alloc));
+        remToAlloc = round2(Math.max(0, remToAlloc - alloc));
+        linkedExpenses.push({
+          id: expTx.ID_Hash,
+          date: expTx.Data,
+          account: expTx.Conto,
+          desc: expTx.Descrizione,
+          category: expTx.Categoria,
+          amount: round2(Math.abs(expTx.Importo_Netto)),
+          allocated: round2(alloc),
+        });
+      });
+      verified.push({
+        refundId: r.ID_Hash,
+        date: r.Data,
+        account: r.Conto,
+        desc: r.Descrizione,
+        amount: refAmt,
+        status: 'verified',
+        autoVerified: false,
+        expenses: linkedExpenses,
+      });
+      return;
+    }
+    undecidedRefunds.push(r);
+  });
+
+  // Fase 2: matching automatico esatto + candidati ambigui
+  undecidedRefunds.forEach((r) => {
+    const refAmt = round2(Math.abs(r.Importo_Netto));
+    const rMs = parseIsoToUtcMs(r.Data);
+    const minDate = addDaysIso(r.Data, -60);
+    const maxDate = addDaysIso(r.Data, 7);
+
+    const exactMatches = [];
+    const scoredCandidates = [];
+
+    expenses.forEach((e) => {
+      if (e.Data < minDate || e.Data > maxDate) return;
+      const rem = getRemainingRaw(e);
+      if (rem <= 0.01) return;
+      const eAmt = round2(Math.abs(e.Importo_Netto));
+      const sameAcc = e.Conto === r.Conto;
+      const mInfo = refundMerchantsMatch(e.Descrizione, r.Descrizione);
+      const rawDiff = Math.abs(rem - refAmt);
+      const eMs = parseIsoToUtcMs(e.Data);
+      const dayDist = Math.round((rMs - eMs) / 86400000); // positivo se spesa prima del rimborso
+
+      if (sameAcc && (mInfo.exact || mInfo.shared >= 1) && rawDiff <= 0.02) {
+        exactMatches.push({ exp: e, dayDist: Math.abs(dayDist), exactDesc: mInfo.exact });
+      }
+
+      let score = 0;
+      if (mInfo.exact) score += 60;
+      else if (mInfo.shared >= 2) score += 45;
+      else if (mInfo.shared >= 1) score += 32;
+      if (rawDiff <= 0.05) score += 45;
+      else if (rem >= refAmt && (mInfo.exact || mInfo.shared >= 1)) score += 20;
+      if (sameAcc) score += 10;
+      if (dayDist >= 0 && dayDist <= 30) score += 10;
+      else if (dayDist >= -3 && dayDist <= 60) score += 4;
+
+      if ((mInfo.exact || mInfo.shared >= 1 || rawDiff <= 0.05) && score >= 35) {
+        scoredCandidates.push({
+          id: e.ID_Hash,
+          date: e.Data,
+          account: e.Conto,
+          desc: e.Descrizione,
+          category: e.Categoria,
+          amount: eAmt,
+          remaining: rem,
+          sameAccount: sameAcc,
+          exactAmount: rawDiff <= 0.05,
+          sameMerchant: mInfo.exact || mInfo.shared >= 1,
+          score: score,
+          dayDist: dayDist,
+        });
+      }
+    });
+
+    if (exactMatches.length === 1) {
+      const winner = exactMatches[0].exp;
+      const alloc = round2(Math.min(refAmt, getRemainingRaw(winner)));
+      verifiedRefundIdSet[r.ID_Hash] = true;
+      registerRefundAlloc(r, winner, alloc);
+      verified.push({
+        refundId: r.ID_Hash,
+        date: r.Data,
+        account: r.Conto,
+        desc: r.Descrizione,
+        amount: refAmt,
+        status: 'verified',
+        autoVerified: true,
+        expenses: [{
+          id: winner.ID_Hash,
+          date: winner.Data,
+          account: winner.Conto,
+          desc: winner.Descrizione,
+          category: winner.Categoria,
+          amount: round2(Math.abs(winner.Importo_Netto)),
+          allocated: alloc,
+        }],
+      });
+      return;
+    }
+
+    scoredCandidates.sort((a, b) => (b.score - a.score) || (Math.abs(a.dayDist) - Math.abs(b.dayDist)));
+    const topCandidates = scoredCandidates.slice(0, 8);
+
+    // Controlla coppia dello stesso esercente entro ±14gg la cui somma coincide con il rimborso
+    let suggestedIds = [];
+    for (let i = 0; i < topCandidates.length && suggestedIds.length === 0; i++) {
+      for (let j = i + 1; j < topCandidates.length; j++) {
+        const a = topCandidates[i];
+        const b = topCandidates[j];
+        if (!a.sameMerchant || !b.sameMerchant) continue;
+        const dGap = Math.abs(parseIsoToUtcMs(a.date) - parseIsoToUtcMs(b.date)) / 86400000;
+        if (dGap <= 14 && Math.abs((a.remaining + b.remaining) - refAmt) <= 0.05) {
+          suggestedIds = [a.id, b.id];
+          break;
+        }
+      }
+    }
+    if (suggestedIds.length === 0 && topCandidates.length > 0 && topCandidates[0].exactAmount && topCandidates[0].sameMerchant) {
+      suggestedIds = [topCandidates[0].id];
+    }
+
+    pending.push({
+      refundId: r.ID_Hash,
+      date: r.Data,
+      account: r.Conto,
+      desc: r.Descrizione,
+      amount: refAmt,
+      suggestedIds: suggestedIds,
+      candidates: topCandidates,
+    });
+  });
+
+  let totalExcludedEur50 = 0;
+  let totalExcludedEur100 = 0;
+  Object.keys(expenseRefundedMap).forEach((eid) => {
+    const expTx = txById[eid];
+    if (!expTx) return;
+    const e50 = getEffectiveExpenseAmount(expTx, '50', { expenseRefundedMap: expenseRefundedMap });
+    const e100 = getEffectiveExpenseAmount(expTx, '100', { expenseRefundedMap: expenseRefundedMap });
+    totalExcludedEur50 = round2(totalExcludedEur50 + e50.refundedAmt);
+    totalExcludedEur100 = round2(totalExcludedEur100 + e100.refundedAmt);
+  });
+
+  pending.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  verified.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  ignored.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+
+  return {
+    expenseRefundedMap: expenseRefundedMap,
+    verifiedRefundIdSet: verifiedRefundIdSet,
+    pending: pending,
+    verified: verified,
+    ignored: ignored,
+    totalExcludedEur50: totalExcludedEur50,
+    totalExcludedEur100: totalExcludedEur100,
+  };
+}
+
+function computeCurrentMonthCoupleBalance(sortedAll, lastDate) {
+  const refDate = String(lastDate || todayIso()).slice(0, 10);
+  const ym = refDate.slice(0, 7);
+  const monthStart = ym + '-01';
+  let userRevolutIn = 0;
+  let userCount = 0;
+  let partnerRevolutIn = 0;
+  let partnerCount = 0;
+  let otherCardIn = 0;
+  let flowToRevolut = 0;
+
+  (sortedAll || []).forEach((t) => {
+    if (String(t.Data || '').slice(0, 7) !== ym) return;
+    if (t.Tipo === 'Giroconto' && t.Conto === 'BBVA' && t.Conto_Destinazione === 'Revolut') {
+      flowToRevolut = round2(flowToRevolut + Math.abs(t.Importo_Netto));
+    } else if (t.Tipo === 'Giroconto_In' && t.Conto === 'Revolut' && t.Importo_Netto > 0) {
+      userRevolutIn = round2(userRevolutIn + Math.abs(t.Importo_Netto));
+      userCount++;
+    } else if (t.Tipo === 'Entrata_Partner' && t.Importo_Netto > 0) {
+      partnerRevolutIn = round2(partnerRevolutIn + Math.abs(t.Importo_Netto));
+      partnerCount++;
+    } else if (t.Tipo === 'Entrata_AltraCarta' && t.Importo_Netto > 0) {
+      otherCardIn = round2(otherCardIn + Math.abs(t.Importo_Netto));
+    }
+  });
+
+  const userTotal = userRevolutIn > 0 ? userRevolutIn : flowToRevolut;
+  const partnerTotal = partnerRevolutIn;
+  const combinedTotal = round2(userTotal + partnerTotal);
+  const diff = round2(userTotal - partnerTotal);
+
+  return {
+    month: ym,
+    startDate: monthStart,
+    endDate: refDate,
+    userRevolutIn: userRevolutIn,
+    userCount: userCount,
+    partnerRevolutIn: partnerRevolutIn,
+    partnerCount: partnerCount,
+    otherCardIn: otherCardIn,
+    userTotal: userTotal,
+    partnerTotal: partnerTotal,
+    combinedTotal: combinedTotal,
+    userSharePct: combinedTotal > 0 ? round2((userTotal / combinedTotal) * 100) : 50,
+    partnerSharePct: combinedTotal > 0 ? round2((partnerTotal / combinedTotal) * 100) : 50,
+    diff: diff,
+    equalizeDirect: round2(Math.abs(diff) / 2),
+    source: userRevolutIn > 0 ? 'revolut' : 'bbva_fallback',
+  };
+}
+
 function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rules, lastSyncStats) {
   const pacInit = round2(parseNumberEU(configMap.pac_capitale_iniziale || 0));
   const cashInit = round2(parseNumberEU(configMap.contanti_iniziali || 0));
@@ -4485,6 +5500,9 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
   const sortedAll = allTx.slice().sort((a, b) => a.Timestamp.localeCompare(b.Timestamp));
   const earliestDate = sortedAll.length > 0 ? sortedAll[0].Data : todayIso();
   const lastDate = sortedAll.length > 0 ? sortedAll[sortedAll.length - 1].Data : todayIso();
+
+  const refundLinks = getRefundLinks(configMap);
+  const refundMatching = computeRefundMatching(sortedAll, refundLinks);
 
   // Deduplica automatica BBVA <-> Trade Republic (zero doppi conteggi)
   const pacCanonical = computeCanonicalPacTransfers(sortedAll);
@@ -4509,10 +5527,16 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     }
   });
 
+  const savedCurrentReturnPct = round2(parseNumberEU(configMap.pac_rendimento_attuale_pct || 0));
+  const pacUseCurrentReturn = String(configMap.pac_usa_rendimento_attuale || 'false').toLowerCase() === 'true';
+
   const availableYears = Object.keys(yearsMap).sort().reverse();
   const bbvaBalance = overrideBbva !== null ? overrideBbva : round2(bbvaTip);
   const revFullBalance = overrideRev !== null ? overrideRev : round2(revTip);
-  const pacBalance = round2(pacInit + pacContribTotal);
+  const pacContributed = round2(pacInit + pacContribTotal);
+  const pacMarketValue = round2(pacContributed * (1 + savedCurrentReturnPct / 100));
+  const pacGain = round2(pacMarketValue - pacContributed);
+  const pacBalance = pacUseCurrentReturn ? pacMarketValue : pacContributed;
   const cashBalance = round2(cashInit + cashEvents.reduce((s, e) => s + e._cashDelta, 0));
 
   const silosBase = {
@@ -4520,6 +5544,11 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     revolut100: revFullBalance,
     revolut50: round2(revFullBalance * 0.5),
     pac: pacBalance,
+    pacContributed: pacContributed,
+    pacMarketValue: pacMarketValue,
+    pacGain: pacGain,
+    pacUseCurrentReturn: pacUseCurrentReturn,
+    pacCurrentReturnPct: savedCurrentReturnPct,
     contanti: cashBalance,
     netWorth50: round2(bbvaBalance + revFullBalance * 0.5 + pacBalance + cashBalance),
     netWorth100: round2(bbvaBalance + revFullBalance + pacBalance + cashBalance),
@@ -4540,7 +5569,9 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
   sortedAll.forEach((t) => {
     if (t.Tipo === 'Entrata' || t.Tipo === 'Entrata_Rimborso' || t.Tipo === 'Entrata_Partner') {
       const isPartner = t.Tipo === 'Entrata_Partner';
-      const isSalary = !isPartner && t.Tipo === 'Entrata' && t.Categoria === 'Stipendio Base';
+      const isRefund = t.Tipo === 'Entrata_Rimborso' || (t.Tipo === 'Entrata' && t.Categoria === 'Rimborsi');
+      const isVerifiedRefund = isRefund && Boolean(refundMatching.verifiedRefundIdSet[t.ID_Hash]);
+      const isSalary = !isPartner && !isRefund && t.Tipo === 'Entrata' && t.Categoria === 'Stipendio Base';
       const basePart = isSalary ? (salaryInfo.totalBaseByHash[t.ID_Hash] || t.Importo_Netto) : 0;
       const extraPart = isSalary ? (salaryInfo.extraByHash[t.ID_Hash] || 0) : 0;
       incomeItems.push({
@@ -4553,6 +5584,8 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
         amount: round2(Math.abs(t.Importo_Netto)),
         isSalary: isSalary,
         isPartner: isPartner,
+        isRefund: isRefund,
+        isVerifiedRefund: isVerifiedRefund,
         basePart: round2(basePart),
         extraPart: round2(extraPart),
       });
@@ -4618,6 +5651,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     let partnerRevolutIn = 0;
     let partnerRevolutCount = 0;
     let otherCardIn = 0;
+    let refundedExpensesCount = 0;
 
     const catMap = {};
     const monthlyFlows = {};
@@ -4706,6 +5740,10 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       }
 
       if (t.Tipo === 'Entrata_Rimborso' || (t.Tipo === 'Entrata' && t.Categoria === 'Rimborsi')) {
+        // I rimborsi verificati (automatici o manuali) sono già scalati dalle spese corrispondenti
+        if (refundMatching.verifiedRefundIdSet[t.ID_Hash]) {
+          return;
+        }
         const refAmt = round2(Math.abs(t.Importo_Netto) * factor);
         totalRefunds = round2(totalRefunds + refAmt);
         if (accountStats[t.Conto]) accountStats[t.Conto].refunds = round2(accountStats[t.Conto].refunds + refAmt);
@@ -4727,7 +5765,12 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       }
 
       if (t.Tipo === 'Uscita') {
-        const expAmt = round2(Math.abs(t.Importo_Netto) * factor);
+        const eff = getEffectiveExpenseAmount(t, shareMode, refundMatching);
+        if (eff.fullyRefunded) {
+          refundedExpensesCount++;
+          return;
+        }
+        const expAmt = eff.amount;
         totalExpenses = round2(totalExpenses + expAmt);
         m.expenses = round2(m.expenses + expAmt);
         catMap[t.Categoria] = round2((catMap[t.Categoria] || 0) + expAmt);
@@ -4745,6 +5788,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
             account: t.Conto,
             category: t.Categoria,
             amount: expAmt,
+            partialRefund: eff.refundedAmt > 0 ? eff.refundedAmt : 0,
           });
         }
         accountStats.all.expenses = round2(accountStats.all.expenses + expAmt);
@@ -4757,6 +5801,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
           account: t.Conto,
           category: t.Categoria,
           amount: expAmt,
+          partialRefund: eff.refundedAmt > 0 ? eff.refundedAmt : 0,
         });
       }
     });
@@ -4804,7 +5849,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     if (bbvaDirectOut > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Spese dirette BBVA', value: bbvaDirectOut });
     if (bbvaRetained > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Risparmio su BBVA', value: bbvaRetained });
 
-    // Alert automatici: esclude spese ricorrenti (es. affitto) e categoria Casa
+    // Alert automatici: esclude spese ricorrenti (es. affitto), categoria Casa e rimborsi verificati
     const weekStart = addDaysIso(lastDate, -6);
     const prev8Start = addDaysIso(weekStart, -56);
     const prev8End = addDaysIso(weekStart, -1);
@@ -4816,8 +5861,9 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
 
     sortedAll.forEach((t) => {
       if (t.Tipo !== 'Uscita') return;
-      const factor = t.Conto === 'Revolut' ? revFactor : 1.0;
-      const amt = round2(Math.abs(t.Importo_Netto) * factor);
+      const eff = getEffectiveExpenseAmount(t, shareMode, refundMatching);
+      if (eff.fullyRefunded) return;
+      const amt = eff.amount;
       if (!allAmountsByCat[t.Categoria]) allAmountsByCat[t.Categoria] = [];
       allAmountsByCat[t.Categoria].push(amt);
 
@@ -4918,6 +5964,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
         totalExpenses: totalExpenses,
         totalRefunds: totalRefunds,
         netExpenses: netExpenses,
+        refundedExpensesCount: refundedExpensesCount,
         avgMonthlyExpenses: avgMonthlyExp,
         avgMonthlyIncome: avgMonthlyIncome,
         savingsRate: savingsRate,
@@ -4940,7 +5987,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       accountDetails: accountStats,
       alerts: alerts.slice(0, 6),
       weeklyComparison: weeklyComparison,
-      categoryTrends: computeCategoryTrendsAndMonthlyAlerts(sortedAll, lastDate, revFactor),
+      categoryTrends: computeCategoryTrendsAndMonthlyAlerts(sortedAll, lastDate, revFactor, refundMatching),
     };
   }
 
@@ -4996,7 +6043,6 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
   const savedSalaryOverride = (configMap.stipendio_prospetto !== '' && configMap.stipendio_prospetto !== undefined)
     ? round2(parseNumberEU(configMap.stipendio_prospetto))
     : null;
-  const savedCurrentReturnPct = round2(parseNumberEU(configMap.pac_rendimento_attuale_pct || 0));
   const savedExpectedReturnPct = round2(parseNumberEU(configMap.pac_rendimento_atteso_pct || 0));
 
   function buildProjectionBase(shareMode) {
@@ -5008,7 +6054,8 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     const netLiquidSavingsMonthly = round2(effIncome - v12.kpis.avgMonthlyExpenses - effPacMonthly);
     return {
       referenceDate: lastDate,
-      pacCurrent: silosBase.pac,
+      // Sempre capitale versato per evitare doppio conteggio quando pacUseCurrentReturn=true
+      pacCurrent: silosBase.pacContributed,
       liquidityCurrent: shareMode === '50' ? silosBase.liquidity50 : silosBase.liquidity100,
       pacMonthly: effPacMonthly,
       pacMonthlyHistorical12m: pacMonthlyHist,
@@ -5017,6 +6064,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       savedPacMonthly: effPacMonthly,
       savedSalaryOverride: savedSalaryOverride,
       savedCurrentReturnPct: savedCurrentReturnPct,
+      savedUseCurrentReturn: pacUseCurrentReturn,
       savedExpectedReturnPct: savedExpectedReturnPct,
       netLiquidSavingsMonthly: netLiquidSavingsMonthly,
       avgMonthlyIncome: v12.kpis.avgMonthlyIncome,
@@ -5033,12 +6081,13 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     .filter((f) => f.stato !== 'Scartata')
     .map((f) => normalizeDesc(f.patternMatch || f.titolo))
     .filter(Boolean);
-  const categoryEstimates = computeCategoryFutureEstimates(sortedAll, lastDate);
+  const categoryEstimates = computeCategoryFutureEstimates(sortedAll, lastDate, refundMatching);
   const activeOutCats = getActiveOutCategories(configMap);
   const currentMonthBudget = {
-    '50': computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates, lastDate, '50', activeOutCats),
-    '100': computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates, lastDate, '100', activeOutCats),
+    '50': computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates, lastDate, '50', activeOutCats, refundMatching),
+    '100': computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates, lastDate, '100', activeOutCats, refundMatching),
   };
+  const currentMonthCoupleBalance = computeCurrentMonthCoupleBalance(sortedAll, lastDate);
   const netWorthHistory = computeNetWorthHistory(
     sortedAll,
     pacCanonical.canonicalEvents,
@@ -5101,11 +6150,13 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       pendingAICount: pendingAICount,
       reviewCount: reviewCount,
       verificaOnlyCount: verificaOnlyCount,
+      pendingRefundCount: refundMatching.pending.length,
       counts: {
         pendingAI: pendingAICount,
         verifica: verificaOnlyCount,
         ai: aiOnlyCount,
         review: reviewCount,
+        pendingRefunds: refundMatching.pending.length,
         total: sortedAll.length,
       },
       categorizationProgress: {
@@ -5121,7 +6172,15 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     silosBase: silosBase,
     views: views,
     currentMonthBudget: currentMonthBudget,
+    currentMonthCoupleBalance: currentMonthCoupleBalance,
     netWorthHistory: netWorthHistory,
+    refundMatching: {
+      pending: refundMatching.pending,
+      verified: refundMatching.verified,
+      ignored: refundMatching.ignored,
+      totalExcludedEur50: refundMatching.totalExcludedEur50,
+      totalExcludedEur100: refundMatching.totalExcludedEur100,
+    },
     projectionBase: {
       '50': buildProjectionBase('50'),
       '100': buildProjectionBase('100'),
@@ -5134,6 +6193,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       pac_mensile_prospetto: savedPacMonthly,
       stipendio_prospetto: savedSalaryOverride === null ? '' : savedSalaryOverride,
       pac_rendimento_attuale_pct: savedCurrentReturnPct,
+      pac_usa_rendimento_attuale: pacUseCurrentReturn,
       pac_rendimento_atteso_pct: savedExpectedReturnPct,
     },
     customCategories: getCustomCategories(configMap),

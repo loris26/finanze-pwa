@@ -379,7 +379,47 @@ export function createInitialDemoState() {
     }
   });
 
-  // Rimborso demo su Revolut
+  // Coppia rimborso esatto auto-verificato (escluso da spese e rimborsi)
+  revSaldo = round2(revSaldo - 120.0);
+  pushTx({
+    Data: '2026-10-08',
+    Time: '11:20:00',
+    Conto: 'Revolut',
+    Tipo: 'Uscita',
+    Descrizione: 'Booking.com soggiorno hotel',
+    Importo_Lordo: -120.0,
+    Saldo_Dopo: revSaldo,
+    Categoria: 'Viaggi & Vacanze',
+    Fonte_Categoria: 'Regola',
+  });
+  revSaldo = round2(revSaldo + 120.0);
+  pushTx({
+    Data: '2026-10-10',
+    Time: '15:10:00',
+    Conto: 'Revolut',
+    Tipo: 'Entrata_Rimborso',
+    Descrizione: 'Rimborso su carta Booking.com',
+    Importo_Lordo: 120.0,
+    Saldo_Dopo: revSaldo,
+    Categoria: 'Rimborsi',
+    Fonte_Categoria: 'Regola_Revolut',
+  });
+
+  // Spesa precedente simile per testare rimborso parziale ambiguo (in attesa di verifica)
+  revSaldo = round2(revSaldo - 54.9);
+  pushTx({
+    Data: '2026-11-12',
+    Time: '10:30:00',
+    Conto: 'Revolut',
+    Tipo: 'Uscita',
+    Descrizione: 'Reso ordine online Store Demo',
+    Importo_Lordo: -54.9,
+    Saldo_Dopo: revSaldo,
+    Categoria: 'Shopping & Tech',
+    Fonte_Categoria: 'Regola',
+  });
+
+  // Rimborso demo parziale su Revolut (da verificare)
   revSaldo = round2(revSaldo + 34.9);
   pushTx({
     Data: '2026-11-18',
@@ -416,6 +456,9 @@ export function createInitialDemoState() {
       stipendio_prospetto: '',
       pac_rendimento_attuale_pct: '6.4',
       pac_rendimento_atteso_pct: '0',
+      pac_usa_rendimento_attuale: 'false',
+      rimborsi_links: '[]',
+      categorie_out_config: '',
       ultimo_sync: '2026-12-14T20:15:00.000Z',
       categorie_custom: '[]',
       proposte_categorie_ai: JSON.stringify([

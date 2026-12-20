@@ -238,7 +238,7 @@ export function renderFlowsSankeyChart(el, sankeyLinks, privacyMode) {
   }, true);
 }
 
-export function renderCategoriesChart(el, categories, chartType, privacyMode) {
+export function renderCategoriesChart(el, categories, chartType, privacyMode, onCategoryClick) {
   const chart = ensureInstance(el);
   if (!chart) {
     el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline.</div>';
@@ -251,6 +251,7 @@ export function renderCategoriesChart(el, categories, chartType, privacyMode) {
 
   const t = getChartTheme();
   const total = categories.reduce((s, c) => s + c.amount, 0);
+  const clickable = typeof onCategoryClick === 'function';
 
   if (chartType === 'hbar') {
     const revCats = categories.slice(0, 10).reverse();
@@ -265,8 +266,9 @@ export function renderCategoriesChart(el, categories, chartType, privacyMode) {
         formatter: (params) => {
           const p = params[0];
           const cat = revCats[p.dataIndex];
+          const hint = clickable ? '<div style="margin-top:3px;font-size:10px;opacity:0.75;">Tocca per dettagli</div>' : '';
           return `<div><strong>${escapeHtml(cat.name)}</strong><br/>
-            <span>${escapeHtml(moneyExactLabel(cat.amount, privacyMode))} · ${escapeHtml(formatPct(cat.pct))}</span></div>`;
+            <span>${escapeHtml(moneyExactLabel(cat.amount, privacyMode))} · ${escapeHtml(formatPct(cat.pct))}</span>${hint}</div>`;
         },
       },
       grid: { top: 8, bottom: 16, left: 8, right: 44, containLabel: true },
@@ -284,8 +286,10 @@ export function renderCategoriesChart(el, categories, chartType, privacyMode) {
       series: [{
         type: 'bar',
         barMaxWidth: 18,
+        cursor: clickable ? 'pointer' : 'default',
         data: revCats.map((c) => ({
           value: c.amount,
+          name: c.name,
           itemStyle: { color: getCategoryColor(c.name), borderRadius: [0, 6, 6, 0] },
         })),
         label: {
@@ -298,6 +302,13 @@ export function renderCategoriesChart(el, categories, chartType, privacyMode) {
         },
       }],
     }, true);
+    chart.off('click');
+    if (clickable) {
+      chart.on('click', (p) => {
+        const cat = p && (p.name || (revCats[p.dataIndex] && revCats[p.dataIndex].name));
+        if (cat) onCategoryClick(cat);
+      });
+    }
     return;
   }
 
@@ -309,14 +320,18 @@ export function renderCategoriesChart(el, categories, chartType, privacyMode) {
       backgroundColor: t.tooltipBg,
       borderColor: t.tooltipBorder,
       textStyle: { color: t.tooltipText, fontFamily: 'Plus Jakarta Sans, sans-serif', fontSize: 12 },
-      formatter: (p) => `<div><strong>${escapeHtml(p.name)}</strong><br/>
-        <span>${escapeHtml(moneyExactLabel(p.value, privacyMode))} · ${escapeHtml(formatPct(p.percent))}</span></div>`,
+      formatter: (p) => {
+        const hint = clickable ? '<div style="margin-top:3px;font-size:10px;opacity:0.75;">Tocca per dettagli</div>' : '';
+        return `<div><strong>${escapeHtml(p.name)}</strong><br/>
+          <span>${escapeHtml(moneyExactLabel(p.value, privacyMode))} · ${escapeHtml(formatPct(p.percent))}</span>${hint}</div>`;
+      },
     },
     series: [{
       name: 'Spese',
       type: 'pie',
       radius: ['58%', '82%'],
       center: ['50%', '50%'],
+      cursor: clickable ? 'pointer' : 'default',
       avoidLabelOverlap: true,
       itemStyle: { borderRadius: 6, borderColor: t.donutBorder, borderWidth: 3 },
       label: { show: false },
@@ -368,6 +383,12 @@ export function renderCategoriesChart(el, categories, chartType, privacyMode) {
       ],
     }],
   }, true);
+  chart.off('click');
+  if (clickable) {
+    chart.on('click', (p) => {
+      if (p && p.name) onCategoryClick(p.name);
+    });
+  }
 }
 
 export function renderIncomeBarChart(el, monthlySeries, privacyMode) {
@@ -636,6 +657,202 @@ export function renderNetWorthHistoryChart(el, points, shareMode = '50', privacy
         stack: 'nw',
         smooth: true,
         showSymbol: points.length <= 16,
+        symbolSize: 4,
+        data: pacVals,
+        lineStyle: { width: 2, color: '#f5c451' },
+        itemStyle: { color: '#f5c451' },
+        areaStyle: { color: 'rgba(245,196,81,0.30)' },
+      },
+    ],
+  }, true);
+}
+
+export function renderSpendingSankeyChart(el, links, privacyMode, onCategoryClick) {
+  const chart = ensureInstance(el);
+  if (!chart) {
+    el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline.</div>';
+    return;
+  }
+  if (!links || links.length === 0) {
+    chart.clear();
+    return;
+  }
+
+  const t = getChartTheme();
+  const accountColors = {
+    BBVA: '#38bdf8',
+    Revolut: '#2dd4bf',
+    Contanti: '#34d399',
+  };
+  const sourceSet = new Set();
+  const targetSet = new Set();
+  links.forEach((l) => {
+    sourceSet.add(l.source);
+    targetSet.add(l.target);
+  });
+
+  const nodes = [];
+  sourceSet.forEach((name) => {
+    nodes.push({
+      name,
+      itemStyle: { color: accountColors[name] || '#94a3b8', borderColor: 'transparent' },
+    });
+  });
+  targetSet.forEach((name) => {
+    if (sourceSet.has(name)) return;
+    nodes.push({
+      name,
+      itemStyle: { color: getCategoryColor(name), borderColor: 'transparent' },
+    });
+  });
+
+  const totalOut = links.reduce((s, l) => s + l.value, 0);
+  const clickable = typeof onCategoryClick === 'function';
+
+  chart.setOption({
+    backgroundColor: 'transparent',
+    tooltip: {
+      trigger: 'item',
+      backgroundColor: t.tooltipBg,
+      borderColor: t.tooltipBorder,
+      textStyle: { color: t.tooltipText, fontFamily: 'Plus Jakarta Sans, sans-serif', fontSize: 12 },
+      formatter: (p) => {
+        if (p.dataType === 'edge') {
+          const pct = totalOut > 0 ? (p.data.value / totalOut) * 100 : 0;
+          return `<div><strong>${escapeHtml(p.data.source)} → ${escapeHtml(p.data.target)}</strong><br/>
+            <span>${escapeHtml(moneyExactLabel(p.data.value, privacyMode))} (${escapeHtml(formatPct(pct))})</span></div>`;
+        }
+        const pct = totalOut > 0 ? (p.value / totalOut) * 100 : 0;
+        const hint = clickable && !sourceSet.has(p.name) && p.name !== 'Altre categorie'
+          ? '<div style="margin-top:3px;font-size:10px;opacity:0.75;">Tocca per dettagli</div>'
+          : '';
+        return `<div><strong>${escapeHtml(p.name)}</strong><br/>
+          <span>${escapeHtml(moneyExactLabel(p.value, privacyMode))} (${escapeHtml(formatPct(pct))})</span>${hint}</div>`;
+      },
+    },
+    series: [{
+      type: 'sankey',
+      left: 6,
+      right: 132,
+      top: 12,
+      bottom: 12,
+      nodeWidth: 13,
+      nodeGap: 11,
+      nodeAlign: 'justify',
+      draggable: false,
+      animationDuration: 320,
+      emphasis: { focus: 'adjacency' },
+      lineStyle: { color: 'source', curveness: 0.5, opacity: 0.42 },
+      label: {
+        color: t.sankeyLabel,
+        fontSize: 10.5,
+        fontFamily: 'Plus Jakarta Sans, sans-serif',
+        formatter: (p) => {
+          const pct = totalOut > 0 ? Math.round((p.value / totalOut) * 100) : 0;
+          const shortName = p.name.length > 16 ? `${p.name.slice(0, 15)}…` : p.name;
+          return `${shortName} ${pct}%`;
+        },
+      },
+      data: nodes,
+      links,
+    }],
+  }, true);
+
+  chart.off('click');
+  if (clickable) {
+    chart.on('click', (p) => {
+      if (p && p.dataType === 'node' && !sourceSet.has(p.name) && p.name !== 'Altre categorie') {
+        onCategoryClick(p.name);
+      } else if (p && p.dataType === 'edge' && p.data && p.data.target && p.data.target !== 'Altre categorie') {
+        onCategoryClick(p.data.target);
+      }
+    });
+  }
+}
+
+/**
+ * Grafico area impilata per il Prospetto Futuro (Liquidità stimata + PAC stimato).
+ */
+export function renderProjectionTimelineChart(el, timeline, privacyMode = false) {
+  if (!el) return;
+  const chart = ensureInstance(el);
+  if (!chart) {
+    el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline.</div>';
+    return;
+  }
+  if (!timeline || timeline.length === 0) {
+    chart.clear();
+    return;
+  }
+  const t = getChartTheme();
+  const labels = timeline.map((p) => formatMonthLabel(p.month));
+  const liqVals = timeline.map((p) => p.liquidity);
+  const pacVals = timeline.map((p) => p.pac);
+  const totVals = timeline.map((p) => p.total);
+
+  chart.setOption({
+    backgroundColor: 'transparent',
+    legend: {
+      bottom: 0,
+      textStyle: { color: t.legendText, fontSize: 11 },
+      itemWidth: 10,
+      itemHeight: 10,
+    },
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'line' },
+      backgroundColor: t.tooltipBg,
+      borderColor: t.tooltipBorder,
+      textStyle: { color: t.tooltipText, fontFamily: 'Plus Jakarta Sans, sans-serif', fontSize: 12 },
+      formatter: (params) => {
+        const idx = params && params[0] ? params[0].dataIndex : 0;
+        const pt = timeline[idx];
+        if (!pt) return '';
+        return `<div>
+          <div style="color:${t.tooltipSub};font-size:11px;margin-bottom:4px;">${escapeHtml(formatMonthLabel(pt.month))}</div>
+          <div style="display:flex;justify-content:space-between;gap:14px;"><span>Liquidità</span><strong style="font-family:JetBrains Mono,monospace;color:#38bdf8;">${escapeHtml(moneyExactLabel(liqVals[idx], privacyMode))}</strong></div>
+          <div style="display:flex;justify-content:space-between;gap:14px;"><span>PAC stimato</span><strong style="font-family:JetBrains Mono,monospace;color:#f5c451;">${escapeHtml(moneyExactLabel(pacVals[idx], privacyMode))}</strong></div>
+          <div style="display:flex;justify-content:space-between;gap:14px;border-top:1px solid ${t.tooltipBorder};margin-top:4px;padding-top:4px;"><span>Totale</span><strong style="font-family:JetBrains Mono,monospace;">${escapeHtml(moneyExactLabel(totVals[idx], privacyMode))}</strong></div>
+        </div>`;
+      },
+    },
+    grid: { top: 14, left: 8, right: 12, bottom: 42, containLabel: true },
+    xAxis: {
+      type: 'category',
+      data: labels,
+      boundaryGap: false,
+      axisLine: { lineStyle: { color: t.axisLine } },
+      axisTick: { show: false },
+      axisLabel: { color: t.axisLabel, fontSize: 10, hideOverlap: true },
+    },
+    yAxis: {
+      type: 'value',
+      splitLine: { lineStyle: { color: t.splitLine } },
+      axisLabel: {
+        color: t.yAxisLabel,
+        fontSize: 10,
+        formatter: (v) => (privacyMode ? '••' : (Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${Math.round(v)}€`)),
+      },
+    },
+    series: [
+      {
+        name: 'Liquidità',
+        type: 'line',
+        stack: 'proj',
+        smooth: true,
+        showSymbol: timeline.length <= 16,
+        symbolSize: 4,
+        data: liqVals,
+        lineStyle: { width: 2, color: '#38bdf8' },
+        itemStyle: { color: '#38bdf8' },
+        areaStyle: { color: 'rgba(56,189,248,0.26)' },
+      },
+      {
+        name: 'PAC stimato',
+        type: 'line',
+        stack: 'proj',
+        smooth: true,
+        showSymbol: timeline.length <= 16,
         symbolSize: 4,
         data: pacVals,
         lineStyle: { width: 2, color: '#f5c451' },

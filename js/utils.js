@@ -1,4 +1,4 @@
-import { MONTHS_SHORT_IT, STORAGE_KEYS } from './constants.js';
+import { DEFAULT_LIVE_API_URL, MONTHS_SHORT_IT, STORAGE_KEYS } from './constants.js';
 
 export function escapeHtml(str) {
   return String(str === null || str === undefined ? '' : str)
@@ -136,11 +136,15 @@ export function saveJsonStorage(key, value) {
 }
 
 export function loadSettings() {
-  return loadJsonStorage(STORAGE_KEYS.SETTINGS, {
+  const s = loadJsonStorage(STORAGE_KEYS.SETTINGS, {
     mode: 'demo', // 'demo' | 'live'
-    apiUrl: '',
+    apiUrl: DEFAULT_LIVE_API_URL,
     appToken: '',
   });
+  if (!String(s.apiUrl || '').trim()) {
+    s.apiUrl = DEFAULT_LIVE_API_URL;
+  }
+  return s;
 }
 
 export function saveSettings(settings) {
@@ -162,6 +166,8 @@ export function loadUiPrefs() {
     detailAccount: 'all',
     detailPreset: '12m',
     detailCategory: 'all',
+    detailSubTab: 'categories',
+    detailTopLimit: 5,
     detailTrendMode: 'spending',
     detailTrendChartType: 'bar',
     detailTxSort: 'date',
@@ -173,6 +179,7 @@ export function loadUiPrefs() {
     futureSubTab: 'confirmed',
     coachTab: 'weekly',
     reviewFilter: 'pending',
+    rulesModalTab: 'rules',
     theme: 'dark',
   });
 }

@@ -1,4 +1,4 @@
-import { STORAGE_KEYS, CATEGORIES_IN, LEGACY_CATEGORY_MAP } from './constants.js';
+import { STORAGE_KEYS, CATEGORIES_IN, CATEGORIES_OUT, LEGACY_CATEGORY_MAP } from './constants.js';
 import { createInitialDemoState } from './demo-data.js';
 import { computeDashboardFromState, computeAccountDetail } from './analytics.js';
 import { round2, todayIso, addDaysIso, addMonthsIso } from './utils.js';
@@ -80,6 +80,9 @@ function migrateDemoState(state) {
     if (state.config.stipendio_prospetto === undefined) { state.config.stipendio_prospetto = ''; dirty = true; }
     if (state.config.pac_rendimento_attuale_pct === undefined) { state.config.pac_rendimento_attuale_pct = '0'; dirty = true; }
     if (state.config.pac_rendimento_atteso_pct === undefined) { state.config.pac_rendimento_atteso_pct = '0'; dirty = true; }
+    if (state.config.pac_usa_rendimento_attuale === undefined) { state.config.pac_usa_rendimento_attuale = 'false'; dirty = true; }
+    if (state.config.rimborsi_links === undefined) { state.config.rimborsi_links = '[]'; dirty = true; }
+    if (state.config.categorie_out_config === undefined) { state.config.categorie_out_config = ''; dirty = true; }
   }
   if (state && Array.isArray(state.reports)) {
     state.reports.forEach((r) => {
@@ -270,6 +273,11 @@ export async function resolveCategoryProposal(settings, payload) {
         custom.push(approvedName);
         state.config.categorie_custom = JSON.stringify(custom);
       }
+      const activeCfg = parseDemoJsonArr(state.config.categorie_out_config);
+      if (activeCfg.length > 0 && !activeCfg.some((c) => normalizeDesc(c) === normalizeDesc(approvedName))) {
+        activeCfg.push(approvedName);
+        state.config.categorie_out_config = JSON.stringify(activeCfg);
+      }
       const hashes = new Set((target.txHashes || []).map(String));
       state.transactions.forEach((tx) => {
         if (hashes.has(tx.ID_Hash)) {
@@ -293,11 +301,19 @@ export async function addCustomCategory(settings, name) {
     const clean = String(name || '').trim().slice(0, 32);
     if (clean.length < 2) throw new Error('Nome categoria non valido.');
     const custom = parseDemoJsonArr(state.config.categorie_custom);
+    const active = getDemoActiveOutCategories(state);
+    let changed = false;
     if (!custom.some((c) => normalizeDesc(c) === normalizeDesc(clean))) {
       custom.push(clean);
       state.config.categorie_custom = JSON.stringify(custom);
-      saveDemoState(state);
+      changed = true;
     }
+    if (String(state.config.categorie_out_config || '').trim() && !active.some((c) => normalizeDesc(c) === normalizeDesc(clean))) {
+      active.push(clean);
+      state.config.categorie_out_config = JSON.stringify(active);
+      changed = true;
+    }
+    if (changed) saveDemoState(state);
     return { name: clean, dashboard: computeDashboardFromState(state, 'demo') };
   }
   return callBackendPost(settings, 'addCustomCategory', { name });
@@ -405,37 +421,105 @@ export async function requeueAltroForSearch(settings) {
   return callBackendPost(settings, 'requeueAltroForSearch');
 }
 
+function runDemoChatQueries(state, dash, mode, message) {
+  const q = normalizeDesc(message);
+  const queriesExecuted = [];
+  const v = dash.views[mode]['12m'];
+  const pb = dash.projectionBase[mode];
+  const revFactor = mode === '50' ? 0.5 : 1.0;
+
+  const yearMatch = q.match(/\b(202\d)\b/);
+  const targetYear = yearMatch ? yearMatch[1] : '';
+  const matchedCat = (dash.categories.out || []).find((c) => {
+    const cn = normalizeDesc(c);
+    return cn.length >= 3 && (q.includes(cn) || cn.split(/\s*&\s*|\s+/).some((tok) => tok.length >= 4 && q.includes(tok)));
+  });
+
+  if (matchedCat) {
+    const args = { category: matchedCat, type: 'Uscita', ...(targetYear ? { startDate: `${targetYear}-01-01`, endDate: `${targetYear}-12-31` } : {}) };
+    queriesExecuted.push({ name: 'query_transactions', args });
+    queriesExecuted.push({ name: 'aggregate_by', args: { groupBy: 'month', category: matchedCat } });
+
+    const rows = state.transactions.filter((t) =>
+      t.Tipo === 'Uscita'
+      && normalizeDesc(t.Categoria) === normalizeDesc(matchedCat)
+      && (!targetYear || String(t.Data || '').startsWith(targetYear))
+    );
+    const total = round2(rows.reduce((s, t) => s + Math.abs(t.Importo_Netto) * (t.Conto === 'Revolut' ? revFactor : 1.0), 0));
+    const topRows = rows
+      .slice()
+      .sort((a, b) => Math.abs(b.Importo_Netto) - Math.abs(a.Importo_Netto))
+      .slice(0, 4)
+      .map((t) => `• ${t.Data} · ${t.Descrizione}: ${(Math.abs(t.Importo_Netto) * (t.Conto === 'Revolut' ? revFactor : 1.0)).toFixed(2)}€ (${t.Conto})`)
+      .join('\n');
+    return {
+      queriesExecuted,
+      reply: `Query su "${matchedCat}"${targetYear ? ` (${targetYear})` : ''} — vista ${mode}%:\n• Movimenti trovati: ${rows.length}\n• Totale lordo categoria: ${total.toFixed(2)}€\n${topRows ? `\nPrincipali movimenti:\n${topRows}` : ''}\n\nCollega Apps Script + GEMINI_API_KEY per analisi libere con Gemini function calling.`,
+    };
+  }
+
+  if (q.includes('budget') || q.includes('coppia') || q.includes('partner') || q.includes('rimbors')) {
+    queriesExecuted.push({ name: 'query_future_and_budget', args: {} });
+    const b = dash.currentMonthBudget[mode];
+    const cb = dash.currentMonthCoupleBalance;
+    const pend = (dash.refundMatching && dash.refundMatching.pending) ? dash.refundMatching.pending.length : 0;
+    return {
+      queriesExecuted,
+      reply: `Riepilogo Budget & Coppia (Demo, vista ${mode}%):\n• Budget mese ${b.month}: speso ${b.totalBudgetedSpent.toFixed(0)}€ / ${b.totalBudget.toFixed(0)}€ (${b.overallPct.toFixed(0)}%) — residuo giornaliero consigliato ${b.dailyRecommended.toFixed(2)}€\n• Bilancio Coppia ${cb.month} (Revolut): Tu ${cb.userTotal.toFixed(0)}€ vs Partner ${cb.partnerTotal.toFixed(0)}€ (diff ${cb.diff >= 0 ? '+' : ''}${cb.diff.toFixed(0)}€)\n• Rimborsi in attesa di verifica: ${pend}`,
+    };
+  }
+
+  if (q.includes('ricorr') || q.includes('affitt') || q.includes('fiss')) {
+    queriesExecuted.push({ name: 'query_future_and_budget', args: {} });
+    const rec = (dash.predictedFutureExpenses || []).slice(0, 4).map((p) => {
+      const amt = mode === '50' ? p.medianAmount50 : p.medianAmount100;
+      return `• ${p.titolo} (${p.ricorrenza}): ${amt.toFixed(2)}€ — prossima ${p.nextDate}`;
+    }).join('\n');
+    return {
+      queriesExecuted,
+      reply: `Ecco le principali spese ricorrenti rilevate (Demo, vista ${mode}%):\n${rec || '• Nessuna ricorrenza attiva rilevata.'}\n\nNota: l'affitto in categoria Casa è automaticamente escluso dagli alert "Spesa elevata".`,
+    };
+  }
+
+  if (q.includes('prospett') || q.includes('futur') || q.includes('pac') || q.includes('203')) {
+    queriesExecuted.push({ name: 'get_cashflow_summary', args: {} });
+    return {
+      queriesExecuted,
+      reply: `Stima sintetica (Demo, vista ${mode}%):\n• Entrate medie mensili: ${pb.avgMonthlyIncome.toFixed(0)}€\n• Spese medie mensili: ${pb.avgMonthlyExpenses.toFixed(0)}€\n• Versamento PAC medio: ${pb.pacMonthly.toFixed(0)}€/mese\n• Flusso liquido residuo: ${pb.netLiquidSavingsMonthly.toFixed(0)}€/mese\n• PAC attuale (versato): ${dash.silosBase.pacContributed.toFixed(0)}€ · valore attivo: ${dash.silosBase.pac.toFixed(0)}€`,
+    };
+  }
+
+  queriesExecuted.push({ name: 'get_cashflow_summary', args: { startDate: v.startDate, endDate: v.endDate } });
+  queriesExecuted.push({ name: 'aggregate_by', args: { groupBy: 'category', topN: 4 } });
+  const topCats = v.categories.slice(0, 4).map((c) => `• ${c.name}: ${c.amount.toFixed(0)}€ (${c.pct.toFixed(1)}%)`).join('\n');
+  if (q.includes('consigl') || q.includes('risparm')) {
+    return {
+      queriesExecuted,
+      reply: `Analisi budget Demo (vista ${mode}%):\n• Savings Rate (${mode === '100' ? 'Coppia, incl. Partner' : 'personale 50%'}): ${v.kpis.savingsRate.toFixed(1)}%\n• Autonomia liquidità: ${v.kpis.runwayMonths.toFixed(1)} mesi\n• Top categorie uscite (12M):\n${topCats}\n\nSuggerimento: prova a fissare un tetto settimanale su Bar & Caffè, Ristoranti & Delivery e Shopping & Tech.`,
+    };
+  }
+
+  return {
+    queriesExecuted,
+    reply: `Risposta Demo (vista ${mode}%, ultimi 12 mesi):\n• Patrimonio Netto: ${v.kpis.netWorth.toFixed(0)}€ (Liquidità ${v.kpis.liquidity.toFixed(0)}€ + PAC ${dash.silosBase.pac.toFixed(0)}€)\n• Spese nette totali: ${v.kpis.netExpenses.toFixed(0)}€ (BBVA ${v.accountDetails.BBVA.netExpenses.toFixed(0)}€, Revolut ${v.accountDetails.Revolut.netExpenses.toFixed(0)}€, Contanti ${v.accountDetails.Contanti.netExpenses.toFixed(0)}€)\n• Categorie principali:\n${topCats}\n\nCollega Google Apps Script + GEMINI_API_KEY per interrogare i tuoi movimenti reali con Gemini.`,
+  };
+}
+
 export async function sendAiChat(settings, { message, history = [], shareMode = '50' } = {}) {
   if (settings.mode !== 'live') {
     const state = loadDemoState();
     const dash = computeDashboardFromState(state, 'demo');
     const mode = shareMode === '100' ? '100' : '50';
-    const v = dash.views[mode]['12m'];
-    const pb = dash.projectionBase[mode];
+    const { reply, queriesExecuted } = runDemoChatQueries(state, dash, mode, message);
+
     const q = normalizeDesc(message);
-    const topCats = v.categories.slice(0, 4).map((c) => `• ${c.name}: ${c.amount.toFixed(0)}€ (${c.pct.toFixed(1)}%)`).join('\n');
-    const rec = (dash.predictedFutureExpenses || []).slice(0, 4).map((p) => {
-      const amt = mode === '50' ? p.medianAmount50 : p.medianAmount100;
-      return `• ${p.titolo} (${p.ricorrenza}): ${amt.toFixed(2)}€ — prossima ${p.nextDate}`;
-    }).join('\n');
-
-    let reply;
-    if (q.includes('ricorr') || q.includes('affitt') || q.includes('fiss')) {
-      reply = `Ecco le principali spese ricorrenti rilevate (modalità Demo, vista ${mode}%):\n${rec || '• Nessuna ricorrenza attiva rilevata.'}\n\nNota: l'affitto in categoria Casa è automaticamente escluso dagli alert "Spesa elevata".`;
-    } else if (q.includes('prospett') || q.includes('futur') || q.includes('pac') || q.includes('203')) {
-      reply = `Stima sintetica (Demo, vista ${mode}%):\n• Entrate medie mensili: ${pb.avgMonthlyIncome.toFixed(0)}€\n• Spese medie mensili: ${pb.avgMonthlyExpenses.toFixed(0)}€\n• Versamento PAC medio: ${pb.pacMonthly.toFixed(0)}€/mese\n• Flusso liquido residuo: ${pb.netLiquidSavingsMonthly.toFixed(0)}€/mese\n• PAC attuale (solo versato): ${pb.pacCurrent.toFixed(0)}€`;
-    } else if (q.includes('consigl') || q.includes('budget') || q.includes('risparm')) {
-      reply = `Analisi budget Demo (vista ${mode}%):\n• Savings Rate (${mode === '100' ? 'Coppia, incl. Partner' : 'personale 50%'}): ${v.kpis.savingsRate.toFixed(1)}%\n• Autonomia liquidità: ${v.kpis.runwayMonths.toFixed(1)} mesi\n• Top categorie uscite (12M):\n${topCats}\n\nSuggerimento: prova a fissare un tetto settimanale su Bar & Caffè, Ristoranti & Delivery e Shopping & Tech.`;
-    } else {
-      reply = `Risposta Demo (vista ${mode}%, ultimi 12 mesi):\n• Patrimonio Netto: ${v.kpis.netWorth.toFixed(0)}€ (Liquidità ${v.kpis.liquidity.toFixed(0)}€ + PAC versato ${dash.silosBase.pac.toFixed(0)}€)\n• Spese nette totali: ${v.kpis.netExpenses.toFixed(0)}€ (BBVA ${v.accountDetails.BBVA.netExpenses.toFixed(0)}€, Revolut ${v.accountDetails.Revolut.netExpenses.toFixed(0)}€, Contanti ${v.accountDetails.Contanti.netExpenses.toFixed(0)}€)\n• Categorie principali:\n${topCats}\n\nCollega Google Apps Script + GEMINI_API_KEY per interrogare i tuoi movimenti reali con Gemini.`;
-    }
-
     const inTok = Math.max(240, 320 + q.length * 2 + history.length * 60);
     const outTok = Math.max(70, Math.round(reply.length / 3.5));
     const { usage } = addDemoTokenUsage(state, 'chat', inTok, outTok);
     saveDemoState(state);
     return {
       reply,
+      queriesExecuted,
       usage: { promptTokenCount: inTok, candidatesTokenCount: outTok, totalTokenCount: inTok + outTok },
       tokenUsage: usage,
       isDemo: true,
@@ -799,6 +883,10 @@ export async function saveConfigValues(settings, payload) {
         state.config[k] = payload[k] === '' ? '' : String(payload[k]);
       }
     });
+    if (Object.prototype.hasOwnProperty.call(payload, 'pac_usa_rendimento_attuale')) {
+      const bv = payload.pac_usa_rendimento_attuale;
+      state.config.pac_usa_rendimento_attuale = (bv === true || String(bv).toLowerCase() === 'true') ? 'true' : 'false';
+    }
     saveDemoState(state);
     return { dashboard: computeDashboardFromState(state, 'demo') };
   }
@@ -914,22 +1002,170 @@ export async function deleteRule(settings, id) {
   return callBackendPost(settings, 'deleteRule', { id });
 }
 
-export async function deleteCustomCategory(settings, name) {
+function getDemoActiveOutCategories(state) {
+  const raw = String((state.config && state.config.categorie_out_config) || '').trim();
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        if (!parsed.some((c) => normalizeDesc(c) === 'altro')) parsed.push('Altro');
+        return parsed;
+      }
+    } catch (_) {}
+  }
+  const seen = new Set();
+  const out = [];
+  [...CATEGORIES_OUT, ...parseDemoJsonArr(state.config && state.config.categorie_custom)].forEach((c) => {
+    const clean = String(c || '').trim();
+    const k = normalizeDesc(clean);
+    if (clean && !seen.has(k)) {
+      seen.add(k);
+      out.push(clean);
+    }
+  });
+  if (!seen.has('altro')) out.push('Altro');
+  return out;
+}
+
+export async function resolveRefundMatch(settings, payload) {
   if (settings.mode !== 'live') {
     const state = loadDemoState();
-    const targetNorm = normalizeDesc(name);
-    const custom = parseDemoJsonArr(state.config.categorie_custom)
-      .filter((c) => normalizeDesc(c) !== targetNorm);
+    const refundId = String((payload && payload.refundId) || '').trim();
+    const status = String((payload && payload.status) || '').trim().toLowerCase();
+    if (!refundId) throw new Error('ID rimborso mancante.');
+    if (!['verified', 'ignored', 'reset'].includes(status)) {
+      throw new Error('Stato rimborso non valido.');
+    }
+    const expenseIds = Array.isArray(payload.expenseIds)
+      ? payload.expenseIds.map((x) => String(x || '').trim()).filter(Boolean)
+      : [];
+    const links = parseDemoJsonArr(state.config.rimborsi_links).filter((l) => String(l.refundId) !== refundId);
+    if (status === 'verified') {
+      if (expenseIds.length === 0) {
+        throw new Error('Seleziona almeno una spesa da collegare al rimborso verificato.');
+      }
+      links.push({ refundId, status: 'verified', expenseIds, updatedAt: new Date().toISOString() });
+    } else if (status === 'ignored') {
+      links.push({ refundId, status: 'ignored', expenseIds: [], updatedAt: new Date().toISOString() });
+    }
+    state.config.rimborsi_links = JSON.stringify(links);
+    saveDemoState(state);
+    return { ok: true, refundId, status, dashboard: computeDashboardFromState(state, 'demo') };
+  }
+  return callBackendPost(settings, 'resolveRefundMatch', payload);
+}
+
+export async function renameCategory(settings, { oldName, newName } = {}) {
+  if (settings.mode !== 'live') {
+    const state = loadDemoState();
+    const oldClean = String(oldName || '').trim();
+    const newClean = String(newName || '').trim().slice(0, 32);
+    if (!oldClean || newClean.length < 2) {
+      throw new Error('Specificare nome attuale e nuovo nome categoria valido.');
+    }
+    const oldNorm = normalizeDesc(oldClean);
+    const newNorm = normalizeDesc(newClean);
+    if (oldNorm === 'altro') {
+      throw new Error('La categoria di sistema "Altro" non può essere rinominata.');
+    }
+    if (oldNorm === newNorm) {
+      return { ok: true, renamed: false, dashboard: computeDashboardFromState(state, 'demo') };
+    }
+    const active = getDemoActiveOutCategories(state);
+    const idx = active.findIndex((c) => normalizeDesc(c) === oldNorm);
+    if (idx === -1) throw new Error(`Categoria non trovata: ${oldClean}`);
+    if (active.some((c, i) => i !== idx && normalizeDesc(c) === newNorm)) {
+      throw new Error(`Esiste già una categoria con questo nome: ${newClean}`);
+    }
+    const nextActive = active.map((c, i) => (i === idx ? newClean : c));
+    const custom = parseDemoJsonArr(state.config.categorie_custom).map((c) => (normalizeDesc(c) === oldNorm ? newClean : c));
+    state.config.categorie_out_config = JSON.stringify(nextActive);
     state.config.categorie_custom = JSON.stringify(custom);
-    let reassignedCount = 0;
-    state.transactions.forEach((tx) => {
-      if (normalizeDesc(tx.Categoria) === targetNorm) {
-        tx.Categoria = 'Altro';
-        reassignedCount++;
+
+    let updatedTx = 0;
+    (state.transactions || []).forEach((tx) => {
+      if (normalizeDesc(tx.Categoria) === oldNorm) {
+        tx.Categoria = newClean;
+        updatedTx++;
+      }
+    });
+    let updatedRules = 0;
+    (state.rules || []).forEach((r) => {
+      if (normalizeDesc(r.categoria) === oldNorm) {
+        r.categoria = newClean;
+        updatedRules++;
+      }
+    });
+    let updatedFuture = 0;
+    const oldPattern = `cat:${oldNorm}`;
+    const newPattern = `cat:${newNorm}`;
+    (state.futureExpenses || []).forEach((f) => {
+      const isCatBudget = String(f.origine || '') === 'Stima_Categoria' || normalizeDesc(f.patternMatch || '') === oldPattern;
+      if (isCatBudget && (normalizeDesc(f.titolo) === oldNorm || normalizeDesc(f.patternMatch || '') === oldPattern)) {
+        f.titolo = newClean;
+        f.note = `Budget mensile stimato per categoria (${newClean})`;
+        f.patternMatch = newPattern;
+        updatedFuture++;
       }
     });
     saveDemoState(state);
-    return { deleted: true, reassignedCount, dashboard: computeDashboardFromState(state, 'demo') };
+    return { ok: true, renamed: true, oldName: oldClean, newName: newClean, updatedTx, updatedRules, updatedFuture, dashboard: computeDashboardFromState(state, 'demo') };
   }
-  return callBackendPost(settings, 'deleteCustomCategory', { name });
+  return callBackendPost(settings, 'renameCategory', { oldName, newName });
+}
+
+export async function deleteCategory(settings, { name, reassignTo = 'Altro' } = {}) {
+  if (settings.mode !== 'live') {
+    const state = loadDemoState();
+    const clean = String(name || '').trim();
+    if (!clean) throw new Error('Nome categoria mancante.');
+    const targetNorm = normalizeDesc(clean);
+    if (targetNorm === 'altro') {
+      throw new Error('La categoria di sistema "Altro" non può essere eliminata.');
+    }
+    const active = getDemoActiveOutCategories(state);
+    if (!active.some((c) => normalizeDesc(c) === targetNorm)) {
+      throw new Error(`Categoria non trovata: ${clean}`);
+    }
+    let nextTarget = String(reassignTo || 'Altro').trim();
+    if (!nextTarget || normalizeDesc(nextTarget) === targetNorm) nextTarget = 'Altro';
+    const matchedTarget = active.find((c) => normalizeDesc(c) === normalizeDesc(nextTarget));
+    nextTarget = matchedTarget || 'Altro';
+
+    const nextActive = active.filter((c) => normalizeDesc(c) !== targetNorm);
+    if (!nextActive.some((c) => normalizeDesc(c) === 'altro')) nextActive.push('Altro');
+    const custom = parseDemoJsonArr(state.config.categorie_custom).filter((c) => normalizeDesc(c) !== targetNorm);
+    state.config.categorie_out_config = JSON.stringify(nextActive);
+    state.config.categorie_custom = JSON.stringify(custom);
+
+    let reassignedCount = 0;
+    (state.transactions || []).forEach((tx) => {
+      if (normalizeDesc(tx.Categoria) === targetNorm) {
+        tx.Categoria = nextTarget;
+        reassignedCount++;
+      }
+    });
+    let updatedRules = 0;
+    (state.rules || []).forEach((r) => {
+      if (normalizeDesc(r.categoria) === targetNorm) {
+        r.categoria = nextTarget;
+        updatedRules++;
+      }
+    });
+    const catPattern = `cat:${targetNorm}`;
+    const beforeFut = (state.futureExpenses || []).length;
+    state.futureExpenses = (state.futureExpenses || []).filter((f) => !(
+      (String(f.origine || '') === 'Stima_Categoria' && normalizeDesc(f.titolo) === targetNorm)
+      || normalizeDesc(f.patternMatch || '') === catPattern
+    ));
+    const deletedFuture = beforeFut - state.futureExpenses.length;
+
+    saveDemoState(state);
+    return { ok: true, deleted: true, name: clean, reassignTo: nextTarget, reassignedCount, updatedRules, deletedFuture, dashboard: computeDashboardFromState(state, 'demo') };
+  }
+  return callBackendPost(settings, 'deleteCategory', { name, reassignTo });
+}
+
+export async function deleteCustomCategory(settings, name) {
+  return deleteCategory(settings, { name, reassignTo: 'Altro' });
 }
