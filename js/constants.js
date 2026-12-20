@@ -1,4 +1,4 @@
-export const REQUIRED_BACKEND_VERSION = '2.3.0';
+export const REQUIRED_BACKEND_VERSION = '2.4.0';
 
 export const CATEGORIES_OUT = [
   'Casa',
@@ -17,11 +17,13 @@ export const CATEGORIES_OUT = [
   'Svago & Uscite',
   'Shopping & Tech',
   'Abbonamenti Digitali',
-  'Regali & Altro',
+  'Regali',
+  'Altro',
 ];
 
 export const LEGACY_CATEGORY_MAP = {
   'Casa & Bollette': 'Casa',
+  'Regali & Altro': 'Altro',
   'Salute': 'Salute & Farmacia',
   'Bar & Ristoranti': 'Ristoranti & Delivery',
   'Auto & Trasporti': 'Auto & Moto',
@@ -67,7 +69,8 @@ export const CATEGORY_COLORS = {
   'Svago & Uscite': '#2dd4bf',
   'Shopping & Tech': '#f5c451',
   'Abbonamenti Digitali': '#a78bfa',
-  'Regali & Altro': '#94a3b8',
+  'Regali': '#f43f5e',
+  'Altro': '#94a3b8',
   'Giroconto Revolut': '#2dd4bf',
   'Versamento PAC': '#f5c451',
   'Prelievo Contanti': '#34d399',

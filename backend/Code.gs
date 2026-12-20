@@ -12,9 +12,10 @@
  *   USER_CARD_LAST4, PARTNER_CARD_LAST4, USER_NAME_MATCH, PARTNER_NAME_MATCH
  */
 
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.4.0';
 const MAX_EXEC_MS = 230000; // Margine di sicurezza rispetto al limite di 6 min di Apps Script
 const GEMINI_CHUNK_SIZE = 60;
+const GEMINI_SEARCH_CHUNK_SIZE = 20;
 
 const SHEET_NAMES = {
   TX: 'Transazioni',
@@ -62,11 +63,13 @@ const CATEGORIES_OUT = [
   'Svago & Uscite',
   'Shopping & Tech',
   'Abbonamenti Digitali',
-  'Regali & Altro',
+  'Regali',
+  'Altro',
 ];
 
 const LEGACY_CATEGORY_MAP = {
   'Casa & Bollette': 'Casa',
+  'Regali & Altro': 'Altro',
   'Salute': 'Salute & Farmacia',
   'Bar & Ristoranti': 'Ristoranti & Delivery',
   'Auto & Trasporti': 'Auto & Moto',
@@ -122,40 +125,42 @@ const DEFAULT_CONFIG = [
 const DEFAULT_RULES = [
   // 1. Casa (affitto, condominio, bollette luce/gas/acqua/TARI, internet/telefonia, manutenzione)
   ['R001', 'affitto|canone\\s*locazione|locatore|condomini|mutuo\\s*casa', 'Casa', '', '', 'Default'],
-  ['R002', 'octopus\\s*energy|enel(?!\\s*x\\s*way)|eni\\s*plenitude|a2a\\b|hera\\b|iren\\b|edison|acea\\b|sorgenia|illumia|ne\\s*n|acqua|abc\\s+napoli|tari\\b|ferramenta|leroy\\s*merlin|bricoman|brico|ikea|casalinghi|arredo|lavanderia|elettric|idraulic', 'Casa', '', '', 'Default'],
-  ['R003', '\\btim\\b|iliad|vodafone|wind\\s*tre|windtre|fastweb|ho\\.?\\s*mobile|very\\s*mobile|kena|poste\\s*mobile|fibra|sky\\s+wifi', 'Casa', '', '', 'Default'],
+  ['R002', 'octopus\\s*energy|enel(?!\\s*x\\s*way)|eni\\s*plenitude|a2a\\b|hera\\b|iren\\b|edison|acea\\b|sorgenia|illumia|ne\\s*n|acqua|abc\\s+napoli|tari\\b|ferramenta|leroy\\s*merlin|bricoman|brico|ikea|casalinghi|arredo|lavanderia|tintoria|elettric|idraulic|maisons\\s+du\\s+monde|jysk|kasanova', 'Casa', '', '', 'Default'],
+  ['R003', '\\btim\\b|iliad|vodafone|wind\\s*tre|windtre|fastweb|ho\\.?\\s*mobile|very\\s*mobile|kena|poste\\s*mobile|fibra|sky\\s+wifi|tiscali|eolo\\b|spusu', 'Casa', '', '', 'Default'],
   // 2. Supermercato
-  ['R004', 'conad|esselunga|coop\\b|lidl|eurospin|carrefour|pam\\b|supermercat|super[oò]|sole\\s*365|md\\s*discount|penny\\s*market|todis|deco\\b|famila|tigros|iperal|despar|sigma\\b', 'Supermercato', '', '', 'Default'],
+  ['R004', 'conad|esselunga|coop\\b|lidl|eurospin|carrefour|pam\\b|supermercat|super[oò]|sole\\s*365|md\\s*discount|penny\\s*market|todis|deco\\b|famila|tigros|iperal|despar|sigma\\b|crai\\b|bennet|unes\\b|dok\\b|selex|aldi\\b|interspar|eurospar', 'Supermercato', '', '', 'Default'],
   // 3. Alimentari & Botteghe
-  ['R005', 'caseificio|pescheria|macelleria|fruttivendolo|ortofrutta|salumeria|alimentari|forno\\b|panificio|casa\\s+del\\s+pane|bottega\\s+del\\s+vino|enoteca|gastronomia|minimarket', 'Alimentari & Botteghe', '', '', 'Default'],
+  ['R005', 'caseificio|pescheria|macelleria|fruttivendolo|ortofrutta|salumeria|alimentari|forno\\b|panificio|panetteria|casa\\s+del\\s+pane|bottega\\s+del\\s+vino|enoteca|gastronomia|minimarket|market\\b|latteria|norcineria|pastificio|rosticceria|wine\\s*shop|torrefazione', 'Alimentari & Botteghe', '', '', 'Default'],
   // 4. Abbonamenti Digitali (prima di Shopping & Tech per matchare Amazon Prime)
-  ['R006', 'netflix|spotify|dazn|disney\\+|amazon\\s*prime|prime\\s*video|youtube|apple\\.com/bill|icloud|google\\s*\\*?(cloud|one|play|workspace|storage)|microsoft|adobe|chatgpt|openai|github|playstation|xbox|nintendo|steam|patreon|substack', 'Abbonamenti Digitali', '', '', 'Default'],
+  ['R006', 'netflix|spotify|dazn|disney\\+|amazon\\s*prime|prime\\s*video|youtube|apple\\.com/bill|icloud|google\\s*\\*?(cloud|one|play|workspace|storage)|microsoft|adobe|chatgpt|openai|github|playstation|xbox|nintendo|steam|patreon|substack|crunchyroll|nordvpn|dropbox|notion|canva', 'Abbonamenti Digitali', '', '', 'Default'],
   // 5. Ristoranti & Delivery (prima di Trasporti Pubblici per matchare Uber Eats)
-  ['R007', 'uber\\s*eats|glovo|deliveroo|just\\s*eat|ristorant|pizzeri|trattori|osteri|bistrot|pub\\b|birreria|burger|mcdonald|kfc|sushi|asian\\s+kitchen|kebab|poke|piadineria|focacceria|take\\s*away|paninoteca|autogrill|cantina|terrazza', 'Ristoranti & Delivery', '', '', 'Default'],
+  ['R007', 'uber\\s*eats|glovo|deliveroo|just\\s*eat|ristorant|pizzeri|trattori|osteri|bistrot|pub\\b|birreria|burger|mcdonald|kfc|sushi|ramen|pok[eè]|asian\\s+kitchen|kebab|piadineria|focacceria|take\\s*away|paninoteca|autogrill|cantina|terrazza|braceria|taverna|friggitoria|old\\s*wild\\s*west|roadhouse|chef\\s*express', 'Ristoranti & Delivery', '', '', 'Default'],
   // 6. Bar & Caffè
-  ['R008', '\\bbar\\b|caffetteria|barcaffetteri|caf[eè]|coffee|pasticceria|gelat|cornetter|starbucks', 'Bar & Caffè', '', '', 'Default'],
+  ['R008', '\\bbar\\b|caffetteria|barcaffetteri|caf[eè]|coffee|pasticceria|gelat|cornetter|starbucks|granita|creperi|bakery|cioccolater|tea\\s*room|lounge\\s*bar', 'Bar & Caffè', '', '', 'Default'],
   // 7. Carburante (esclude Eni Plenitude già catturato da Casa)
-  ['R009', '\\beni\\b(?!\\s*plenitude)|\\besso\\b|\\bq8\\b|tamoil|\\bshell\\b|ip\\s+italiana|ip\\s+station|flama\\s+petroli|petroli|carburant|benzina|gasolio|gpl|distributore|rifornimento|service\\s+station|enel\\s*x\\s*way', 'Carburante', '', '', 'Default'],
+  ['R009', '\\beni\\b(?!\\s*plenitude)|\\besso\\b|\\bq8\\b|tamoil|\\bshell\\b|ip\\s+italiana|ip\\s+station|flama\\s+petroli|petroli|carburant|benzina|gasolio|gpl|distributore|rifornimento|service\\s+station|enel\\s*x\\s*way|api\\s+ip|beyfin|repsol|agip', 'Carburante', '', '', 'Default'],
   // 8. Auto & Moto
-  ['R010', 'telepass|unipolmove|tangenziale|autostrad|pedaggio|parchegg|easypark|mycicero|garage|sosta|meccanico|officina|gommista|gomme\\b|pneumatic|autoricambi|\\bmoto\\b|honda|yamaha|revisione|autolavaggio|car\\s*wash|elettrauto|assicurazione\\s+auto|rc\\s*auto|bollo\\s+auto|unipol|allianz|prima\\s+assic|conte\\.it|genialloyd|\\baxa\\b', 'Auto & Moto', '', '', 'Default'],
+  ['R010', 'telepass|unipolmove|tangenziale|autostrad|pedaggio|parchegg|easypark|mycicero|garage|sosta|meccanico|officina|gommista|gomme\\b|pneumatic|autoricambi|\\bmoto\\b|honda|yamaha|ducati|vespa|piaggio|revisione|autolavaggio|car\\s*wash|elettrauto|carrozzeria|assicurazione\\s+auto|rc\\s*auto|bollo\\s+auto|unipol|allianz|prima\\s+assic|conte\\.it|genialloyd|\\baxa\\b|generali|zurich|verti', 'Auto & Moto', '', '', 'Default'],
   // 9. Trasporti Pubblici
-  ['R011', 'trenitalia|italo\\s*treno|\\bitalo\\b|ntv|unico\\s*campania|\\banm\\b|\\batac\\b|\\batm\\b|metro\\b|autobus|tram\\b|flixbus|free\\s*now|freenow|uber(?!\\s*eats)|taxi|traghetto|aliscafo|snav|caremar|alilauro|oasa\\b|m[eé]tropole', 'Trasporti Pubblici', '', '', 'Default'],
+  ['R011', 'trenitalia|italo\\s*treno|\\bitalo\\b|ntv|unico\\s*campania|\\banm\\b|\\batac\\b|\\batm\\b|metro\\b|autobus|tram\\b|flixbus|free\\s*now|freenow|uber(?!\\s*eats)|taxi|traghetto|aliscafo|snav|caremar|alilauro|grimaldi|tirrenia|oasa\\b|m[eé]tropole|eav\\b|trenord|tper|gtt\\b', 'Trasporti Pubblici', '', '', 'Default'],
   // 10. Abbigliamento & Scarpe
-  ['R012', 'zara\\b|h&m|uniqlo|bershka|pull&bear|stradivarius|\\bovs\\b|primark|zalando|asos|foot\\s*locker|nike|adidas|intimissimi|calzedonia|tezenis|benetton|mango|scarpe|calzature|abbigliamento|boutique', 'Abbigliamento & Scarpe', '', '', 'Default'],
+  ['R012', 'zara\\b|h&m|uniqlo|bershka|pull&bear|stradivarius|\\bovs\\b|primark|zalando|asos|foot\\s*locker|nike|adidas|intimissimi|calzedonia|tezenis|benetton|mango|scarpe|calzature|abbigliamento|boutique|piazza\\s+italia|terr?anova|kiabi|jd\\s+sports|timberland|levi.?s|armani|sisley|doppelganger|gutteridge', 'Abbigliamento & Scarpe', '', '', 'Default'],
   // 11. Cura Personale
-  ['R013', 'barbier|barber|parrucchier|hair\\b|salon|estetist|centro\\s+estetico|profumeria|sephora|douglas|tigot[aà]|acqua\\s*&\\s*sapone|kiko|cosmetici|\\bspa\\b|massaggi', 'Cura Personale', '', '', 'Default'],
+  ['R013', 'barbier|barber|parrucchier|hair\\b|salon|estetist|centro\\s+estetico|profumeria|sephora|douglas|tigot[aà]|acqua\\s*&\\s*sapone|kiko|cosmetici|\\bspa\\b|massaggi|nail|yves\\s+rocher|maquillage|caddy.?s|lush', 'Cura Personale', '', '', 'Default'],
   // 12. Salute & Farmacia
-  ['R014', 'farmacia|parafarmacia|clinica|ospedale|laboratorio\\s+analisi|dentista|odontoiatr|ottica|oculista|fisioterap|psicolog|studio\\s+medico|dott\\.?\\b|dr\\.?\\s|urologia|cardiolog|dermatolog|medico|sanitari', 'Salute & Farmacia', '', '', 'Default'],
+  ['R014', 'farmacia|parafarmacia|clinica|ospedale|laboratorio\\s+analisi|dentista|odontoiatr|ottica|oculista|fisioterap|psicolog|studio\\s+medico|dott\\.?\\b|dr\\.?\\s|urologia|cardiolog|dermatolog|medico|sanitari|diagnostic|salmoiraghi|grandvision|ticket\\s+sanitar', 'Salute & Farmacia', '', '', 'Default'],
   // 13. Sport & Fitness
-  ['R015', 'decathlon|cisalfa|palestra|fitness|virgin\\s+active|mcfit|anytime\\s+fitness|piscina|padel|tennis|calcetto|crossfit|yoga|pilates|centro\\s+sportivo|\\basd\\b', 'Sport & Fitness', '', '', 'Default'],
+  ['R015', 'decathlon|cisalfa|palestra|fitness|virgin\\s+active|mcfit|anytime\\s+fitness|piscina|padel|tennis|calcetto|crossfit|yoga|pilates|centro\\s+sportivo|\\basd\\b|sportland|intersport|nencini|palazzo\\s+sport', 'Sport & Fitness', '', '', 'Default'],
   // 14. Viaggi & Vacanze
-  ['R016', 'ryanair|easyjet|wizz\\s*air|ita\\s*airways|lufthansa|vueling|booking\\.com|airbnb|expedia|trivago|hotel\\b|albergo|hostel|b&b|resort|autonoleggio|discovercars|rent\\s*a\\s*car|hertz|\\bavis\\b|europcar|sixt', 'Viaggi & Vacanze', '', '', 'Default'],
+  ['R016', 'ryanair|easyjet|wizz\\s*air|ita\\s*airways|lufthansa|vueling|klm|air\\s+france|booking\\.com|airbnb|expedia|trivago|skyscanner|hotel\\b|albergo|hostel|b&b|resort|autonoleggio|discovercars|rent\\s*a\\s*car|hertz|\\bavis\\b|europcar|sixt|maggiore|sicily\\s+by\\s+car|volotea|transavia', 'Viaggi & Vacanze', '', '', 'Default'],
   // 15. Svago & Uscite
-  ['R017', 'cinema|multicinema|uci\\s*cinema|the\\s*space|teatro|ticketone|ticketmaster|dice\\.fm|museo|mostra|concerto|lido\\b|spiaggia|bagno\\s*\\d+|stabilimento|bowling|escape\\s*room|discoteca|club\\b|cocktail', 'Svago & Uscite', '', '', 'Default'],
+  ['R017', 'cinema|multicinema|uci\\s*cinema|the\\s*space|teatro|ticketone|ticketmaster|dice\\.fm|vivaticket|museo|mostra|concerto|lido\\b|spiaggia|bagno\\s*\\d+|stabilimento|bowling|escape\\s*room|discoteca|club\\b|cocktail|enoteca\\s+lounge|birroteca|parco\\s+divert|acquario|stadio', 'Svago & Uscite', '', '', 'Default'],
   // 16. Shopping & Tech
-  ['R018', 'amazon(?!\\s*prime)|amzn|temu\\b|shein|aliexpress|ebay|vinted|subito|mediaworld|unieuro|euronics|apple\\s+store|comet\\b|mondadori|feltrinelli|libreria|cartoleria|elettronica|paypal|corporate\\s+benefits', 'Shopping & Tech', '', '', 'Default'],
-  // 17. Regali & Altro
-  ['R019', 'tabacchi|ricevitoria|poste\\s+italiane|fiorist|flower\\s*art|fiori|gioieller|regalo|beneficenza|donazione', 'Regali & Altro', '', '', 'Default'],
+  ['R018', 'amazon(?!\\s*prime)|amzn|temu\\b|shein|aliexpress|ebay|vinted|subito|mediaworld|unieuro|euronics|apple\\s+store|comet\\b|mondadori|feltrinelli|libreria|cartoleria|elettronica|paypal|corporate\\s+benefits|flying\\s+tiger|action\\b|miniso|trony|expert\\b|gamestop|lego\\b', 'Shopping & Tech', '', '', 'Default'],
+  // 17. Regali (solo regali effettivi, fiori, gioiellerie, gift card, beneficenza)
+  ['R019', 'fiorist|flower\\s*art|fiori\\b|gioieller|oreficer|swarovski|pandora|regalo|gift\\s*card|bombonier|beneficenza|donazione', 'Regali', '', '', 'Default'],
+  // 18. Altro (tabacchi, servizi postali, tributi/multe, spese non classificabili)
+  ['R020', 'tabacchi|ricevitoria|lottomatica|sisal|poste\\s+italiane|pagopa|agenzia\\s+entrate|imposta\\s+di\\s+bollo', 'Altro', '', '', 'Default'],
 ];
 
 // ---------------------------------------------------------------------------
@@ -174,6 +179,7 @@ function getScriptConfig() {
     USER_NAME_MATCH: (props.getProperty('USER_NAME_MATCH') || '').trim(),
     PARTNER_NAME_MATCH: (props.getProperty('PARTNER_NAME_MATCH') || '').trim(),
     RENT_MATCH: (props.getProperty('RENT_MATCH') || '').trim(),
+    GEMINI_ENABLE_SEARCH: (props.getProperty('GEMINI_ENABLE_SEARCH') || 'true').trim().toLowerCase() !== 'false',
   };
 }
 
@@ -396,6 +402,8 @@ function doPost(e) {
         return jsonResponse(handleGenerateMonthlyReport(payload));
       case 'reclassifyTransactions':
         return jsonResponse(handleReclassifyTransactions(payload));
+      case 'requeueAltroForSearch':
+        return jsonResponse(handleRequeueAltroForSearch());
       case 'aiChat':
         return jsonResponse(handleAiChat(payload));
       case 'getTransactions':
@@ -472,7 +480,7 @@ function readTransactionsRaw(ss) {
         Saldo_Dopo: (r.Saldo_Dopo === '' || r.Saldo_Dopo === null || r.Saldo_Dopo === undefined)
           ? null
           : round2(parseNumberEU(r.Saldo_Dopo)),
-        Categoria: String(r.Categoria || 'Regali & Altro').trim(),
+        Categoria: String(r.Categoria || 'Altro').trim(),
         Fonte_Categoria: String(r.Fonte_Categoria || '').trim(),
         Flag_Verifica: String(r.Flag_Verifica || '').trim(),
       };
@@ -484,6 +492,8 @@ function readTransactions(ss) {
   return readTransactionsRaw(ss).map((tx) => {
     if (tx.Categoria === 'Casa & Bollette') {
       tx.Categoria = 'Casa';
+    } else if (tx.Categoria === 'Regali & Altro') {
+      tx.Categoria = 'Altro';
     }
     if (tx.Conto === 'Revolut' && tx.Importo_Netto > 0 && tx.Fonte_Categoria !== 'Manuale') {
       const healedType = classifyRevolutPositiveType(tx, scriptCfg);
@@ -1028,7 +1038,7 @@ function parseBbvaMatrix(matrix, rules, scriptCfg) {
       Costo: 0,
       Importo_Netto: importo,
       Saldo_Dopo: saldo,
-      Categoria: importo >= 0 ? 'Rimborsi' : 'Regali & Altro',
+      Categoria: importo >= 0 ? 'Rimborsi' : 'Altro',
       Fonte_Categoria: 'Da_Categorizzare',
       Flag_Verifica: '',
     };
@@ -1053,7 +1063,7 @@ function parseBbvaMatrix(matrix, rules, scriptCfg) {
       tx.Fonte_Categoria = 'Regola_BBVA';
     } else if (kwNorm.indexOf('comm. rit. cont') !== -1 && importo < 0) {
       tx.Tipo = 'Uscita';
-      tx.Categoria = 'Regali & Altro';
+      tx.Categoria = 'Altro';
       tx.Fonte_Categoria = 'Regola_BBVA';
     } else if (kwNorm.indexOf('revolut**') !== -1 && importo < 0) {
       tx.Tipo = 'Giroconto';
@@ -1213,7 +1223,7 @@ function parseRevolutCsv(csvText, rules, scriptCfg) {
       Costo: costo,
       Importo_Netto: importoNetto,
       Saldo_Dopo: saldoDopo,
-      Categoria: importoNetto >= 0 ? 'Rimborsi' : 'Regali & Altro',
+      Categoria: importoNetto >= 0 ? 'Rimborsi' : 'Altro',
       Fonte_Categoria: 'Da_Categorizzare',
       Flag_Verifica: '',
     };
@@ -1697,7 +1707,30 @@ function countPendingAI(transactions) {
   return transactions.filter((t) => t.Fonte_Categoria === 'Da_Categorizzare' && t.Importo_Netto < 0).length;
 }
 
-function callGeminiRaw(cfg, { prompt, contents, systemInstruction, temperature, responseMimeType }) {
+function extractJsonFromText(rawText) {
+  let clean = String(rawText || '').trim();
+  const fenceMatch = clean.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenceMatch && fenceMatch[1]) {
+    clean = fenceMatch[1].trim();
+  }
+  try {
+    return JSON.parse(clean);
+  } catch (_) {
+    const objStart = clean.indexOf('{');
+    const objEnd = clean.lastIndexOf('}');
+    if (objStart !== -1 && objEnd > objStart) {
+      return JSON.parse(clean.slice(objStart, objEnd + 1));
+    }
+    const arrStart = clean.indexOf('[');
+    const arrEnd = clean.lastIndexOf(']');
+    if (arrStart !== -1 && arrEnd > arrStart) {
+      return JSON.parse(clean.slice(arrStart, arrEnd + 1));
+    }
+    throw new Error('Output JSON Gemini non valido.');
+  }
+}
+
+function callGeminiRaw(cfg, { prompt, contents, systemInstruction, temperature, responseMimeType, enableSearch }) {
   if (!cfg.GEMINI_API_KEY) {
     throw new Error('GEMINI_API_KEY non configurata nelle Script Properties.');
   }
@@ -1710,7 +1743,10 @@ function callGeminiRaw(cfg, { prompt, contents, systemInstruction, temperature, 
       temperature: temperature === undefined ? 0.1 : temperature,
     },
   };
-  if (responseMimeType) {
+  // Gemini 2.5 REST API restituisce HTTP 400 se si combinano tools google_search e responseMimeType application/json
+  if (enableSearch) {
+    reqBody.tools = [{ google_search: {} }];
+  } else if (responseMimeType) {
     reqBody.generationConfig.responseMimeType = responseMimeType;
   }
   if (systemInstruction) {
@@ -1731,9 +1767,13 @@ function callGeminiRaw(cfg, { prompt, contents, systemInstruction, temperature, 
   }
 
   const data = JSON.parse(text);
-  const candidateText = data && data.candidates && data.candidates[0] &&
-    data.candidates[0].content && data.candidates[0].content.parts &&
-    data.candidates[0].content.parts[0] && data.candidates[0].content.parts[0].text;
+  const parts = (data && data.candidates && data.candidates[0] &&
+    data.candidates[0].content && data.candidates[0].content.parts) || [];
+  const candidateText = parts
+    .map((pt) => (pt && pt.text ? String(pt.text) : ''))
+    .filter(Boolean)
+    .join('\n')
+    .trim();
   if (!candidateText) {
     throw new Error('Risposta Gemini vuota.');
   }
@@ -1748,11 +1788,33 @@ function callGeminiJson(cfg, prompt, temperature, opts) {
     prompt: prompt,
     temperature: temperature === undefined ? 0.1 : temperature,
     responseMimeType: 'application/json',
+    enableSearch: false,
   });
   if (opts && opts.ss && opts.source && raw.usage) {
     recordTokenUsage(opts.ss, opts.source, raw.usage);
   }
-  return JSON.parse(raw.text);
+  return extractJsonFromText(raw.text);
+}
+
+function callGeminiJsonGrounded(cfg, prompt, temperature, opts) {
+  const wantsSearch = Boolean(opts && opts.enableSearch && cfg.GEMINI_ENABLE_SEARCH);
+  if (wantsSearch) {
+    try {
+      const raw = callGeminiRaw(cfg, {
+        prompt: prompt,
+        temperature: temperature === undefined ? 0.1 : temperature,
+        enableSearch: true,
+      });
+      if (opts && opts.ss && opts.source && raw.usage) {
+        recordTokenUsage(opts.ss, opts.source, raw.usage);
+      }
+      return { data: extractJsonFromText(raw.text), usedSearch: true };
+    } catch (_) {
+      // Fallback automatico senza Google Search in caso di HTTP 400 / quota search / JSON malformato
+    }
+  }
+  const data = callGeminiJson(cfg, prompt, temperature, opts);
+  return { data: data, usedSearch: false };
 }
 
 function runGeminiCategorizationChunks(ss, cfg, startMs, maxChunks) {
@@ -1804,33 +1866,55 @@ function runGeminiCategorizationChunks(ss, cfg, startMs, maxChunks) {
   let dirtySheet = false;
   let newProposalsCount = 0;
   let warning = '';
+  let searchUsedAny = false;
+  const chunkSize = cfg.GEMINI_ENABLE_SEARCH ? GEMINI_SEARCH_CHUNK_SIZE : GEMINI_CHUNK_SIZE;
 
-  for (let i = 0; i < keys.length; i += GEMINI_CHUNK_SIZE) {
+  for (let i = 0; i < keys.length; i += chunkSize) {
     if (chunksRun >= limitChunks) break;
     if ((Date.now() - startMs) >= MAX_EXEC_MS) {
       warning = 'Limite tempo raggiunto: premi "Categorizza residui AI" per completare.';
       break;
     }
 
-    const chunkKeys = keys.slice(i, i + GEMINI_CHUNK_SIZE);
-    const items = chunkKeys.map((k, idx) => ({ id: idx, desc: groupMap[k].sampleDesc }));
+    const chunkKeys = keys.slice(i, i + chunkSize);
+    const items = chunkKeys.map((k, idx) => {
+      const rows = groupMap[k].rows;
+      const medEur = round2(median(rows.map((r) => Math.abs(r.Importo_Netto))));
+      return {
+        id: idx,
+        desc: groupMap[k].sampleDesc,
+        count: rows.length,
+        median_eur: medEur,
+        account: rows[0] ? rows[0].Conto : '',
+      };
+    });
     const prompt = [
-      'Sei un classificatore di spese bancarie personali italiane.',
+      'Sei un classificatore esperto di spese bancarie personali italiane.',
+      cfg.GEMINI_ENABLE_SEARCH
+        ? 'Usa Google Search (contesto Italia) per identificare gli esercenti locali, sigle, negozi o attività poco chiare prima di classificarli. Usa anche median_eur e count come indizi (es. 1-6€ frequenti spesso Bar & Caffè o Trasporti; 15-40€ locali spesso Alimentari o Ristoranti).'
+        : 'Usa il nome esercente insieme a median_eur e count per identificare l’attività commerciale italiana più probabile.',
       'Assegna a ciascuna voce ESATTAMENTE una categoria tra questa lista:',
       JSON.stringify(activeCategories),
       'Usa "Casa" per affitto, canone locazione, condominio, mutuo casa, bollette (luce, gas, acqua, TARI), internet, telefonia e manutenzione casa.',
       'Usa "Bar & Caffè" per bar, caffè, colazioni, gelaterie, pasticcerie; "Ristoranti & Delivery" per ristoranti, pizzerie, sushi, pub, delivery.',
       'Usa "Carburante" solo per benzina/gasolio/GPL/ricarica auto; "Auto & Moto" per manutenzione, gomme, pedaggi, parcheggi, assicurazione, bollo; "Trasporti Pubblici" per treni, metro, bus, taxi, traghetti.',
       'Usa "Salute & Farmacia" per farmaci e visite mediche; "Sport & Fitness" per palestra, piscina, attrezzatura sportiva; "Cura Personale" per barbiere, parrucchiere, estetista, profumeria.',
+      'Usa "Regali" SOLO per regali effettivi (fiori, gioiellerie, gift card, bomboniere, beneficenza). Usa "Altro" SOLO come ultima risorsa quando neppure cercando su Google è possibile identificare l’esercente o la causale (es. bonifico generico a privato).',
       'SOLO se un gruppo di spese NON rientra chiaramente in nessuna categoria esistente, puoi proporre al massimo 2 nuove categorie brevi (max 2 parole) in "proposte_nuove_categorie", assegnando intanto una categoria esistente di fallback.',
-      'Rispondi SOLO con un oggetto JSON con questo formato:',
+      'Rispondi SOLO con JSON puro valido (nessun testo prima o dopo, nessun blocco markdown):',
       '{"assegnazioni":[{"id":0,"categoria":"Supermercato"}],"proposte_nuove_categorie":[{"nome":"Animali","motivo":"Spese veterinarie ricorrenti","ids":[3]}]}',
       'Voci da classificare:',
       JSON.stringify(items),
     ].join('\n');
 
     try {
-      const result = callGeminiJson(cfg, prompt, 0.1, { ss: ss, source: 'categorizzazione' });
+      const groundedRes = callGeminiJsonGrounded(cfg, prompt, 0.1, {
+        ss: ss,
+        source: 'categorizzazione',
+        enableSearch: true,
+      });
+      if (groundedRes.usedSearch) searchUsedAny = true;
+      const result = groundedRes.data;
       const list = Array.isArray(result)
         ? result
         : (result.assegnazioni || result.items || result.results || []);
@@ -1856,13 +1940,13 @@ function runGeminiCategorizationChunks(ss, cfg, startMs, maxChunks) {
         }
       });
 
-      // Fallback sicuro: se il chunk ha risposto, eventuali voci omesse o con categoria non valida passano a Regali & Altro con flag Verifica così il loop 0-100% non si blocca mai
+      // Fallback sicuro: se il chunk ha risposto, eventuali voci omesse o con categoria non valida passano a Altro con flag Verifica così il loop 0-100% non si blocca mai
       if (list.length > 0) {
         chunkKeys.forEach((ck) => {
           if (matchedChunkKeys[ck]) return;
           const group = groupMap[ck];
           group.rows.forEach((tx) => {
-            tx.Categoria = 'Regali & Altro';
+            tx.Categoria = 'Altro';
             tx.Fonte_Categoria = 'AI';
             tx.Flag_Verifica = 'Verifica';
             categorizedRows++;
@@ -1945,6 +2029,7 @@ function runGeminiCategorizationChunks(ss, cfg, startMs, maxChunks) {
     categorizedExpenses: categorizedExpenses,
     pctComplete: pctComplete,
     newProposals: newProposalsCount,
+    searchUsed: searchUsedAny,
     warning: warning,
     tokenUsage: readTokenUsage(readConfigMap(ss)),
   };
@@ -1967,6 +2052,7 @@ function handleCategorizePendingAI(payload) {
     categorizedExpenses: res.categorizedExpenses,
     pctComplete: res.pctComplete,
     newProposals: res.newProposals,
+    searchUsed: res.searchUsed,
     warning: res.warning,
     tokenUsage: res.tokenUsage,
     dashboard: buildDashboardResponse(ss).dashboard,
@@ -2274,7 +2360,7 @@ function handleReclassifyTransactions(payload) {
       tx.Flag_Verifica = '';
       reclassifiedByRules++;
     } else {
-      tx.Categoria = 'Regali & Altro';
+      tx.Categoria = 'Altro';
       tx.Fonte_Categoria = 'Da_Categorizzare';
       tx.Flag_Verifica = '';
       queuedForAI++;
@@ -2395,7 +2481,7 @@ function handleAddCashTransaction(payload) {
   if (amountAbs <= 0) throw new Error('Inserisci un importo maggiore di 0.');
   const parsedDate = parseDateFlexible(payload.date || todayIso());
   if (!parsedDate) throw new Error('Data non valida.');
-  const category = String(payload.category || (direction === 'Entrata' ? 'Extra (13ª / 14ª / Regali)' : 'Regali & Altro')).trim();
+  const category = String(payload.category || (direction === 'Entrata' ? 'Extra (13ª / 14ª / Regali)' : 'Altro')).trim();
   const note = String(payload.note || (direction === 'Entrata' ? 'Entrata contanti' : 'Spesa contanti')).trim();
   const signed = direction === 'Entrata' ? amountAbs : -amountAbs;
   const nonce = Date.now() + '_' + Math.floor(Math.random() * 10000);
@@ -2458,7 +2544,7 @@ function handleReconcileCashBalance(payload) {
   }
 
   const direction = delta < 0 ? 'Uscita' : 'Entrata';
-  const defaultCat = delta < 0 ? 'Regali & Altro' : 'Extra (13ª / 14ª / Regali)';
+  const defaultCat = delta < 0 ? 'Altro' : 'Extra (13ª / 14ª / Regali)';
   const category = String(payload.category || defaultCat).trim();
   const note = String(payload.note || 'Spese generiche pregresse (allineamento contanti)').trim();
   const nonce = Date.now() + '_' + Math.floor(Math.random() * 10000);
@@ -2634,8 +2720,14 @@ function handleConfirmPredictedExpense(payload) {
   const parsedDate = parseDateFlexible(payload.dataPrevista || todayIso());
   const ricorrenza = normalizeRecurrence(payload.ricorrenza || 'mensile');
   const patternMatch = String(payload.patternKey || payload.patternMatch || normalizeDesc(titolo)).trim();
-  const contoPrevisto = String(payload.account || payload.contoPrevisto || '').trim();
-  const note = String(payload.note || ('Stima confermata da storico (' + (payload.category || 'Spesa ricorrente') + ')')).trim();
+  const isCatEstimate = normalizeDesc(patternMatch).indexOf('cat:') === 0;
+  const origine = isCatEstimate ? 'Stima_Categoria' : 'Stima_Auto';
+  const contoPrevisto = isCatEstimate ? '' : String(payload.account || payload.contoPrevisto || '').trim();
+  const note = String(
+    payload.note || (isCatEstimate
+      ? ('Budget mensile stimato per categoria (' + titolo + ')')
+      : ('Stima confermata da storico (' + (payload.category || 'Spesa ricorrente') + ')'))
+  ).trim();
 
   if (!titolo || importo <= 0 || !parsedDate) {
     throw new Error('Dati stima incompleti (titolo, importo o data mancanti).');
@@ -2649,10 +2741,10 @@ function handleConfirmPredictedExpense(payload) {
     return { ok: true, id: existing.id, dashboard: buildDashboardResponse(ss).dashboard };
   }
 
-  const newId = 'SF_AUTO_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
+  const newId = (isCatEstimate ? 'SF_CAT_' : 'SF_AUTO_') + Date.now() + '_' + Math.floor(Math.random() * 1000);
   sheet.appendRow([
     newId, titolo, importo, parsedDate.isoDate, ricorrenza, note, true,
-    'Stima_Auto', 'Confermata', patternMatch, contoPrevisto,
+    origine, 'Confermata', patternMatch, contoPrevisto,
   ]);
   return { ok: true, id: newId, dashboard: buildDashboardResponse(ss).dashboard };
 }
@@ -2691,6 +2783,46 @@ function reconcileFutureExpenses(ss, opts) {
 
   futureList.forEach((f) => {
     if (f.attiva === false || f.stato !== 'Confermata' || !f.dataPrevista) return;
+
+    // Riconciliazione mensile per budget categoria (Stima_Categoria / cat:...)
+    const isCatEst = f.origine === 'Stima_Categoria' || normalizeDesc(f.patternMatch || '').indexOf('cat:') === 0;
+    if (isCatEst) {
+      const ym = f.dataPrevista.slice(0, 7);
+      const monthEnd = lastDayOfMonthIso(ym);
+      if (refDate < addDaysIso(monthEnd, 2)) return;
+
+      const catNorm = normalizeDesc(String(f.patternMatch || f.titolo).replace(/^cat:/i, ''));
+      let actual50 = 0;
+      let actual100 = 0;
+      allTx.forEach((t) => {
+        if (t.Tipo !== 'Uscita') return;
+        if (t.Data.slice(0, 7) !== ym) return;
+        if (normalizeDesc(t.Categoria) !== catNorm) return;
+        const absAmt = Math.abs(t.Importo_Netto);
+        actual100 = round2(actual100 + absAmt);
+        actual50 = round2(actual50 + absAmt * (t.Conto === 'Revolut' ? 0.5 : 1.0));
+      });
+
+      if (actual100 > 0) {
+        const cleanNote = String(f.note || '').replace(/\s*·?\s*✓\s*Mese\s+\d{4}-\d{2}.*$/i, '').trim();
+        let nextDate = addMonthsIso(`${ym}-01`, 1);
+        let guard = 0;
+        while (refDate >= addDaysIso(lastDayOfMonthIso(nextDate.slice(0, 7)), 2) && guard < 24) {
+          nextDate = addMonthsIso(nextDate, 1);
+          guard++;
+        }
+        const nextNote = [cleanNote, `✓ Mese ${ym}: ${actual50.toFixed(0)}€ (50%) / ${actual100.toFixed(0)}€ (100%)`].filter(Boolean).join(' · ');
+        sheet.getRange(f._row, 4, 1, 6).setValues([[
+          nextDate, f.ricorrenza, nextNote, true, f.origine, 'Confermata',
+        ]]);
+        verifiedCount++;
+      } else {
+        rowsToDelete.push(f._row);
+        removedCount++;
+      }
+      return;
+    }
+
     if (refDate < addDaysIso(f.dataPrevista, 3)) return;
 
     const winStart = addDaysIso(f.dataPrevista, -4);
@@ -3052,7 +3184,7 @@ function handleGetAccountDetail(payload) {
     let effCat = t.Categoria;
     if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'Contanti' && t.Costo > 0) {
       effAmt = round2(t.Costo * factor);
-      effCat = 'Regali & Altro';
+      effCat = 'Altro';
     } else if (t.Tipo === 'Uscita') {
       effAmt = round2(Math.abs(t.Importo_Netto) * factor);
     } else {
@@ -3250,6 +3382,47 @@ function buildAiChatContext(allTx, analytics, shareMode, userMessage) {
     top_25_esercenti: topMerchants,
     ultimi_50_movimenti: recentTx,
     movimenti_match_richiesta: matchedTx,
+  };
+}
+
+function handleRequeueAltroForSearch() {
+  const ss = getSpreadsheet();
+  const txSheet = ss.getSheetByName(SHEET_NAMES.TX);
+  const allTx = readTransactionsRaw(ss);
+  const protectedSources = {
+    Manuale: true,
+    Regola: true,
+    Regola_BBVA: true,
+    Regola_Revolut: true,
+    Regola_Affitto: true,
+    Regola_TR: true,
+  };
+  let queuedForAI = 0;
+
+  allTx.forEach((tx) => {
+    const isAltro = tx.Categoria === 'Altro' || tx.Categoria === 'Regali & Altro';
+    if (
+      tx.Tipo === 'Uscita' &&
+      tx.Importo_Netto < 0 &&
+      isAltro &&
+      !protectedSources[tx.Fonte_Categoria]
+    ) {
+      tx.Categoria = 'Altro';
+      tx.Fonte_Categoria = 'Da_Categorizzare';
+      tx.Flag_Verifica = '';
+      queuedForAI++;
+    }
+  });
+
+  if (queuedForAI > 0 && allTx.length > 0 && txSheet.getLastRow() >= 2) {
+    const col1315 = allTx.map((tx) => [tx.Categoria, tx.Fonte_Categoria, tx.Flag_Verifica || '']);
+    txSheet.getRange(2, 13, col1315.length, 3).setValues(col1315);
+  }
+
+  return {
+    ok: true,
+    queuedForAI: queuedForAI,
+    dashboard: buildDashboardResponse(ss).dashboard,
   };
 }
 
@@ -3738,6 +3911,107 @@ function computeCategoryTrendsAndMonthlyAlerts(sortedAll, lastDate, revFactor) {
   };
 }
 
+function computeCategoryFutureEstimates(sortedAll, lastDate) {
+  const byMonthCat50 = {};
+  const byMonthCat100 = {};
+  const catMeta = {};
+  const allMonthsSet = {};
+
+  sortedAll.forEach((t) => {
+    if (t.Tipo !== 'Uscita') return;
+    const cat = String(t.Categoria || 'Altro').trim();
+    if (!cat || cat === 'Altro') return;
+    const ym = String(t.Data || '').slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(ym)) return;
+    allMonthsSet[ym] = true;
+    const amt100 = Math.abs(t.Importo_Netto);
+    const amt50 = amt100 * (t.Conto === 'Revolut' ? 0.5 : 1.0);
+    if (!byMonthCat50[ym]) byMonthCat50[ym] = {};
+    if (!byMonthCat100[ym]) byMonthCat100[ym] = {};
+    byMonthCat50[ym][cat] = round2((byMonthCat50[ym][cat] || 0) + amt50);
+    byMonthCat100[ym][cat] = round2((byMonthCat100[ym][cat] || 0) + amt100);
+    if (!catMeta[cat]) {
+      catMeta[cat] = { count: 0, lastDate: t.Data, accounts: {}, merchants: {} };
+    }
+    catMeta[cat].count++;
+    if (t.Data > catMeta[cat].lastDate) catMeta[cat].lastDate = t.Data;
+    catMeta[cat].accounts[t.Conto] = (catMeta[cat].accounts[t.Conto] || 0) + 1;
+  });
+
+  const lastDay = Number(String(lastDate || '').slice(8, 10)) || 1;
+  const lastCompleteMonth = lastDay >= 25
+    ? lastDate.slice(0, 7)
+    : addMonthsIso(`${lastDate.slice(0, 7)}-01`, -1).slice(0, 7);
+
+  const sortedAllMonths = Object.keys(allMonthsSet).sort();
+  const earliestYm = sortedAllMonths.length > 0 ? sortedAllMonths[0] : lastCompleteMonth;
+  let windowMonths = [];
+  let cur = lastCompleteMonth;
+  for (let i = 0; i < 6; i++) {
+    if (cur < earliestYm) break;
+    windowMonths.unshift(cur);
+    cur = addMonthsIso(`${cur}-01`, -1).slice(0, 7);
+  }
+  if (windowMonths.length < 3) {
+    windowMonths = sortedAllMonths.slice(-6);
+  }
+  if (windowMonths.length === 0) return [];
+
+  const winSet = {};
+  windowMonths.forEach((ym) => { winSet[ym] = true; });
+  sortedAll.forEach((t) => {
+    if (t.Tipo !== 'Uscita') return;
+    const cat = String(t.Categoria || 'Altro').trim();
+    if (!catMeta[cat] || !winSet[String(t.Data || '').slice(0, 7)]) return;
+    const mName = String(t.Descrizione || '').trim().slice(0, 28);
+    if (mName) {
+      catMeta[cat].merchants[mName] = (catMeta[cat].merchants[mName] || 0) + 1;
+    }
+  });
+
+  const nextMonthDate = addMonthsIso(`${String(lastDate || todayIso()).slice(0, 7)}-01`, 1);
+  const minActiveMonths = windowMonths.length >= 4 ? 3 : Math.max(2, windowMonths.length - 1);
+  const results = [];
+
+  Object.keys(catMeta).forEach((cat) => {
+    const vals50 = windowMonths.map((ym) => (byMonthCat50[ym] && byMonthCat50[ym][cat]) || 0);
+    const vals100 = windowMonths.map((ym) => (byMonthCat100[ym] && byMonthCat100[ym][cat]) || 0);
+    const monthsActive = vals100.filter((v) => v > 0).length;
+    if (monthsActive < minActiveMonths) return;
+
+    const med50 = round2(median(vals50));
+    const med100 = round2(median(vals100));
+    if (med100 < 15) return;
+
+    const meta = catMeta[cat];
+    const accKeys = Object.keys(meta.accounts).sort((a, b) => meta.accounts[b] - meta.accounts[a]);
+    const topMerchants = Object.keys(meta.merchants)
+      .sort((a, b) => meta.merchants[b] - meta.merchants[a])
+      .slice(0, 3);
+
+    results.push({
+      patternKey: 'cat:' + normalizeDesc(cat),
+      titolo: cat,
+      isCategoryEstimate: true,
+      account: accKeys.length === 1 ? accKeys[0] : 'Tutti',
+      category: cat,
+      rawMedianAmount: med100,
+      medianAmount50: med50,
+      medianAmount100: med100,
+      count: meta.count,
+      monthsCount: monthsActive,
+      windowMonths: windowMonths.length,
+      topMerchants: topMerchants,
+      ricorrenza: 'mensile',
+      lastDate: meta.lastDate,
+      nextDate: nextMonthDate,
+    });
+  });
+
+  results.sort((a, b) => b.rawMedianAmount - a.rawMedianAmount);
+  return results;
+}
+
 function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rules, lastSyncStats) {
   const pacInit = round2(parseNumberEU(configMap.pac_capitale_iniziale || 0));
   const cashInit = round2(parseNumberEU(configMap.contanti_iniziali || 0));
@@ -3928,7 +4202,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
           if (t.Costo > 0) {
             const feeScaled = round2(t.Costo * factor);
             totalExpenses = round2(totalExpenses + feeScaled);
-            catMap['Regali & Altro'] = round2((catMap['Regali & Altro'] || 0) + feeScaled);
+            catMap['Altro'] = round2((catMap['Altro'] || 0) + feeScaled);
             accountStats[t.Conto].expenses = round2(accountStats[t.Conto].expenses + feeScaled);
             accountStats.all.expenses = round2(accountStats.all.expenses + feeScaled);
             m.expenses = round2(m.expenses + feeScaled);
@@ -4250,7 +4524,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     };
   }
 
-  // Stime ricorrenti non ancora confermate né scartate
+  // Stime future: categorie mensili aggregate + spese ricorrenti annuali (es. assicurazione/bollo)
   const dismissedList = getDismissedPredictions(configMap);
   const dismissedMap = {};
   dismissedList.forEach((k) => { dismissedMap[k] = true; });
@@ -4258,9 +4532,33 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     .filter((f) => f.stato !== 'Scartata')
     .map((f) => normalizeDesc(f.patternMatch || f.titolo))
     .filter(Boolean);
-  const predictedFutureExpenses = recurringInfo.patterns.filter((p) => {
-    if (dismissedMap[p.patternKey]) return false;
-    return !confirmedPatterns.some((cp) => cp === p.patternKey || p.patternKey.indexOf(cp) !== -1 || cp.indexOf(p.patternKey) !== -1);
+  const categoryEstimates = computeCategoryFutureEstimates(sortedAll, lastDate);
+  const annualPatterns = recurringInfo.patterns
+    .filter((p) => p.ricorrenza === 'annuale')
+    .map((p) => ({
+      patternKey: p.patternKey,
+      titolo: p.titolo,
+      isCategoryEstimate: false,
+      account: p.account,
+      category: p.category,
+      rawMedianAmount: p.rawMedianAmount,
+      medianAmount50: p.medianAmount50,
+      medianAmount100: p.medianAmount100,
+      count: p.count,
+      monthsCount: p.monthsCount,
+      windowMonths: 12,
+      topMerchants: [],
+      ricorrenza: p.ricorrenza,
+      lastDate: p.lastDate,
+      nextDate: p.nextDate,
+    }));
+  const predictedFutureExpenses = categoryEstimates.concat(annualPatterns).filter((p) => {
+    const pk = normalizeDesc(p.patternKey);
+    if (dismissedMap[pk]) return false;
+    if (p.isCategoryEstimate) {
+      return confirmedPatterns.indexOf(pk) === -1;
+    }
+    return !confirmedPatterns.some((cp) => cp === pk || pk.indexOf(cp) !== -1 || cp.indexOf(pk) !== -1);
   });
 
   // Conteggi precisi categorizzazione (solo uscite)

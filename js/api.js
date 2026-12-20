@@ -4,7 +4,18 @@ import { computeDashboardFromState, computeAccountDetail } from './analytics.js'
 import { round2, todayIso, addDaysIso, addMonthsIso } from './utils.js';
 
 function normalizeDesc(s) {
-  return String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  let out = String(s || '');
+  try {
+    out = out.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  } catch (_) {}
+  return out.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function lastDayOfMonthIso(ym) {
+  const parts = String(ym || '').split('-');
+  if (parts.length !== 2) return todayIso();
+  const d = new Date(Date.UTC(Number(parts[0]), Number(parts[1]), 0));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
 }
 
 function parseDemoJsonArr(raw) {
@@ -344,6 +355,25 @@ export async function reclassifyTransactions(settings, payload = {}) {
   return callBackendPost(settings, 'reclassifyTransactions', payload);
 }
 
+export async function requeueAltroForSearch(settings) {
+  if (settings.mode !== 'live') {
+    const state = loadDemoState();
+    const protectedSrc = new Set(['Manuale', 'Regola', 'Regola_BBVA', 'Regola_Revolut', 'Regola_Affitto', 'Regola_TR']);
+    let queuedForAI = 0;
+    state.transactions.forEach((tx) => {
+      if (tx.Tipo === 'Uscita' && tx.Importo_Netto < 0 && (tx.Categoria === 'Altro' || tx.Categoria === 'Regali & Altro') && !protectedSrc.has(tx.Fonte_Categoria)) {
+        tx.Categoria = 'Altro';
+        tx.Fonte_Categoria = 'Da_Categorizzare';
+        tx.Flag_Verifica = '';
+        queuedForAI++;
+      }
+    });
+    saveDemoState(state);
+    return { ok: true, queuedForAI, dashboard: computeDashboardFromState(state, 'demo') };
+  }
+  return callBackendPost(settings, 'requeueAltroForSearch');
+}
+
 export async function sendAiChat(settings, { message, history = [], shareMode = '50' } = {}) {
   if (settings.mode !== 'live') {
     const state = loadDemoState();
@@ -465,7 +495,7 @@ export async function reconcileCashBalance(settings, payload) {
     }
     const dateIso = payload.date || todayIso();
     const note = String(payload.note || 'Spese generiche pregresse (allineamento saldo contanti)').trim();
-    const category = String(payload.category || (delta < 0 ? 'Regali & Altro' : 'Extra (13ª / 14ª / Regali)')).trim();
+    const category = String(payload.category || (delta < 0 ? 'Altro' : 'Extra (13ª / 14ª / Regali)')).trim();
     state.transactions.push({
       ID_Hash: `DEMO_RECON_${Date.now()}`,
       Data: dateIso,
@@ -594,20 +624,23 @@ export async function confirmPredictedExpense(settings, payload) {
       (x) => x.stato !== 'Scartata' && normalizeDesc(x.patternMatch || x.titolo) === patternKey
     );
     if (!exists) {
+      const isCatEst = patternKey.startsWith('cat:');
       state.futureExpenses.push({
-        id: `SF_AUTO_DEMO_${Date.now()}`,
+        id: `${isCatEst ? 'SF_CAT_DEMO_' : 'SF_AUTO_DEMO_'}${Date.now()}`,
         titolo: String(payload.titolo || '').trim(),
         importo: round2(Math.abs(Number(payload.importo))),
         dataPrevista: payload.dataPrevista || todayIso(),
         ricorrenza: ['mensile', 'bimestrale', 'annuale'].includes(String(payload.ricorrenza).toLowerCase())
           ? String(payload.ricorrenza).toLowerCase()
           : 'mensile',
-        note: `Stima confermata da storico (${payload.category || 'Ricorrente'})`,
+        note: isCatEst
+          ? `Budget mensile stimato per categoria (${payload.titolo})`
+          : `Stima confermata da storico (${payload.category || 'Ricorrente'})`,
         attiva: true,
-        origine: 'Stima_Auto',
+        origine: isCatEst ? 'Stima_Categoria' : 'Stima_Auto',
         stato: 'Confermata',
         patternMatch: patternKey,
-        contoPrevisto: String(payload.account || ''),
+        contoPrevisto: isCatEst ? '' : String(payload.account || ''),
       });
       saveDemoState(state);
     }
@@ -642,7 +675,45 @@ export async function reconcileFutureExpenses(settings, autoDeleteManual = false
     const kept = [];
 
     state.futureExpenses.forEach((f) => {
-      if (f.attiva === false || f.stato !== 'Confermata' || !refDate || refDate < addDaysIso(f.dataPrevista, 3)) {
+      if (f.attiva === false || f.stato !== 'Confermata' || !refDate) {
+        kept.push(f);
+        return;
+      }
+      const isCatEst = f.origine === 'Stima_Categoria' || normalizeDesc(f.patternMatch || '').startsWith('cat:');
+      if (isCatEst) {
+        const ym = f.dataPrevista.slice(0, 7);
+        if (refDate < addDaysIso(lastDayOfMonthIso(ym), 2)) {
+          kept.push(f);
+          return;
+        }
+        const catNorm = normalizeDesc(String(f.patternMatch || f.titolo).replace(/^cat:/i, ''));
+        let a50 = 0;
+        let a100 = 0;
+        state.transactions.forEach((t) => {
+          if (t.Tipo !== 'Uscita' || t.Data.slice(0, 7) !== ym) return;
+          if (normalizeDesc(t.Categoria) !== catNorm) return;
+          const abs = Math.abs(t.Importo_Netto);
+          a100 = round2(a100 + abs);
+          a50 = round2(a50 + abs * (t.Conto === 'Revolut' ? 0.5 : 1.0));
+        });
+        if (a100 > 0) {
+          const cleanNote = String(f.note || '').replace(/\s*·?\s*✓\s*Mese\s+\d{4}-\d{2}.*$/i, '').trim();
+          let nextDate = addMonthsIso(`${ym}-01`, 1);
+          let guard = 0;
+          while (refDate >= addDaysIso(lastDayOfMonthIso(nextDate.slice(0, 7)), 2) && guard < 24) {
+            nextDate = addMonthsIso(nextDate, 1);
+            guard++;
+          }
+          f.dataPrevista = nextDate;
+          f.note = [cleanNote, `✓ Mese ${ym}: ${a50.toFixed(0)}€ (50%) / ${a100.toFixed(0)}€ (100%)`].filter(Boolean).join(' · ');
+          verifiedCount++;
+          kept.push(f);
+        } else {
+          removedCount++;
+        }
+        return;
+      }
+      if (refDate < addDaysIso(f.dataPrevista, 3)) {
         kept.push(f);
         return;
       }

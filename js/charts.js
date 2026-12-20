@@ -439,6 +439,7 @@ function trendBucketLabel(key, granularity, multiYear) {
  */
 export function renderDetailTrendChart(el, {
   mode = 'spending',
+  chartType = 'bar',
   granularity = 'month',
   series = [],
   avgLine = 0,
@@ -458,6 +459,7 @@ export function renderDetailTrendChart(el, {
   }
   const t = getChartTheme();
   const isBalance = mode === 'balance';
+  const useLine = isBalance || chartType === 'line';
   const keys = series.map((p) => (isBalance ? p.date : p.key));
   const years = new Set(keys.map((k) => String(k || '').slice(0, 4)));
   const multiYear = years.size > 1;
@@ -477,12 +479,12 @@ export function renderDetailTrendChart(el, {
     data: [{ yAxis: avgLine }],
   } : undefined;
 
-  const baseSeries = isBalance ? {
-    name: label || 'Saldo',
+  const baseSeries = useLine ? {
+    name: label || (isBalance ? 'Saldo' : (mode === 'income' ? 'Entrate' : 'Spese')),
     type: 'line',
     data: vals,
     smooth: true,
-    showSymbol: series.length <= 25,
+    showSymbol: series.length <= 28,
     symbolSize: 5,
     lineStyle: { width: 2, color },
     itemStyle: { color },
@@ -506,7 +508,7 @@ export function renderDetailTrendChart(el, {
     backgroundColor: 'transparent',
     tooltip: {
       trigger: 'axis',
-      axisPointer: { type: isBalance ? 'line' : 'shadow' },
+      axisPointer: { type: useLine ? 'line' : 'shadow' },
       backgroundColor: t.tooltipBg,
       borderColor: t.tooltipBorder,
       textStyle: { color: t.tooltipText, fontFamily: 'Plus Jakarta Sans, sans-serif', fontSize: 12 },
@@ -525,7 +527,7 @@ export function renderDetailTrendChart(el, {
     xAxis: {
       type: 'category',
       data: labels,
-      boundaryGap: !isBalance,
+      boundaryGap: !useLine,
       axisLine: { lineStyle: { color: t.axisLine } },
       axisTick: { show: false },
       axisLabel: { color: t.axisLabel, fontSize: 10, hideOverlap: true },

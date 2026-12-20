@@ -163,6 +163,7 @@ export function loadUiPrefs() {
     detailPreset: '12m',
     detailCategory: 'all',
     detailTrendMode: 'spending',
+    detailTrendChartType: 'bar',
     detailTxSort: 'date',
     detailStartDate: '',
     detailEndDate: '',

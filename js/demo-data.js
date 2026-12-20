@@ -76,6 +76,7 @@ export function createInitialDemoState() {
     { desc: 'Abbigliamento Centro', cat: 'Abbigliamento & Scarpe', min: 29, max: 85 },
     { desc: 'Palestra Fitness Demo', cat: 'Sport & Fitness', min: 25, max: 45 },
     { desc: 'Barbiere Piazza', cat: 'Cura Personale', min: 15, max: 28 },
+    { desc: 'Fiorista Centro Demo', cat: 'Regali', min: 18, max: 42 },
   ];
 
   months.forEach(({ y, m }, idx) => {
@@ -325,7 +326,7 @@ export function createInitialDemoState() {
         Descrizione: 'Bonifico eseguito — Causale generica',
         Importo_Lordo: -250,
         Saldo_Dopo: bbvaSaldo,
-        Categoria: 'Regali & Altro',
+        Categoria: 'Altro',
         Fonte_Categoria: 'Da_Categorizzare',
         Flag_Verifica: 'Verifica',
       });
@@ -339,7 +340,7 @@ export function createInitialDemoState() {
         Descrizione: 'Esercente Locale Demo SRL',
         Importo_Lordo: -42.5,
         Saldo_Dopo: revSaldo,
-        Categoria: 'Regali & Altro',
+        Categoria: 'Altro',
         Fonte_Categoria: 'AI',
         Flag_Verifica: 'AI',
       });
@@ -559,6 +560,7 @@ export function createInitialDemoState() {
       { id: 'R_D3', pattern: 'fornitore energia|canone locazione|affitto', categoria: 'Casa', origine: 'Default' },
       { id: 'R_D4', pattern: 'carburante', categoria: 'Carburante', origine: 'Default' },
       { id: 'R_D4B', pattern: 'trasporti urbani', categoria: 'Trasporti Pubblici', origine: 'Default' },
+      { id: 'R_D5', pattern: 'fiorist|regalo', categoria: 'Regali', origine: 'Default' },
     ],
   };
 }

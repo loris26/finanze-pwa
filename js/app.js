@@ -37,6 +37,7 @@ import {
   generateWeeklyReport,
   pingBackend,
   reclassifyTransactions,
+  requeueAltroForSearch,
   reconcileCashBalance,
   reconcileFutureExpenses,
   resetDemoState,
@@ -808,8 +809,14 @@ const GRANULARITY_UNIT = { day: 'giorno', week: 'settimana', month: 'mese' };
 
 function renderDetailTrendChartSection(det) {
   const mode = ['spending', 'income', 'balance'].includes(state.ui.detailTrendMode) ? state.ui.detailTrendMode : 'spending';
+  const chartType = state.ui.detailTrendChartType === 'line' ? 'line' : 'bar';
   document.querySelectorAll('[data-detail-trend]').forEach((b) => {
     b.classList.toggle('active', b.dataset.detailTrend === mode);
+  });
+  const typeToggle = document.getElementById('detailTrendTypeToggle');
+  if (typeToggle) typeToggle.style.display = mode === 'balance' ? 'none' : 'inline-flex';
+  document.querySelectorAll('[data-detail-trend-type]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.detailTrendType === chartType);
   });
   const el = document.getElementById('detailTrendChartEl');
   const metaEl = document.getElementById('detailTrendMeta');
@@ -867,7 +874,7 @@ function renderDetailTrendChartSection(det) {
 
   if (metaEl) metaEl.textContent = series.length > 0 ? metaTxt : 'Nessun dato nel periodo selezionato.';
   requestAnimationFrame(() => {
-    renderDetailTrendChart(el, { mode, granularity: gran, series, avgLine, color, label, privacyMode: privacy });
+    renderDetailTrendChart(el, { mode, chartType, granularity: gran, series, avgLine, color, label, privacyMode: privacy });
   });
 }
 
@@ -1255,7 +1262,7 @@ function populateCashCategorySelect() {
   }
   const reconSel = document.getElementById('reconcileCashCategory');
   if (reconSel) {
-    const prev = reconSel.value || 'Regali & Altro';
+    const prev = reconSel.value || 'Altro';
     reconSel.innerHTML = outCats.map((c) =>
       `<option value="${escapeHtml(c)}" ${c === prev ? 'selected' : ''}>${escapeHtml(c)}</option>`
     ).join('');
@@ -1330,6 +1337,35 @@ function renderContantiView() {
     }
     fList.innerHTML = predicted.map((p) => {
       const amt = state.ui.shareMode === '50' ? p.medianAmount50 : p.medianAmount100;
+      if (p.isCategoryEstimate) {
+        const dotColor = getCategoryColor(p.category || p.titolo);
+        const merchHint = Array.isArray(p.topMerchants) && p.topMerchants.length > 0
+          ? `<span>es. ${escapeHtml(p.topMerchants.join(', '))}</span>`
+          : '';
+        return `
+          <div class="tx-row stacked">
+            <div class="review-row-top">
+              <div class="tx-main">
+                <div class="tx-desc" style="display:flex;align-items:center;gap:6px;">
+                  <span class="dot" style="background:${escapeHtml(dotColor)};"></span>
+                  <span>${escapeHtml(p.titolo)}</span>
+                </div>
+                <div class="tx-meta">
+                  <span class="badge ai">Stima mensile categoria</span>
+                  <span class="mono">Prossimo: ${escapeHtml(formatDateIT(p.nextDate))}</span>
+                  <span>in ${escapeHtml(String(p.monthsCount))}/${escapeHtml(String(p.windowMonths || 6))} mesi · ${escapeHtml(String(p.count))} mov.</span>
+                  ${merchHint}
+                </div>
+              </div>
+              <div class="tx-amt neg">${moneySpan(amt)}<small style="display:block;font-size:10px;color:var(--text-muted);font-weight:400;">/mese</small></div>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-primary btn-sm" type="button" data-confirm-pred="${escapeHtml(p.patternKey)}">Conferma budget</button>
+              <button class="btn btn-secondary btn-sm" type="button" data-dismiss-pred="${escapeHtml(p.patternKey)}">Scarta</button>
+            </div>
+          </div>
+        `;
+      }
       return `
         <div class="tx-row stacked">
           <div class="review-row-top">
@@ -1401,7 +1437,7 @@ function renderContantiView() {
   }
 
   fList.innerHTML = targetList.map((e) => {
-    const autoBadge = e.origine === 'Stima_Auto' ? '<span class="badge ai">Stima auto</span>' : '';
+    const autoBadge = e.origine === 'Stima_Categoria' ? '<span class="badge ai">Budget categoria</span>' : (e.origine === 'Stima_Auto' ? '<span class="badge ai">Stima auto</span>' : '');
     const stateBadge = e.stato === 'Avvenuta' ? '<span class="badge manuale">Avvenuta</span>' : '';
     return `
       <div class="tx-row">
@@ -2145,10 +2181,18 @@ function bindEvents() {
     });
   });
 
-  // Dettaglio Conti: tipo di trend (Spese / Entrate / Saldo)
+  // Dettaglio Conti: tipo di trend (Spese / Entrate / Saldo) + stile (Barre / Linea)
   document.querySelectorAll('[data-detail-trend]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.ui.detailTrendMode = btn.dataset.detailTrend;
+      saveUiPrefs(state.ui);
+      renderDetailTrendChartSection(state.detailResult);
+    });
+  });
+
+  document.querySelectorAll('[data-detail-trend-type]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.ui.detailTrendChartType = btn.dataset.detailTrendType === 'line' ? 'line' : 'bar';
       saveUiPrefs(state.ui);
       renderDetailTrendChartSection(state.detailResult);
     });
@@ -2204,7 +2248,7 @@ function bindEvents() {
     try {
       const payload = {
         targetBalance: targetVal,
-        category: document.getElementById('reconcileCashCategory').value || 'Regali & Altro',
+        category: document.getElementById('reconcileCashCategory').value || 'Altro',
         note: document.getElementById('reconcileCashNote').value.trim() || 'Spese generiche pregresse (allineamento contanti)',
         date: todayIso(),
       };
@@ -2352,7 +2396,7 @@ function bindEvents() {
   });
 
   document.getElementById('reclassifyBtn')?.addEventListener('click', async () => {
-    const ok = window.confirm('Vuoi aggiornare le regole alle 17 categorie (accorpando Casa + Bollette in Casa), riallineare i movimenti Partner e rimandare all’AI solo le voci non coperte dalle regole? Le tue modifiche manuali saranno conservate.');
+    const ok = window.confirm('Vuoi aggiornare le regole alle 18 categorie (Casa unificata, Regali e Altro separati), riallineare i movimenti Partner e rimandare all’AI (con Google Search) solo le voci non coperte dalle regole? Le tue modifiche manuali saranno conservate.');
     if (!ok) return;
     const btn = document.getElementById('reclassifyBtn');
     btn.disabled = true;
@@ -2366,6 +2410,32 @@ function bindEvents() {
       showToast(`Fatto: ${res.reclassifiedByRules || 0} da regole, ${res.partnerFixed || 0} Partner riallineati, ${res.queuedForAI || 0} in attesa AI.`, 'success');
       if (res.queuedForAI > 0 && state.settings.mode === 'live') {
         await runCategorizeAILoop();
+      }
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prevTxt;
+    }
+  });
+
+  document.getElementById('refineAltroBtn')?.addEventListener('click', async () => {
+    const btn = document.getElementById('refineAltroBtn');
+    btn.disabled = true;
+    const prevTxt = btn.textContent;
+    btn.textContent = 'Preparazione...';
+    try {
+      const res = await requeueAltroForSearch(state.settings);
+      state.dashboard = res.dashboard;
+      await loadReviewList({ resetPage: true });
+      renderAll();
+      if (res.queuedForAI > 0) {
+        showToast(`${res.queuedForAI} voci “Altro” rimesse in coda per ricerca Google Search AI.`, 'info');
+        if (state.settings.mode === 'live') {
+          await runCategorizeAILoop();
+        }
+      } else {
+        showToast('Nessuna voce AI in “Altro” da riesaminare.', 'info');
       }
     } catch (err) {
       showToast(err.message, 'error');

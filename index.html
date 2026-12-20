@@ -225,11 +225,11 @@
             <label for="projIncomeOverride">Stipendio / Entrate (€/mese)</label>
             <input id="projIncomeOverride" class="input mono" type="number" min="0" step="10" placeholder="Automatico" />
           </div>
-          <div class="field">
+          <div class="field" title="Guadagno/perdita attuale % visibile oggi su Trade Republic (cambia il capitale di partenza)">
             <label for="projCurrentReturn">Rendimento attuale TR (%)</label>
             <input id="projCurrentReturn" class="input mono" type="number" min="-95" max="500" step="0.1" value="0" placeholder="es. 6.4" />
           </div>
-          <div class="field">
+          <div class="field" title="Rendimento medio annuo ipotizzato da oggi in avanti (composto ogni mese)">
             <label for="projExpectedReturn">Rendimento annuo atteso (%)</label>
             <input id="projExpectedReturn" class="input mono" type="number" min="-95" max="100" step="0.1" value="0" placeholder="es. -5 o 7" />
           </div>
@@ -307,6 +307,10 @@
               <button type="button" class="active" data-detail-trend="spending">Trend Spese</button>
               <button type="button" data-detail-trend="income">Trend Entrate</button>
               <button type="button" data-detail-trend="balance">Trend Saldo</button>
+            </div>
+            <div id="detailTrendTypeToggle" class="segmented compact" role="group" aria-label="Stile grafico trend">
+              <button type="button" class="active" data-detail-trend-type="bar">Barre</button>
+              <button type="button" data-detail-trend-type="line">Linea</button>
             </div>
           </div>
           <p id="detailTrendMeta" class="detail-trend-meta"></p>
@@ -462,9 +466,10 @@
           <button id="stopAIBtn" class="btn btn-danger btn-sm" type="button" style="display:none;">Ferma</button>
           <button id="regenReportBtn" class="btn btn-secondary" type="button">Report Settimanale</button>
           <button id="genMonthlyReportBtn" class="btn btn-secondary" type="button">Report Mensile</button>
-          <button id="reclassifyBtn" class="btn btn-secondary" type="button">Ricategorizza storico (17 cat.)</button>
+          <button id="reclassifyBtn" class="btn btn-secondary" type="button">Ricategorizza storico (18 cat.)</button>
+          <button id="refineAltroBtn" class="btn btn-secondary" type="button">Migliora “Altro” con Google Search</button>
         </div>
-        <p class="helper-text" style="margin:8px 0 0;">“Ricategorizza storico” applica le 17 nuove categorie (accorpando Casa + Bollette in Casa), aggiorna i movimenti Partner, conserva le modifiche manuali e rimanda all’AI solo le voci sconosciute.</p>
+        <p class="helper-text" style="margin:8px 0 0;">“Ricategorizza storico” applica le 18 categorie (Casa unificata, <strong>Regali</strong> e <strong>Altro</strong> separati), riallinea i movimenti Partner e conserva le modifiche manuali. L’AI usa Google Search per identificare gli esercenti locali sconosciuti.</p>
         <div class="ai-progress-wrap">
           <div class="ai-progress-meta">
             <span id="aiProgressLabel">Categorizzazione spese: —</span>

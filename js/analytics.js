@@ -10,7 +10,11 @@ import {
 } from './utils.js';
 
 function normalizeDesc(s) {
-  return String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  let out = String(s || '');
+  try {
+    out = out.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  } catch (_) {}
+  return out.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
 function getCustomCategoriesFromConfig(configMap) {
@@ -428,10 +432,112 @@ function computeCategoryTrendsAndMonthlyAlerts(sortedAll, lastDate, revFactor) {
   };
 }
 
+function computeCategoryFutureEstimates(sortedAll, lastDate) {
+  const byMonthCat50 = {};
+  const byMonthCat100 = {};
+  const catMeta = {};
+  const allMonthsSet = new Set();
+
+  sortedAll.forEach((t) => {
+    if (t.Tipo !== 'Uscita') return;
+    const cat = String(t.Categoria || 'Altro').trim();
+    if (!cat || cat === 'Altro') return;
+    const ym = String(t.Data || '').slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(ym)) return;
+    allMonthsSet.add(ym);
+    const amt100 = Math.abs(t.Importo_Netto);
+    const amt50 = amt100 * (t.Conto === 'Revolut' ? 0.5 : 1.0);
+    if (!byMonthCat50[ym]) byMonthCat50[ym] = {};
+    if (!byMonthCat100[ym]) byMonthCat100[ym] = {};
+    byMonthCat50[ym][cat] = round2((byMonthCat50[ym][cat] || 0) + amt50);
+    byMonthCat100[ym][cat] = round2((byMonthCat100[ym][cat] || 0) + amt100);
+    if (!catMeta[cat]) {
+      catMeta[cat] = { count: 0, lastDate: t.Data, accounts: {}, merchants: {} };
+    }
+    catMeta[cat].count++;
+    if (t.Data > catMeta[cat].lastDate) catMeta[cat].lastDate = t.Data;
+    catMeta[cat].accounts[t.Conto] = (catMeta[cat].accounts[t.Conto] || 0) + 1;
+  });
+
+  const lastDay = Number(String(lastDate || '').slice(8, 10)) || 1;
+  const lastCompleteMonth = lastDay >= 25
+    ? lastDate.slice(0, 7)
+    : addMonthsIso(`${lastDate.slice(0, 7)}-01`, -1).slice(0, 7);
+
+  const sortedAllMonths = Array.from(allMonthsSet).sort();
+  const earliestYm = sortedAllMonths.length > 0 ? sortedAllMonths[0] : lastCompleteMonth;
+  let windowMonths = [];
+  let cur = lastCompleteMonth;
+  for (let i = 0; i < 6; i++) {
+    if (cur < earliestYm) break;
+    windowMonths.unshift(cur);
+    cur = addMonthsIso(`${cur}-01`, -1).slice(0, 7);
+  }
+  if (windowMonths.length < 3) {
+    windowMonths = sortedAllMonths.slice(-6);
+  }
+  if (windowMonths.length === 0) return [];
+
+  const winSet = new Set(windowMonths);
+  sortedAll.forEach((t) => {
+    if (t.Tipo !== 'Uscita') return;
+    const cat = String(t.Categoria || 'Altro').trim();
+    if (!catMeta[cat] || !winSet.has(String(t.Data || '').slice(0, 7))) return;
+    const mName = String(t.Descrizione || '').trim().slice(0, 28);
+    if (mName) {
+      catMeta[cat].merchants[mName] = (catMeta[cat].merchants[mName] || 0) + 1;
+    }
+  });
+
+  const nextMonthDate = addMonthsIso(`${String(lastDate || todayIso()).slice(0, 7)}-01`, 1);
+  const minActiveMonths = windowMonths.length >= 4 ? 3 : Math.max(2, windowMonths.length - 1);
+  const results = [];
+
+  Object.keys(catMeta).forEach((cat) => {
+    const vals50 = windowMonths.map((ym) => (byMonthCat50[ym] && byMonthCat50[ym][cat]) || 0);
+    const vals100 = windowMonths.map((ym) => (byMonthCat100[ym] && byMonthCat100[ym][cat]) || 0);
+    const monthsActive = vals100.filter((v) => v > 0).length;
+    if (monthsActive < minActiveMonths) return;
+
+    const med50 = round2(median(vals50));
+    const med100 = round2(median(vals100));
+    if (med100 < 15) return;
+
+    const meta = catMeta[cat];
+    const accKeys = Object.keys(meta.accounts).sort((a, b) => meta.accounts[b] - meta.accounts[a]);
+    const topMerchants = Object.keys(meta.merchants)
+      .sort((a, b) => meta.merchants[b] - meta.merchants[a])
+      .slice(0, 3);
+
+    results.push({
+      patternKey: `cat:${normalizeDesc(cat)}`,
+      titolo: cat,
+      isCategoryEstimate: true,
+      account: accKeys.length === 1 ? accKeys[0] : 'Tutti',
+      category: cat,
+      rawMedianAmount: med100,
+      medianAmount50: med50,
+      medianAmount100: med100,
+      count: meta.count,
+      monthsCount: monthsActive,
+      windowMonths: windowMonths.length,
+      topMerchants,
+      ricorrenza: 'mensile',
+      lastDate: meta.lastDate,
+      nextDate: nextMonthDate,
+    });
+  });
+
+  results.sort((a, b) => b.rawMedianAmount - a.rawMedianAmount);
+  return results;
+}
+
 export function computeDashboardFromState(state, mode = 'demo') {
-  const allTx = (state.transactions || []).map((t) => (
-    t.Categoria === 'Casa & Bollette' ? { ...t, Categoria: 'Casa' } : t
-  ));
+  const allTx = (state.transactions || []).map((t) => {
+    if (t.Categoria === 'Casa & Bollette') return { ...t, Categoria: 'Casa' };
+    if (t.Categoria === 'Regali & Altro') return { ...t, Categoria: 'Altro' };
+    return t;
+  });
   const configMap = state.config || {};
   const futureExpenses = state.futureExpenses || [];
   const reports = (state.reports || []).map((r) => ({
@@ -617,7 +723,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
           if (t.Costo > 0) {
             const feeScaled = round2(t.Costo * factor);
             totalExpenses = round2(totalExpenses + feeScaled);
-            catMap['Regali & Altro'] = round2((catMap['Regali & Altro'] || 0) + feeScaled);
+            catMap['Altro'] = round2((catMap['Altro'] || 0) + feeScaled);
             accountStats[t.Conto].expenses = round2(accountStats[t.Conto].expenses + feeScaled);
             accountStats.all.expenses = round2(accountStats.all.expenses + feeScaled);
             m.expenses = round2(m.expenses + feeScaled);
@@ -925,18 +1031,43 @@ export function computeDashboardFromState(state, mode = 'demo') {
     };
   };
 
-  // Stime future ricorrenti non ancora confermate né scartate
+  // Stime future: categorie mensili aggregate + spese ricorrenti annuali (es. assicurazione/bollo)
   const dismissedSet = new Set(parseJsonArrayConfig(configMap.stime_scartate).map((x) => normalizeDesc(x)));
   const confirmedPatterns = new Set(
     futureExpenses
       .filter((f) => f.stato !== 'Scartata')
       .map((f) => normalizeDesc(f.patternMatch || f.titolo))
+      .filter(Boolean)
   );
-  const predictedFutureExpenses = recurringInfo.patterns.filter((p) => {
-    if (dismissedSet.has(p.patternKey)) return false;
-    if (confirmedPatterns.has(p.patternKey)) return false;
+  const categoryEstimates = computeCategoryFutureEstimates(sortedAll, lastDate);
+  const annualPatterns = recurringInfo.patterns
+    .filter((p) => p.ricorrenza === 'annuale')
+    .map((p) => ({
+      patternKey: p.patternKey,
+      titolo: p.titolo,
+      isCategoryEstimate: false,
+      account: p.account,
+      category: p.category,
+      rawMedianAmount: p.rawMedianAmount,
+      medianAmount50: p.medianAmount50,
+      medianAmount100: p.medianAmount100,
+      count: p.count,
+      monthsCount: p.monthsCount,
+      windowMonths: 12,
+      topMerchants: [],
+      ricorrenza: p.ricorrenza,
+      lastDate: p.lastDate,
+      nextDate: p.nextDate,
+    }));
+  const predictedFutureExpenses = [...categoryEstimates, ...annualPatterns].filter((p) => {
+    const pk = normalizeDesc(p.patternKey);
+    if (dismissedSet.has(pk)) return false;
+    if (p.isCategoryEstimate) {
+      return !confirmedPatterns.has(pk);
+    }
+    if (confirmedPatterns.has(pk)) return false;
     for (const cp of confirmedPatterns) {
-      if (cp && (p.patternKey.includes(cp) || cp.includes(p.patternKey))) return false;
+      if (cp && (pk.includes(cp) || cp.includes(pk))) return false;
     }
     return true;
   });
@@ -1019,7 +1150,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
 }
 
 export function computeAccountDetail(state, { startDate, endDate, account = 'all', shareMode = '50', category = 'all' } = {}) {
-  const allTx = (state.transactions || []).map((t) => (t.Categoria === 'Casa & Bollette' ? { ...t, Categoria: 'Casa' } : t));
+  const allTx = (state.transactions || []).map((t) => (t.Categoria === 'Casa & Bollette' ? { ...t, Categoria: 'Casa' } : (t.Categoria === 'Regali & Altro' ? { ...t, Categoria: 'Altro' } : t)));
   const configMap = state.config || {};
   const cashInit = round2(Number(configMap.contanti_iniziali || 0));
   const sortedAll = allTx.sort((a, b) => String(a.Timestamp || a.Data).localeCompare(String(b.Timestamp || b.Data)));
@@ -1223,7 +1354,7 @@ export function computeAccountDetail(state, { startDate, endDate, account = 'all
     let effCat = t.Categoria;
     if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'Contanti' && t.Costo > 0) {
       effAmt = round2(t.Costo * factor);
-      effCat = 'Regali & Altro';
+      effCat = 'Altro';
     } else if (t.Tipo === 'Uscita') {
       effAmt = round2(Math.abs(t.Importo_Netto) * factor);
     } else {
@@ -1341,7 +1472,7 @@ export function computeFutureProjection(projBase, futureExpenses, horizonMonths,
 
     const ric = String(exp.ricorrenza || 'singola').toLowerCase();
     // Le stime automatiche mensili/bimestrali sono già dentro la media spese storiche (evitiamo doppio conteggio)
-    if (exp.origine === 'Stima_Auto' && (ric === 'mensile' || ric === 'bimestrale')) {
+    if ((exp.origine === 'Stima_Auto' || exp.origine === 'Stima_Categoria') && (ric === 'mensile' || ric === 'bimestrale')) {
       includedInAvg.push({ titolo: exp.titolo, importo: amt, ricorrenza: ric });
       return;
     }
