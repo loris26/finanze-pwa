@@ -1,4 +1,4 @@
-import { STORAGE_KEYS, CATEGORIES_IN } from './constants.js';
+import { STORAGE_KEYS, CATEGORIES_IN, LEGACY_CATEGORY_MAP } from './constants.js';
 import { createInitialDemoState } from './demo-data.js';
 import { computeDashboardFromState, computeAccountDetail } from './analytics.js';
 import { round2, todayIso, addDaysIso, addMonthsIso } from './utils.js';
@@ -46,10 +46,43 @@ function addDemoTokenUsage(state, source, inputTokens, outputTokens) {
   return { usage, delta };
 }
 
+function migrateDemoState(state) {
+  let dirty = false;
+  if (state && Array.isArray(state.transactions)) {
+    state.transactions.forEach((tx) => {
+      if (tx && LEGACY_CATEGORY_MAP[tx.Categoria]) {
+        tx.Categoria = LEGACY_CATEGORY_MAP[tx.Categoria];
+        dirty = true;
+      }
+    });
+  }
+  if (state && Array.isArray(state.rules)) {
+    state.rules.forEach((r) => {
+      if (r && LEGACY_CATEGORY_MAP[r.categoria]) {
+        r.categoria = LEGACY_CATEGORY_MAP[r.categoria];
+        dirty = true;
+      }
+    });
+  }
+  if (state && state.config) {
+    if (state.config.pac_mensile_prospetto === undefined) { state.config.pac_mensile_prospetto = '200'; dirty = true; }
+    if (state.config.stipendio_prospetto === undefined) { state.config.stipendio_prospetto = ''; dirty = true; }
+    if (state.config.pac_rendimento_attuale_pct === undefined) { state.config.pac_rendimento_attuale_pct = '0'; dirty = true; }
+    if (state.config.pac_rendimento_atteso_pct === undefined) { state.config.pac_rendimento_atteso_pct = '0'; dirty = true; }
+  }
+  if (state && Array.isArray(state.reports)) {
+    state.reports.forEach((r) => {
+      if (r && !r.tipoReport) { r.tipoReport = 'settimanale'; dirty = true; }
+    });
+  }
+  if (dirty) saveDemoState(state);
+  return state;
+}
+
 function loadDemoState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.DEMO_STATE);
-    if (raw) return JSON.parse(raw);
+    if (raw) return migrateDemoState(JSON.parse(raw));
   } catch (_) {}
   const fresh = createInitialDemoState();
   saveDemoState(fresh);
@@ -236,10 +269,11 @@ export async function generateWeeklyReport(settings) {
     const view = dash.views['50']['3m'];
     const rep = {
       id: `REP_DEMO_${Date.now()}`,
+      tipoReport: 'settimanale',
       dataGenerazione: `${todayIso()} ${new Date().toTimeString().slice(0, 8)}`,
       periodoDa: dash.meta.lastDate,
       periodoA: dash.meta.lastDate,
-      riepilogo: `Report rigenerato in modalità Demo: patrimonio netto personale ${view.kpis.netWorth.toFixed(0)}€, savings rate ${view.kpis.savingsRate.toFixed(1)}% e runway di ${view.kpis.runwayMonths.toFixed(1)} mesi.`,
+      riepilogo: `Report settimanale rigenerato in Demo: patrimonio netto personale ${view.kpis.netWorth.toFixed(0)}€, savings rate ${view.kpis.savingsRate.toFixed(1)}% e runway di ${view.kpis.runwayMonths.toFixed(1)} mesi.`,
       consigli: [
         'Controlla le categorie con variazioni positive negli ultimi 7 giorni.',
         'Mantieni regolare il versamento settimanale sul PAC.',
@@ -251,6 +285,63 @@ export async function generateWeeklyReport(settings) {
     return { report: rep, dashboard: computeDashboardFromState(state, 'demo') };
   }
   return callBackendPost(settings, 'generateWeeklyReport');
+}
+
+export async function generateMonthlyReport(settings, payload = {}) {
+  if (settings.mode !== 'live') {
+    const state = loadDemoState();
+    addDemoTokenUsage(state, 'report', 580, 240);
+    const dash = computeDashboardFromState(state, 'demo');
+    const v12 = dash.views['50']['12m'];
+    const ct = v12.categoryTrends || { lastCompleteMonth: '', monthlyAlerts: [], window6m: [], window12m: [] };
+    const ym = payload.month || ct.lastCompleteMonth || dash.meta.lastDate.slice(0, 7);
+    const topUp = (ct.window6m || []).find((t) => t.direction === 'up');
+    const topDown = (ct.window6m || []).find((t) => t.direction === 'down');
+    const rep = {
+      id: `REPM_DEMO_${Date.now()}`,
+      tipoReport: 'mensile',
+      dataGenerazione: `${todayIso()} ${new Date().toTimeString().slice(0, 8)}`,
+      periodoDa: `${ym}-01`,
+      periodoA: `${ym}-28`,
+      riepilogo: `Report mensile ${ym} (Demo, vista 50%): patrimonio netto ${v12.kpis.netWorth.toFixed(0)}€, savings rate ${v12.kpis.savingsRate.toFixed(1)}%. ${topUp ? `${topUp.category} mostra una tendenza in aumento su 6 mesi (+${Math.round(topUp.deltaPct)}%).` : 'Spese bilanciate rispetto ai mesi precedenti.'}${topDown ? ` ${topDown.category} è invece in calo (${Math.round(topDown.deltaPct)}%).` : ''}`,
+      consigli: [
+        topUp ? `Rivedi il budget mensile per ${topUp.category}.` : 'Mantieni l’attuale disciplina di spesa mensile.',
+        'Aggiorna manualmente il rendimento attuale da Trade Republic nel Prospetto Futuro.',
+        'Controlla le spese ricorrenti in Cash & Future prima del mese prossimo.',
+      ],
+      alertAi: [...(ct.monthlyAlerts || []).slice(0, 2), ...(ct.window6m || []).slice(0, 2)].map((a) => a.message),
+    };
+    state.reports.unshift(rep);
+    saveDemoState(state);
+    return { report: rep, dashboard: computeDashboardFromState(state, 'demo') };
+  }
+  return callBackendPost(settings, 'generateMonthlyReport', payload);
+}
+
+export async function reclassifyTransactions(settings, payload = {}) {
+  if (settings.mode !== 'live') {
+    const state = loadDemoState();
+    let migrated = 0;
+    state.transactions.forEach((tx) => {
+      if (LEGACY_CATEGORY_MAP[tx.Categoria]) {
+        tx.Categoria = LEGACY_CATEGORY_MAP[tx.Categoria];
+        migrated++;
+      }
+    });
+    state.rules.forEach((r) => {
+      if (LEGACY_CATEGORY_MAP[r.categoria]) r.categoria = LEGACY_CATEGORY_MAP[r.categoria];
+    });
+    saveDemoState(state);
+    return {
+      ok: true,
+      partnerFixed: 0,
+      reclassifiedByRules: migrated,
+      queuedForAI: state.transactions.filter((t) => t.Fonte_Categoria === 'Da_Categorizzare' && t.Importo_Netto < 0).length,
+      manualMigrated: 0,
+      dashboard: computeDashboardFromState(state, 'demo'),
+    };
+  }
+  return callBackendPost(settings, 'reclassifyTransactions', payload);
 }
 
 export async function sendAiChat(settings, { message, history = [], shareMode = '50' } = {}) {
@@ -273,7 +364,7 @@ export async function sendAiChat(settings, { message, history = [], shareMode = 
     } else if (q.includes('prospett') || q.includes('futur') || q.includes('pac') || q.includes('203')) {
       reply = `Stima sintetica (Demo, vista ${mode}%):\n• Entrate medie mensili: ${pb.avgMonthlyIncome.toFixed(0)}€\n• Spese medie mensili: ${pb.avgMonthlyExpenses.toFixed(0)}€\n• Versamento PAC medio: ${pb.pacMonthly.toFixed(0)}€/mese\n• Flusso liquido residuo: ${pb.netLiquidSavingsMonthly.toFixed(0)}€/mese\n• PAC attuale (solo versato): ${pb.pacCurrent.toFixed(0)}€`;
     } else if (q.includes('consigl') || q.includes('budget') || q.includes('risparm')) {
-      reply = `Analisi budget Demo (vista ${mode}%):\n• Savings Rate (${mode === '100' ? 'Coppia, incl. Partner' : 'personale 50%'}): ${v.kpis.savingsRate.toFixed(1)}%\n• Autonomia liquidità: ${v.kpis.runwayMonths.toFixed(1)} mesi\n• Top categorie uscite (12M):\n${topCats}\n\nSuggerimento: prova a fissare un tetto settimanale su Bar & Ristoranti e Shopping Online.`;
+      reply = `Analisi budget Demo (vista ${mode}%):\n• Savings Rate (${mode === '100' ? 'Coppia, incl. Partner' : 'personale 50%'}): ${v.kpis.savingsRate.toFixed(1)}%\n• Autonomia liquidità: ${v.kpis.runwayMonths.toFixed(1)} mesi\n• Top categorie uscite (12M):\n${topCats}\n\nSuggerimento: prova a fissare un tetto settimanale su Bar & Caffè, Ristoranti & Delivery e Shopping & Tech.`;
     } else {
       reply = `Risposta Demo (vista ${mode}%, ultimi 12 mesi):\n• Patrimonio Netto: ${v.kpis.netWorth.toFixed(0)}€ (Liquidità ${v.kpis.liquidity.toFixed(0)}€ + PAC versato ${dash.silosBase.pac.toFixed(0)}€)\n• Spese nette totali: ${v.kpis.netExpenses.toFixed(0)}€ (BBVA ${v.accountDetails.BBVA.netExpenses.toFixed(0)}€, Revolut ${v.accountDetails.Revolut.netExpenses.toFixed(0)}€, Contanti ${v.accountDetails.Contanti.netExpenses.toFixed(0)}€)\n• Categorie principali:\n${topCats}\n\nCollega Google Apps Script + GEMINI_API_KEY per interrogare i tuoi movimenti reali con Gemini.`;
     }
@@ -601,7 +692,7 @@ export async function reconcileFutureExpenses(settings, autoDeleteManual = false
 export async function saveConfigValues(settings, payload) {
   if (settings.mode !== 'live') {
     const state = loadDemoState();
-    ['pac_capitale_iniziale', 'contanti_iniziali', 'override_saldo_bbva', 'override_saldo_revolut'].forEach((k) => {
+    ['pac_capitale_iniziale', 'contanti_iniziali', 'override_saldo_bbva', 'override_saldo_revolut', 'pac_mensile_prospetto', 'stipendio_prospetto', 'pac_rendimento_attuale_pct', 'pac_rendimento_atteso_pct'].forEach((k) => {
       if (Object.prototype.hasOwnProperty.call(payload, k)) {
         state.config[k] = payload[k] === '' ? '' : String(payload[k]);
       }

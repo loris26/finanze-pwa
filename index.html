@@ -90,6 +90,7 @@
 
   <!-- Main -->
   <main class="app-main">
+    <div id="backendVersionBanner" class="backend-banner" style="display:none;" role="status"></div>
     <!-- VISTA 1: SILOS & FLUSSI -->
     <section id="view-silos" class="view-panel active" aria-label="Silos e Flussi">
       <div class="card">
@@ -173,14 +174,16 @@
         <div class="card-header">
           <div>
             <h2 class="card-title">Alert Automatici &amp; AI Coach</h2>
-            <p class="card-subtitle">Alert depurati da spese ricorrenti (affitto/Casa), report settimanale e chat sui dati</p>
+            <p class="card-subtitle">Alert settimanali e mensili (depurati da affitto/Casa), trend 6–12M e chat AI</p>
           </div>
-          <div class="segmented compact" role="group" aria-label="Modalità AI Coach">
-            <button id="coachReportTabBtn" type="button" class="active" data-coach-tab="report">Report Settimanale</button>
+          <div class="segmented compact wrap-pills" role="group" aria-label="Modalità AI Coach">
+            <button id="coachWeeklyTabBtn" type="button" class="active" data-coach-tab="weekly">Settimanale</button>
+            <button id="coachMonthlyTabBtn" type="button" data-coach-tab="monthly">Mensile</button>
             <button id="coachChatTabBtn" type="button" data-coach-tab="chat">Chat AI</button>
           </div>
         </div>
         <div id="alertsContainer"></div>
+        <div id="categoryTrendsSection" class="trend-alerts-box"></div>
         <div id="aiCoachBox" class="ai-coach-box"></div>
         <div id="aiChatBox" class="ai-chat-box" style="display:none;">
           <div class="quick-prompts">
@@ -209,19 +212,49 @@
             <button type="button" data-horizon="36">36M</button>
           </div>
         </div>
-        <div class="proj-controls-row">
+        <div class="proj-controls-grid">
           <div class="field">
             <label for="projTargetYear">Anno obiettivo (opz.)</label>
             <input id="projTargetYear" class="input mono" type="number" min="2027" max="2075" step="1" placeholder="es. 2037" />
           </div>
           <div class="field">
-            <label for="projExpectedReturn">Rendimento annuo atteso PAC (%)</label>
+            <label for="projPacMonthly">PAC mensile prospetto (€)</label>
+            <input id="projPacMonthly" class="input mono" type="number" min="0" step="10" value="200" placeholder="200" />
+          </div>
+          <div class="field">
+            <label for="projIncomeOverride">Stipendio / Entrate (€/mese)</label>
+            <input id="projIncomeOverride" class="input mono" type="number" min="0" step="10" placeholder="Automatico" />
+          </div>
+          <div class="field">
+            <label for="projCurrentReturn">Rendimento attuale TR (%)</label>
+            <input id="projCurrentReturn" class="input mono" type="number" min="-95" max="500" step="0.1" value="0" placeholder="es. 6.4" />
+          </div>
+          <div class="field">
+            <label for="projExpectedReturn">Rendimento annuo atteso (%)</label>
             <input id="projExpectedReturn" class="input mono" type="number" min="-95" max="100" step="0.1" value="0" placeholder="es. -5 o 7" />
+          </div>
+        </div>
+        <div id="projTrValueNote" class="helper-text" style="margin-top:8px;"></div>
+        <div class="proj-actions-row">
+          <button id="saveProjParamsBtn" class="btn btn-primary btn-sm" type="button">Salva parametri</button>
+          <button id="resetProjIncomeBtn" class="btn btn-secondary btn-sm" type="button">Stipendio auto</button>
+        </div>
+        <div id="projPacHistoryBar" class="proj-pac-history">
+          <div class="proj-pac-history-left">
+            <label for="projPacAvgSelect">Media PAC storica</label>
+            <select id="projPacAvgSelect" class="select select-sm"></select>
+          </div>
+          <div class="proj-pac-history-right">
+            <strong id="projPacAvgValue" class="mono">—</strong>
+            <button id="applyPacAvgBtn" class="btn btn-secondary btn-sm" type="button">Usa media</button>
           </div>
         </div>
         <div id="projectionGrid" class="projection-grid"></div>
         <div id="projectionFormula" class="proj-formula"></div>
         <div id="projectionMatched" style="margin-top:8px;"></div>
+        <div id="projFutureLinkRow" class="proj-future-link-row">
+          <button id="goToFutureExpensesBtn" class="btn btn-secondary btn-sm" type="button">Vedi spese future &amp; stime</button>
+        </div>
       </div>
 
       <div class="card">
@@ -285,11 +318,19 @@
           <span class="detail-hint">Tocca una categoria per trend e tutti i movimenti</span>
         </div>
         <div id="detailCategoryList" class="cat-list"></div>
-        <h3 style="margin:18px 0 10px;font-size:13px;color:var(--text-secondary);">Top spese del periodo</h3>
-        <div id="detailTopExpenses" class="tx-list"></div>
+        <div id="detailTopSection">
+          <h3 style="margin:18px 0 10px;font-size:13px;color:var(--text-secondary);">Top spese del periodo</h3>
+          <div id="detailTopExpenses" class="tx-list"></div>
+        </div>
         <div id="detailTxSection" class="detail-section-head" style="margin-top:18px;">
           <h3>Movimenti filtrati (<span id="detailTxCountLabel">0</span>)</h3>
-          <button type="button" id="clearDetailCatBtn" class="btn btn-secondary btn-sm" style="display:none;">✕ Tutte le categorie</button>
+          <div class="detail-tx-controls">
+            <div class="segmented compact" role="group" aria-label="Ordina movimenti">
+              <button type="button" class="active" data-detail-sort="date">Data ↓</button>
+              <button type="button" data-detail-sort="amount">Importo ↓</button>
+            </div>
+            <button type="button" id="clearDetailCatBtn" class="btn btn-secondary btn-sm" style="display:none;">✕ Tutte le categorie</button>
+          </div>
         </div>
         <div id="detailTxList" class="tx-list"></div>
       </div>
@@ -419,8 +460,11 @@
           <button id="syncDriveBtn" class="btn btn-primary" type="button">Sincronizza da Drive</button>
           <button id="categorizeAIBtn" class="btn btn-secondary" type="button">Categorizza residui AI</button>
           <button id="stopAIBtn" class="btn btn-danger btn-sm" type="button" style="display:none;">Ferma</button>
-          <button id="regenReportBtn" class="btn btn-secondary" type="button">Rigenera Report AI</button>
+          <button id="regenReportBtn" class="btn btn-secondary" type="button">Report Settimanale</button>
+          <button id="genMonthlyReportBtn" class="btn btn-secondary" type="button">Report Mensile</button>
+          <button id="reclassifyBtn" class="btn btn-secondary" type="button">Ricategorizza storico (17 cat.)</button>
         </div>
+        <p class="helper-text" style="margin:8px 0 0;">“Ricategorizza storico” applica le 17 nuove categorie (accorpando Casa + Bollette in Casa), aggiorna i movimenti Partner, conserva le modifiche manuali e rimanda all’AI solo le voci sconosciute.</p>
         <div class="ai-progress-wrap">
           <div class="ai-progress-meta">
             <span id="aiProgressLabel">Categorizzazione spese: —</span>
@@ -495,7 +539,8 @@
           <line x1="12" y1="8" x2="12" y2="16"></line>
           <line x1="8" y1="12" x2="16" y2="12"></line>
         </svg>
-        <span>Quick-Add</span>
+        <span>Cash &amp; Future</span>
+        <span id="navFutureDot" class="nav-dot" style="display:none;">0</span>
       </button>
       <button class="nav-btn" type="button" data-tab="sync" id="nav-sync">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">

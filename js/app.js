@@ -2,6 +2,7 @@ import {
   CATEGORIES_IN,
   CATEGORIES_INTERNAL,
   CATEGORIES_OUT,
+  REQUIRED_BACKEND_VERSION,
   SILO_META,
   getCategoryColor,
 } from './constants.js';
@@ -32,8 +33,10 @@ import {
   fetchAccountDetail,
   fetchDashboard,
   fetchTransactions,
+  generateMonthlyReport,
   generateWeeklyReport,
   pingBackend,
+  reclassifyTransactions,
   reconcileCashBalance,
   reconcileFutureExpenses,
   resetDemoState,
@@ -58,7 +61,8 @@ const state = {
   settings: loadSettings(),
   ui: loadUiPrefs(),
   dashboard: null,
-  reportIndex: 0,
+  reportIndexWeekly: 0,
+  reportIndexMonthly: 0,
   cashDirection: 'Uscita',
   reviewItems: [],
   reviewTotal: 0,
@@ -70,7 +74,15 @@ const state = {
   detailResult: null,
   detailSeq: 0,
   detailLoading: false,
+  detailFetchedOnce: false,
   scrollToDetailTx: false,
+  projDraftInitialized: false,
+  projDraft: {
+    pacMonthly: 200,
+    incomeOverride: '',
+    currentReturnPct: 0,
+    expectedReturnPct: 0,
+  },
   chatHistory: [],
   chatSending: false,
   aiLoopRunning: false,
@@ -183,6 +195,30 @@ function renderTokenUsageBar(tokenUsageOverride) {
   }
 }
 
+function isVersionOlder(actual, required) {
+  const parse = (v) => String(v || '0.0.0').split('.').map((n) => parseInt(n, 10) || 0);
+  const a = parse(actual);
+  const r = parse(required);
+  for (let i = 0; i < 3; i++) {
+    if ((a[i] || 0) < (r[i] || 0)) return true;
+    if ((a[i] || 0) > (r[i] || 0)) return false;
+  }
+  return false;
+}
+
+function renderBackendVersionBanner() {
+  const el = document.getElementById('backendVersionBanner');
+  if (!el) return;
+  const dash = state.dashboard;
+  const isLive = state.settings.mode === 'live' && dash && dash.meta.mode === 'live';
+  if (!isLive || !isVersionOlder(dash.meta.version, REQUIRED_BACKEND_VERSION)) {
+    el.style.display = 'none';
+    return;
+  }
+  el.style.display = 'block';
+  el.innerHTML = `⚠️ Backend Apps Script non aggiornato (v${escapeHtml(dash.meta.version || 'vecchia')} vs v${escapeHtml(REQUIRED_BACKEND_VERSION)}). Per attivare <strong>Trend</strong>, <strong>Partner</strong>, <strong>Report Mensile</strong> e <strong>17 categorie</strong>: incolla il nuovo <code>backend/Code.gs</code>, salva e fai <strong>Esegui il deployment → Gestisci deployment → Modifica → Nuova versione → Esegui deployment</strong>, poi ricarica l’app.`;
+}
+
 function renderHeader() {
   const dash = state.dashboard;
   const view = currentView();
@@ -213,6 +249,17 @@ function renderHeader() {
       dot.style.display = 'none';
     }
   }
+  const futDot = document.getElementById('navFutureDot');
+  if (futDot && dash) {
+    const pCnt = (dash.predictedFutureExpenses || []).length;
+    if (pCnt > 0) {
+      futDot.style.display = 'inline-flex';
+      futDot.textContent = pCnt > 99 ? '99+' : String(pCnt);
+    } else {
+      futDot.style.display = 'none';
+    }
+  }
+  renderBackendVersionBanner();
   renderTokenUsageBar();
 }
 
@@ -333,7 +380,10 @@ function renderIncomeSection(view) {
   const listEl = document.getElementById('incomeListEl');
   if (listEl) {
     if (filtered.length === 0) {
-      listEl.innerHTML = '<div class="empty-state">Nessuna entrata corrisponde al filtro selezionato.</div>';
+      const extraHint = filter === 'partner'
+        ? '<br/><small style="color:var(--text-muted);">Verifica le Script Properties <code>PARTNER_CARD_LAST4</code> / <code>PARTNER_NAME_MATCH</code> su Apps Script e assicurati di aver pubblicato la <strong>Nuova versione</strong> di <code>Code.gs</code> (poi premi “Ricategorizza storico” in Sync).</small>'
+        : '';
+      listEl.innerHTML = `<div class="empty-state">Nessuna entrata corrisponde al filtro selezionato.${extraHint}</div>`;
     } else {
       listEl.innerHTML = filtered.slice(0, 60).map((it) => {
         const extraTag = it.isSalary && it.extraPart > 0
@@ -541,10 +591,15 @@ function populateDetailFilterControls() {
 
   const catSel = document.getElementById('detailCategorySelect');
   if (catSel) {
-    const outCats = activeOutCategories();
+    const seen = new Set(activeOutCategories());
+    if (state.detailResult && Array.isArray(state.detailResult.categories)) {
+      state.detailResult.categories.forEach((c) => { if (c && c.name) seen.add(c.name); });
+    }
     const cur = state.ui.detailCategory || 'all';
+    if (cur !== 'all') seen.add(cur);
+    const allOpts = Array.from(seen);
     catSel.innerHTML = `<option value="all"${cur === 'all' ? ' selected' : ''}>Tutte le categorie</option>` +
-      outCats.map((c) => `<option value="${escapeHtml(c)}"${cur === c ? ' selected' : ''}>${escapeHtml(c)}</option>`).join('');
+      allOpts.map((c) => `<option value="${escapeHtml(c)}"${cur === c ? ' selected' : ''}>${escapeHtml(c)}</option>`).join('');
   }
 }
 
@@ -649,6 +704,14 @@ function renderDetailSection() {
   const clearCatBtn = document.getElementById('clearDetailCatBtn');
   if (clearCatBtn) clearCatBtn.style.display = activeCat !== 'all' ? '' : 'none';
 
+  const topSection = document.getElementById('detailTopSection');
+  if (topSection) topSection.style.display = activeCat === 'all' ? '' : 'none';
+
+  const sortMode = state.ui.detailTxSort === 'amount' ? 'amount' : 'date';
+  document.querySelectorAll('[data-detail-sort]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.detailSort === sortMode);
+  });
+
   const detTop = document.getElementById('detailTopExpenses');
   if (detTop) {
     if (!topExpenses || topExpenses.length === 0) {
@@ -686,7 +749,12 @@ function renderDetailSection() {
     } else if (!txRows || txRows.length === 0) {
       txListEl.innerHTML = '<div class="empty-state">Nessun movimento di spesa in questo intervallo.</div>';
     } else {
-      txListEl.innerHTML = txRows.map((e) => `
+      const sortedRows = txRows.slice().sort((a, b) => (
+        state.ui.detailTxSort === 'amount'
+          ? (b.amount - a.amount) || b.date.localeCompare(a.date)
+          : b.date.localeCompare(a.date) || (b.amount - a.amount)
+      ));
+      txListEl.innerHTML = sortedRows.map((e) => `
         <div class="tx-row">
           <div class="tx-main">
             <div class="tx-desc">${escapeHtml(e.desc)}</div>
@@ -724,6 +792,7 @@ async function loadDetailAccountData() {
   } finally {
     if (seq === state.detailSeq) {
       state.detailLoading = false;
+      state.detailFetchedOnce = true;
       renderDetailSection();
       if (state.scrollToDetailTx) {
         state.scrollToDetailTx = false;
@@ -746,7 +815,13 @@ function renderDetailTrendChartSection(det) {
   const metaEl = document.getElementById('detailTrendMeta');
   if (!el || state.ui.activeTab !== 'analisi') return;
   if (!det || !det.trends) {
-    if (metaEl) metaEl.textContent = state.detailLoading ? 'Caricamento trend...' : 'Trend non disponibile.';
+    if (metaEl) {
+      if (!state.detailFetchedOnce || state.detailLoading) {
+        metaEl.textContent = 'Caricamento trend...';
+      } else {
+        metaEl.textContent = 'Trend non disponibile: aggiorna backend/Code.gs su Apps Script (Nuova versione) e ricarica l’app.';
+      }
+    }
     return;
   }
 
@@ -796,9 +871,56 @@ function renderDetailTrendChartSection(det) {
   });
 }
 
+function syncProjDraftFromDashboard() {
+  const dash = state.dashboard;
+  if (!dash) return;
+  const cfg = dash.config || {};
+  const pacSaved = Number(cfg.pac_mensile_prospetto);
+  state.projDraft = {
+    pacMonthly: Number.isFinite(pacSaved) && pacSaved >= 0 ? pacSaved : 200,
+    incomeOverride: (cfg.stipendio_prospetto !== '' && cfg.stipendio_prospetto !== null && cfg.stipendio_prospetto !== undefined)
+      ? String(cfg.stipendio_prospetto)
+      : '',
+    currentReturnPct: Number.isFinite(Number(cfg.pac_rendimento_attuale_pct)) ? Number(cfg.pac_rendimento_attuale_pct) : 0,
+    expectedReturnPct: Number.isFinite(Number(cfg.pac_rendimento_atteso_pct)) ? Number(cfg.pac_rendimento_atteso_pct) : (Number(state.ui.projExpectedReturn) || 0),
+  };
+  state.projDraftInitialized = true;
+}
+
+function populatePacAvgOptions(projBase) {
+  const sel = document.getElementById('projPacAvgSelect');
+  const valEl = document.getElementById('projPacAvgValue');
+  if (!sel || !valEl) return;
+  const dash = state.dashboard;
+  const avgMap = (projBase && projBase.pacAvgByPeriod) || {};
+  const years = (dash && dash.meta && dash.meta.availableYears) || [];
+  const opts = [
+    { key: '3m', label: 'Ultimi 3 mesi' },
+    { key: '6m', label: 'Ultimi 6 mesi' },
+    { key: '12m', label: 'Ultimi 12 mesi' },
+    { key: 'all', label: 'Tutto lo storico' },
+    ...years.map((y) => ({ key: `year:${y}`, label: `Anno ${y}` })),
+  ];
+  const curKey = avgMap[state.ui.pacAvgWindow] ? state.ui.pacAvgWindow : '12m';
+  state.ui.pacAvgWindow = curKey;
+  sel.innerHTML = opts
+    .filter((o) => avgMap[o.key] || o.key === '12m')
+    .map((o) => `<option value="${escapeHtml(o.key)}"${o.key === curKey ? ' selected' : ''}>${escapeHtml(o.label)}</option>`)
+    .join('');
+
+  const info = avgMap[curKey];
+  if (info) {
+    valEl.innerHTML = `${moneySpan(info.monthly)}/mese <small style="color:var(--text-muted);font-weight:400;">(${moneySpan(info.total)} in ${escapeHtml(String(info.months).replace('.', ','))} mesi)</small>`;
+  } else {
+    const fb = Number(projBase.pacMonthlyHistorical12m) || 0;
+    valEl.innerHTML = `${moneySpan(fb)}/mese`;
+  }
+}
+
 function renderProjectionSection() {
   const dash = state.dashboard;
   if (!dash) return;
+  if (!state.projDraftInitialized) syncProjDraftFromDashboard();
 
   const projBase = dash.projectionBase[state.ui.shareMode];
   const refYear = parseInt(String(projBase.referenceDate || todayIso()).slice(0, 4), 10) || 2026;
@@ -814,33 +936,54 @@ function renderProjectionSection() {
   });
 
   const targetEl = document.getElementById('projTargetYear');
-  if (targetEl && document.activeElement !== targetEl) {
-    targetEl.value = useYear ? String(targetYearNum) : '';
+  if (targetEl && document.activeElement !== targetEl) targetEl.value = useYear ? String(targetYearNum) : '';
+
+  const pacEl = document.getElementById('projPacMonthly');
+  if (pacEl && document.activeElement !== pacEl) pacEl.value = String(state.projDraft.pacMonthly);
+
+  const incEl = document.getElementById('projIncomeOverride');
+  if (incEl && document.activeElement !== incEl) {
+    incEl.value = state.projDraft.incomeOverride;
+    incEl.placeholder = `Auto (${Math.round(projBase.avgMonthlyIncome || 0)}€)`;
   }
 
-  const retVal = Number(state.ui.projExpectedReturn);
-  const expectedReturnPct = Number.isFinite(retVal) ? retVal : 0;
+  const curRetEl = document.getElementById('projCurrentReturn');
+  if (curRetEl && document.activeElement !== curRetEl) curRetEl.value = String(state.projDraft.currentReturnPct);
+
+  const expectedReturnPct = Number.isFinite(Number(state.projDraft.expectedReturnPct))
+    ? Number(state.projDraft.expectedReturnPct)
+    : 0;
   const retEl = document.getElementById('projExpectedReturn');
-  if (retEl && document.activeElement !== retEl) {
-    retEl.value = String(expectedReturnPct);
-  }
+  if (retEl && document.activeElement !== retEl) retEl.value = String(expectedReturnPct);
 
-  const proj = computeFutureProjection(projBase, dash.futureExpenses, horizonMonths, expectedReturnPct);
+  populatePacAvgOptions(projBase);
+
+  const overrides = {
+    pacMonthly: state.projDraft.pacMonthly,
+    monthlyIncome: state.projDraft.incomeOverride === '' ? null : Number(state.projDraft.incomeOverride),
+    currentReturnPct: state.projDraft.currentReturnPct,
+  };
+  const proj = computeFutureProjection(projBase, dash.futureExpenses, horizonMonths, expectedReturnPct, overrides);
+
+  const trNote = document.getElementById('projTrValueNote');
+  if (trNote) {
+    trNote.innerHTML = `PAC attuale Trade Republic (rend. manuale <strong>${escapeHtml(formatPct(proj.currentReturnPct, { signed: true }))}</strong>): versato ${moneySpan(proj.pacCurrent)} → valore stimato <strong>${moneySpan(proj.pacCurrentMarketValue)}</strong> (${moneySpan(proj.pacCurrentGain, { signed: true })})`;
+  }
 
   const sub = document.getElementById('projectionSubtitle');
   if (sub) {
     const yrsText = useYear ? `Fino al ${targetYearNum} (${horizonMonths} mesi)` : `${horizonMonths} mesi`;
     sub.textContent = Math.abs(expectedReturnPct) < 1e-6
-      ? `${yrsText} · PAC 0% (solo capitale versato), spese future detratte`
-      : `${yrsText} · PAC con rendimento atteso ${formatPct(expectedReturnPct, { signed: true })}/anno`;
+      ? `${yrsText} · PAC ${formatEur(proj.pacMonthly)}/mese, rendimento futuro 0%`
+      : `${yrsText} · PAC ${formatEur(proj.pacMonthly)}/mese, atteso ${formatPct(expectedReturnPct, { signed: true })}/anno`;
   }
 
   const projGrid = document.getElementById('projectionGrid');
   if (projGrid) {
     const deltaCls = proj.liquidityDeltaPct >= 0 ? 'pos' : 'neg';
-    const yieldNote = Math.abs(proj.expectedReturnPct) < 1e-6
-      ? `+${moneySpan(proj.pacAdded)} solo versati`
-      : `Versato ${moneySpan(proj.pacContributedTotal)} · Rend. ${moneySpan(proj.pacYield, { signed: true })}`;
+    const yieldNote = (Math.abs(proj.expectedReturnPct) < 1e-6 && Math.abs(proj.currentReturnPct) < 1e-6)
+      ? `+${moneySpan(proj.pacAdded)} versati nel periodo`
+      : `Versato ${moneySpan(proj.pacContributedTotal)} · Plus/Minus ${moneySpan(proj.pacYield, { signed: true })}`;
 
     projGrid.innerHTML = `
       <div class="mini-stat">
@@ -863,10 +1006,11 @@ function renderProjectionSection() {
 
   const formulaEl = document.getElementById('projectionFormula');
   if (formulaEl) {
-    const coupleNote = state.ui.shareMode === '100'
-      ? ` · Entrate 100% includono versamenti Partner su Revolut (${formatEur(proj.partnerMonthlyIncome || 0)}/mese)`
+    const incLbl = proj.isCustomIncome ? 'Entrate personalizzate' : 'Entrate medie';
+    const coupleNote = (!proj.isCustomIncome && state.ui.shareMode === '100')
+      ? ` · Entrate 100% includono Partner su Revolut (${formatEur(proj.partnerMonthlyIncome || 0)}/mese)`
       : '';
-    formulaEl.innerHTML = `Formula mensile (ultimi 12M): Entrate medie <strong>${moneySpan(proj.avgMonthlyIncome)}</strong> − Spese medie <strong>${moneySpan(proj.avgMonthlyExpenses)}</strong> − PAC <strong>${moneySpan(proj.pacMonthly)}</strong> = Flusso liquido <strong>${moneySpan(proj.netLiquidSavingsMonthly, { signed: true })}/mese</strong> · Totale stimato (PAC + Liquidità): <strong>${moneySpan(proj.netWorthEstimated)}</strong>${escapeHtml(coupleNote)}`;
+    formulaEl.innerHTML = `${incLbl} <strong>${moneySpan(proj.avgMonthlyIncome)}</strong> − Spese medie <strong>${moneySpan(proj.avgMonthlyExpenses)}</strong> − PAC <strong>${moneySpan(proj.pacMonthly)}</strong> = Flusso liquido <strong>${moneySpan(proj.netLiquidSavingsMonthly, { signed: true })}/mese</strong> · Totale stimato (PAC + Liquidità): <strong>${moneySpan(proj.netWorthEstimated)}</strong>${escapeHtml(coupleNote)}`;
   }
 
   const projMatched = document.getElementById('projectionMatched');
@@ -881,6 +1025,15 @@ function renderProjectionSection() {
       parts.push(`Già incluse nella media mensile (zero doppio conteggio): ${proj.includedInAvg.map((x) => escapeHtml(x.titolo)).join(', ')}`);
     }
     projMatched.innerHTML = `<p class="helper-text">${parts.join('<br/>')}</p>`;
+  }
+
+  const goFutBtn = document.getElementById('goToFutureExpensesBtn');
+  if (goFutBtn) {
+    const predCnt = (dash.predictedFutureExpenses || []).length;
+    const confCnt = (dash.futureExpenses || []).filter((e) => e.attiva !== false && e.stato !== 'Avvenuta' && e.stato !== 'Scartata').length;
+    goFutBtn.textContent = predCnt > 0
+      ? `Vedi spese future & stime (${predCnt} da confermare · ${confCnt} confermate)`
+      : `Vedi spese future & stime (${confCnt} confermate)`;
   }
 }
 
@@ -952,42 +1105,133 @@ function renderAnalisiView() {
     }
   }
 
-  // AI Coach tabs (Report vs Chat)
-  const coachTab = state.ui.coachTab === 'chat' ? 'chat' : 'report';
-  document.getElementById('coachReportTabBtn')?.classList.toggle('active', coachTab === 'report');
+  // Alert mensili + tendenze strutturali categorie 6M / 12M
+  const trendsBox = document.getElementById('categoryTrendsSection');
+  if (trendsBox) {
+    const ct = view.categoryTrends || { lastCompleteMonth: '', monthlyAlerts: [], window6m: [], window12m: [] };
+    const win = state.ui.trendAlertWindow === '12m' ? '12m' : '6m';
+    const winItems = win === '12m' ? (ct.window12m || []) : (ct.window6m || []);
+    const mAlerts = ct.monthlyAlerts || [];
+    const mAlertsHtml = mAlerts.length > 0
+      ? `<div class="alert-list" style="margin-bottom:6px;">${mAlerts.map((a) => `
+          <div class="alert-item ${a.direction === 'down' ? 'down' : (a.severity === 'high' ? 'high' : '')}">
+            <span aria-hidden="true">${a.direction === 'down' ? '📉' : '📈'}</span>
+            <span>${escapeHtml(a.message)}</span>
+          </div>
+        `).join('')}</div>`
+      : `<div class="helper-text">${ct.lastCompleteMonth ? `Nessuno scostamento rilevante nel mese ${escapeHtml(ct.lastCompleteMonth)}.` : 'Servono almeno 3 mesi completi per gli alert mensili.'}</div>`;
+
+    const chipsHtml = winItems.length > 0
+      ? `<div class="trend-chips">${winItems.map((it) => `
+          <button type="button" class="trend-chip ${it.direction === 'up' ? 'up' : 'down'}" data-jump-trend-cat="${escapeHtml(it.category)}" data-jump-trend-win="${win}">
+            <span>${it.direction === 'up' ? '↑' : '↓'}</span>
+            <strong>${escapeHtml(it.category)}</strong>
+            <span class="mono">${escapeHtml(formatPct(it.deltaPct, { signed: true, decimals: 0 }))}</span>
+          </button>
+        `).join('')}</div>`
+      : `<div class="helper-text" style="margin-top:6px;">Nessuna tendenza netta di aumento o calo negli ultimi ${win === '12m' ? '12' : '6'} mesi.</div>`;
+
+    trendsBox.innerHTML = `
+      <div class="trend-alerts-head">
+        <span class="trend-alerts-title">Alert mensili &amp; Tendenze categorie</span>
+        <div class="segmented compact" role="group" aria-label="Finestra tendenze categorie">
+          <button type="button" class="${win === '6m' ? 'active' : ''}" data-trend-window="6m">6M</button>
+          <button type="button" class="${win === '12m' ? 'active' : ''}" data-trend-window="12m">12M</button>
+        </div>
+      </div>
+      ${mAlertsHtml}
+      ${chipsHtml}
+    `;
+
+    trendsBox.querySelectorAll('[data-trend-window]').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.ui.trendAlertWindow = b.dataset.trendWindow;
+        saveUiPrefs(state.ui);
+        renderAnalisiView();
+      });
+    });
+    trendsBox.querySelectorAll('[data-jump-trend-cat]').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.ui.detailCategory = b.dataset.jumpTrendCat;
+        state.ui.detailPreset = b.dataset.jumpTrendWin === '12m' ? '12m' : '6m';
+        const r = resolveDetailDateRange();
+        state.ui.detailStartDate = r.startDate;
+        state.ui.detailEndDate = r.endDate;
+        saveUiPrefs(state.ui);
+        state.scrollToDetailTx = false;
+        loadDetailAccountData();
+        document.getElementById('detailRangeSubtitle')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    });
+  }
+
+  // AI Coach tabs (Settimanale / Mensile / Chat)
+  const rawCoachTab = state.ui.coachTab;
+  const coachTab = rawCoachTab === 'chat' ? 'chat' : (rawCoachTab === 'monthly' ? 'monthly' : 'weekly');
+  document.getElementById('coachWeeklyTabBtn')?.classList.toggle('active', coachTab === 'weekly');
+  document.getElementById('coachMonthlyTabBtn')?.classList.toggle('active', coachTab === 'monthly');
   document.getElementById('coachChatTabBtn')?.classList.toggle('active', coachTab === 'chat');
   const coachBox = document.getElementById('aiCoachBox');
   const chatBox = document.getElementById('aiChatBox');
-  if (coachBox) coachBox.style.display = coachTab === 'report' ? 'block' : 'none';
+  if (coachBox) coachBox.style.display = coachTab === 'chat' ? 'none' : 'block';
   if (chatBox) chatBox.style.display = coachTab === 'chat' ? 'flex' : 'none';
 
-  const reports = dash.reports || [];
-  if (coachBox) {
-    if (reports.length === 0) {
-      coachBox.innerHTML = '<div class="empty-state">Nessun report AI ancora generato. Esegui un sync domenicale o premi "Rigenera Report AI".</div>';
+  const allReports = dash.reports || [];
+  const filteredReports = allReports.filter((r) => (
+    coachTab === 'monthly' ? r.tipoReport === 'mensile' : r.tipoReport !== 'mensile'
+  ));
+  if (coachBox && coachTab !== 'chat') {
+    if (filteredReports.length === 0) {
+      if (coachTab === 'monthly') {
+        coachBox.innerHTML = `<div class="empty-state">Nessun report mensile ancora generato.<div style="margin-top:10px;"><button id="emptyGenMonthlyBtn" class="btn btn-primary btn-sm" type="button">Genera Report Mensile ora</button></div></div>`;
+        document.getElementById('emptyGenMonthlyBtn')?.addEventListener('click', async () => {
+          const btn = document.getElementById('emptyGenMonthlyBtn');
+          btn.disabled = true;
+          btn.textContent = 'Generazione...';
+          try {
+            const res = await generateMonthlyReport(state.settings);
+            state.dashboard = res.dashboard;
+            state.reportIndexMonthly = 0;
+            renderAll();
+            showToast('Report mensile pronto.', 'success');
+          } catch (err) {
+            showToast(err.message, 'error');
+            btn.disabled = false;
+            btn.textContent = 'Genera Report Mensile ora';
+          }
+        });
+      } else {
+        coachBox.innerHTML = '<div class="empty-state">Nessun report settimanale ancora generato. Esegui un sync o premi "Report Settimanale" in Sync.</div>';
+      }
     } else {
-      state.reportIndex = Math.max(0, Math.min(reports.length - 1, state.reportIndex));
-      const rep = reports[state.reportIndex];
+      const idxKey = coachTab === 'monthly' ? 'reportIndexMonthly' : 'reportIndexWeekly';
+      state[idxKey] = Math.max(0, Math.min(filteredReports.length - 1, state[idxKey] || 0));
+      const rep = filteredReports[state[idxKey]];
+      const titleTxt = coachTab === 'monthly' ? 'Gemini AI Coach · Mensile' : 'Gemini AI Coach · Settimanale';
+      const alertNotes = (rep.alertAi && rep.alertAi.length > 0)
+        ? `<div class="helper-text" style="margin-top:8px;"><strong>Note trend:</strong> ${rep.alertAi.map((x) => escapeHtml(x)).join(' · ')}</div>`
+        : '';
       coachBox.innerHTML = `
         <div class="ai-coach-head">
           <div>
-            <strong style="font-size:13px;">Gemini AI Coach</strong>
+            <strong style="font-size:13px;">${titleTxt}</strong>
             <div class="ai-coach-date">${escapeHtml(formatDateIT(rep.periodoDa))} → ${escapeHtml(formatDateIT(rep.periodoA))}</div>
           </div>
           <div class="ai-nav-btns">
-            <button id="prevReportBtn" class="btn btn-secondary btn-sm" type="button" ${state.reportIndex >= reports.length - 1 ? 'disabled' : ''}>←</button>
-            <button id="nextReportBtn" class="btn btn-secondary btn-sm" type="button" ${state.reportIndex <= 0 ? 'disabled' : ''}>→</button>
+            <button id="prevReportBtn" class="btn btn-secondary btn-sm" type="button" ${state[idxKey] >= filteredReports.length - 1 ? 'disabled' : ''}>←</button>
+            <button id="nextReportBtn" class="btn btn-secondary btn-sm" type="button" ${state[idxKey] <= 0 ? 'disabled' : ''}>→</button>
           </div>
         </div>
         <p class="ai-summary">${escapeHtml(rep.riepilogo)}</p>
         ${rep.consigli && rep.consigli.length > 0 ? `<ul class="ai-tips">${rep.consigli.map((t) => `<li>${escapeHtml(t)}</li>`).join('')}</ul>` : ''}
+        ${alertNotes}
       `;
       document.getElementById('prevReportBtn')?.addEventListener('click', () => {
-        state.reportIndex++;
+        state[idxKey]++;
         renderAnalisiView();
       });
       document.getElementById('nextReportBtn')?.addEventListener('click', () => {
-        state.reportIndex--;
+        state[idxKey]--;
         renderAnalisiView();
       });
     }
@@ -1501,6 +1745,7 @@ async function loadRecentCash() {
 async function loadAllData() {
   try {
     state.dashboard = await fetchDashboard(state.settings);
+    syncProjDraftFromDashboard();
     renderAll();
     await Promise.all([loadRecentCash(), loadReviewList({ resetPage: true }), loadDetailAccountData()]);
   } catch (err) {
@@ -1508,6 +1753,7 @@ async function loadAllData() {
     if (state.settings.mode === 'live') {
       const demoDash = await fetchDashboard({ mode: 'demo' });
       state.dashboard = demoDash;
+      syncProjDraftFromDashboard();
       renderAll();
       loadDetailAccountData();
     }
@@ -1764,11 +2010,87 @@ function bindEvents() {
     renderProjectionSection();
   });
 
+  document.getElementById('projPacMonthly')?.addEventListener('input', (e) => {
+    const val = parseFloat(e.target.value);
+    state.projDraft.pacMonthly = Number.isFinite(val) && val >= 0 ? val : 0;
+    renderProjectionSection();
+  });
+
+  document.getElementById('projIncomeOverride')?.addEventListener('input', (e) => {
+    state.projDraft.incomeOverride = String(e.target.value || '').trim();
+    renderProjectionSection();
+  });
+
+  document.getElementById('projCurrentReturn')?.addEventListener('input', (e) => {
+    const val = parseFloat(e.target.value);
+    state.projDraft.currentReturnPct = Number.isFinite(val) ? val : 0;
+    renderProjectionSection();
+  });
+
   document.getElementById('projExpectedReturn')?.addEventListener('input', (e) => {
     const val = parseFloat(e.target.value);
-    state.ui.projExpectedReturn = Number.isFinite(val) ? val : 0;
+    state.projDraft.expectedReturnPct = Number.isFinite(val) ? val : 0;
+    state.ui.projExpectedReturn = state.projDraft.expectedReturnPct;
     saveUiPrefs(state.ui);
     renderProjectionSection();
+  });
+
+  document.getElementById('saveProjParamsBtn')?.addEventListener('click', async () => {
+    const btn = document.getElementById('saveProjParamsBtn');
+    btn.disabled = true;
+    try {
+      const res = await saveConfigValues(state.settings, {
+        pac_mensile_prospetto: String(state.projDraft.pacMonthly),
+        stipendio_prospetto: state.projDraft.incomeOverride,
+        pac_rendimento_attuale_pct: String(state.projDraft.currentReturnPct),
+        pac_rendimento_atteso_pct: String(state.projDraft.expectedReturnPct),
+      });
+      state.dashboard = res.dashboard;
+      syncProjDraftFromDashboard();
+      renderProjectionSection();
+      showToast('Parametri Prospetto Futuro salvati.', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById('resetProjIncomeBtn')?.addEventListener('click', () => {
+    state.projDraft.incomeOverride = '';
+    const el = document.getElementById('projIncomeOverride');
+    if (el) el.value = '';
+    renderProjectionSection();
+  });
+
+  document.getElementById('projPacAvgSelect')?.addEventListener('change', (e) => {
+    state.ui.pacAvgWindow = e.target.value || '12m';
+    saveUiPrefs(state.ui);
+    renderProjectionSection();
+  });
+
+  document.getElementById('applyPacAvgBtn')?.addEventListener('click', () => {
+    const dash = state.dashboard;
+    if (!dash) return;
+    const pb = dash.projectionBase[state.ui.shareMode];
+    const info = pb && pb.pacAvgByPeriod && pb.pacAvgByPeriod[state.ui.pacAvgWindow];
+    const val = info ? info.monthly : (pb ? pb.pacMonthlyHistorical12m : 200);
+    state.projDraft.pacMonthly = round2(val);
+    const pacEl = document.getElementById('projPacMonthly');
+    if (pacEl) pacEl.value = String(state.projDraft.pacMonthly);
+    renderProjectionSection();
+    showToast(`Applicata media PAC (${formatEur(state.projDraft.pacMonthly)}/mese). Premi "Salva parametri" per mantenerla.`, 'info');
+  });
+
+  document.getElementById('goToFutureExpensesBtn')?.addEventListener('click', () => {
+    const hasPred = ((state.dashboard && state.dashboard.predictedFutureExpenses) || []).length > 0;
+    state.ui.futureSubTab = hasPred ? 'predicted' : 'confirmed';
+    saveUiPrefs(state.ui);
+    switchTab('contanti');
+    renderContantiView();
+    setTimeout(() => {
+      document.getElementById('futureForm')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
   });
 
   // Dettaglio Conti account, quick presets, calendar & category
@@ -1808,9 +2130,19 @@ function bindEvents() {
   });
 
   document.getElementById('detailCategorySelect')?.addEventListener('change', (e) => {
-    state.ui.detailCategory = e.target.value || 'all';
+    const next = e.target.value || 'all';
+    state.ui.detailCategory = next;
     saveUiPrefs(state.ui);
+    state.scrollToDetailTx = next !== 'all';
     loadDetailAccountData();
+  });
+
+  document.querySelectorAll('[data-detail-sort]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.ui.detailTxSort = btn.dataset.detailSort === 'amount' ? 'amount' : 'date';
+      saveUiPrefs(state.ui);
+      renderDetailSection();
+    });
   });
 
   // Dettaglio Conti: tipo di trend (Spese / Entrate / Saldo)
@@ -1986,13 +2318,60 @@ function bindEvents() {
     try {
       const res = await generateWeeklyReport(state.settings);
       state.dashboard = res.dashboard;
-      state.reportIndex = 0;
+      state.reportIndexWeekly = 0;
+      state.ui.coachTab = 'weekly';
+      saveUiPrefs(state.ui);
       renderAll();
       showToast('Nuovo report settimanale pronto.', 'success');
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
       btn.disabled = false;
+    }
+  });
+
+  document.getElementById('genMonthlyReportBtn')?.addEventListener('click', async () => {
+    const btn = document.getElementById('genMonthlyReportBtn');
+    btn.disabled = true;
+    const prevTxt = btn.textContent;
+    btn.textContent = 'Generazione...';
+    try {
+      const res = await generateMonthlyReport(state.settings);
+      state.dashboard = res.dashboard;
+      state.reportIndexMonthly = 0;
+      state.ui.coachTab = 'monthly';
+      saveUiPrefs(state.ui);
+      renderAll();
+      showToast('Nuovo report mensile pronto.', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prevTxt;
+    }
+  });
+
+  document.getElementById('reclassifyBtn')?.addEventListener('click', async () => {
+    const ok = window.confirm('Vuoi aggiornare le regole alle 17 categorie (accorpando Casa + Bollette in Casa), riallineare i movimenti Partner e rimandare all’AI solo le voci non coperte dalle regole? Le tue modifiche manuali saranno conservate.');
+    if (!ok) return;
+    const btn = document.getElementById('reclassifyBtn');
+    btn.disabled = true;
+    const prevTxt = btn.textContent;
+    btn.textContent = 'Ricategorizzazione...';
+    try {
+      const res = await reclassifyTransactions(state.settings, { includeManual: false });
+      state.dashboard = res.dashboard;
+      await Promise.all([loadReviewList({ resetPage: true }), loadDetailAccountData()]);
+      renderAll();
+      showToast(`Fatto: ${res.reclassifiedByRules || 0} da regole, ${res.partnerFixed || 0} Partner riallineati, ${res.queuedForAI || 0} in attesa AI.`, 'success');
+      if (res.queuedForAI > 0 && state.settings.mode === 'live') {
+        await runCategorizeAILoop();
+      }
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prevTxt;
     }
   });
 

@@ -70,7 +70,7 @@ In Apps Script vai su **Impostazioni progetto** (icona ⚙️ a sinistra) → sc
    - **Chi ha accesso:** `Chiunque` *(la sicurezza è garantita dalla validazione costante di `APP_TOKEN` su ogni chiamata `POST`)*
 4. Clicca **Esegui deployment** e copia l'**URL della Web App** che termina in `/exec`.
 
-> Se modifichi `Code.gs` in futuro, ricordati di creare una nuova versione dal menu **Gestisci deployment → Modifica (✏️) → Nuova versione → Esegui deployment** per aggiornare l'URL attivo.
+> **Importante:** ogni volta che aggiorni `backend/Code.gs`, salva e fai **Esegui il deployment → Gestisci deployment → Modifica (✏️) → Versione: Nuova versione → Esegui deployment** per aggiornare l'URL attivo (altrimenti la PWA mostrerà un banner giallo di avviso).
 
 ### 6. Attivare GitHub Pages
 1. Apri il repository su GitHub → **Settings → Pages**.
@@ -92,7 +92,11 @@ In Apps Script vai su **Impostazioni progetto** (icona ⚙️ a sinistra) → sc
 - **Drill-down categorie:** tocca una categoria per vedere il suo trend e **tutti** i movimenti di quella categoria nel periodo e conto selezionati (`✕ Tutte le categorie` per tornare alla vista completa).
 - **Esploratore Entrate:** vista dedicata in *Silos & Flussi* con filtri `Tutte`, `Solo Stipendio`, `Escludi Stipendio`, `Extra & Interessi`, `Partner` (in modalità `100% Coppia`) e `Rimborsi`.
 - **100% Coppia con versamenti Partner:** in modalità `100% Coppia`, i versamenti `Entrata_Partner` rilevati automaticamente su Revolut vengono inclusi nelle entrate, nel **Savings Rate (Coppia)** e nel **Prospetto Futuro** (nessun dato manuale da inserire).
-- **Categoria `Casa` e soppressione falsi alert:** le spese ricorrenti rilevate (es. affitto mensile) e la categoria `Casa` non generano alert `"Spesa elevata"`.
+- **17 categorie dettagliate (`Casa` unificata):** `Casa` raggruppa affitto, bollette (luce, gas, acqua, internet, telefonia) e manutenzione; le altre categorie sono suddivise in modo preciso (`Alimentari & Botteghe`, `Bar & Caffè`, `Ristoranti & Delivery`, `Carburante`, `Auto & Moto`, `Trasporti Pubblici`, `Abbigliamento & Scarpe`, `Cura Personale`, `Salute & Farmacia`, `Sport & Fitness`, `Viaggi & Vacanze`, `Svago & Uscite`, `Shopping & Tech`, `Abbonamenti Digitali`, `Regali & Altro`). Dopo l'aggiornamento di `Code.gs`, premi **Ricategorizza storico (17 cat.)** nella scheda **Sync** per aggiornare i movimenti esistenti e i versamenti Partner.
+- **Report Mensile & Alert Tendenza 6–12M:** oltre al report settimanale, la scheda AI Coach include il **Report Mensile** (anche automatico al sync per l'ultimo mese completo) e gli alert mensili/strutturali sulle categorie in aumento o in calo su 6 e 12 mesi.
+- **Prospetto Futuro personalizzabile:** quota mensile PAC salvata (default `200€`), override stipendio/entrate, **rendimento attuale % manuale da Trade Republic**, rendimento annuo atteso e selettore **Media PAC storica** (`3M`, `6M`, `12M`, `Tutto`, singoli anni) con tasto **Usa media**.
+- **Spese Future & Stime visibili:** nella scheda **Cash & Future** (e tramite il pulsante rapido nel Prospetto Futuro) vedi le spese confermate e le **Stime da confermare** (affitto, bollette, assicurazioni annuali).
+- **Soppressione falsi alert:** le spese ricorrenti rilevate (es. affitto mensile) e la categoria `Casa` non generano alert `"Spesa elevata"`.
 - **Stime spese future & verifica automatica:** rileva ricorrenze storiche (`mensile`/`bimestrale`/`annuale`), permette di confermarle o scartarle nella scheda *Stime da confermare* e durante il sync verifica se si sono verificate (aggiornando la data o rimuovendo stime mancate).
 - **Categorizzazione AI con barra 0–100% e proposte categorie:** esecuzione automatica a chunk con barra di avanzamento live, scrittura batch veloce su Sheets e proposte di nuove categorie da approvare/rifiutare manualmente.
 - **Prospetto Futuro esteso:** anno obiettivo libero (es. `2037`) e campo opzionale **rendimento annuo atteso PAC (%)** (accetta anche valori negativi; `0%` = solo capitale versato), con formula esplicita del flusso liquido mensile.

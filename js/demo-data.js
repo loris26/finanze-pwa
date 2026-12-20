@@ -61,18 +61,21 @@ export function createInitialDemoState() {
 
   const demoMerchants = [
     { desc: 'Supermercato Verde', cat: 'Supermercato', min: 28, max: 78 },
-    { desc: 'Bottega Alimentari Centro', cat: 'Supermercato', min: 14, max: 38 },
-    { desc: 'Caffè Centrale', cat: 'Bar & Ristoranti', min: 3.5, max: 14 },
-    { desc: 'Trattoria del Corso', cat: 'Bar & Ristoranti', min: 28, max: 66 },
-    { desc: 'Bistrot Piazza', cat: 'Bar & Ristoranti', min: 18, max: 44 },
-    { desc: 'Stazione Carburante Nord', cat: 'Auto & Trasporti', min: 25, max: 58 },
-    { desc: 'Trasporti Urbani Card', cat: 'Auto & Trasporti', min: 8, max: 24 },
-    { desc: 'Store Online Alpha', cat: 'Shopping Online', min: 19, max: 79 },
-    { desc: 'Farmacia Comunale', cat: 'Salute', min: 12, max: 34 },
-    { desc: 'Abbonamento Musica Stream', cat: 'Abbonamenti & Tech', min: 10.99, max: 10.99 },
-    { desc: 'Abbonamento Cloud Extra', cat: 'Abbonamenti & Tech', min: 2.99, max: 2.99 },
-    { desc: 'Cinema Multisala', cat: 'Svago & Viaggi', min: 16, max: 28 },
-    { desc: 'Negozio Sport Città', cat: 'Abbigliamento & Cura', min: 29, max: 85 },
+    { desc: 'Bottega Alimentari Centro', cat: 'Alimentari & Botteghe', min: 14, max: 38 },
+    { desc: 'Caffè Centrale', cat: 'Bar & Caffè', min: 3.5, max: 14 },
+    { desc: 'Trattoria del Corso', cat: 'Ristoranti & Delivery', min: 28, max: 66 },
+    { desc: 'Bistrot Piazza', cat: 'Ristoranti & Delivery', min: 18, max: 44 },
+    { desc: 'Stazione Carburante Nord', cat: 'Carburante', min: 25, max: 58 },
+    { desc: 'Telepass e Parcheggi', cat: 'Auto & Moto', min: 10, max: 32 },
+    { desc: 'Trasporti Urbani Card', cat: 'Trasporti Pubblici', min: 8, max: 24 },
+    { desc: 'Store Online Alpha', cat: 'Shopping & Tech', min: 19, max: 79 },
+    { desc: 'Farmacia Comunale', cat: 'Salute & Farmacia', min: 12, max: 34 },
+    { desc: 'Abbonamento Musica Stream', cat: 'Abbonamenti Digitali', min: 10.99, max: 10.99 },
+    { desc: 'Abbonamento Cloud Extra', cat: 'Abbonamenti Digitali', min: 2.99, max: 2.99 },
+    { desc: 'Cinema Multisala', cat: 'Svago & Uscite', min: 16, max: 28 },
+    { desc: 'Abbigliamento Centro', cat: 'Abbigliamento & Scarpe', min: 29, max: 85 },
+    { desc: 'Palestra Fitness Demo', cat: 'Sport & Fitness', min: 25, max: 45 },
+    { desc: 'Barbiere Piazza', cat: 'Cura Personale', min: 15, max: 28 },
   ];
 
   months.forEach(({ y, m }, idx) => {
@@ -165,7 +168,7 @@ export function createInitialDemoState() {
         Descrizione: 'Fornitore Energia Domestica',
         Importo_Lordo: -utility,
         Saldo_Dopo: revSaldo,
-        Categoria: 'Casa & Bollette',
+        Categoria: 'Casa',
         Fonte_Categoria: 'Regola',
       });
     }
@@ -262,6 +265,37 @@ export function createInitialDemoState() {
       });
     }
 
+    // Tendenze 6M/12M realistiche in Demo: Ristoranti in aumento, Shopping & Tech in calo
+    if (idx >= 7 && !isLast) {
+      const extraDin = round2(62 + rand() * 28);
+      revSaldo = round2(revSaldo - extraDin);
+      pushTx({
+        Data: makeIso(y, m, 19),
+        Time: '21:00:00',
+        Conto: 'Revolut',
+        Tipo: 'Uscita',
+        Descrizione: 'Cena Osteria Demo',
+        Importo_Lordo: -extraDin,
+        Saldo_Dopo: revSaldo,
+        Categoria: 'Ristoranti & Delivery',
+        Fonte_Categoria: 'Regola',
+      });
+    } else if (idx <= 6) {
+      const extraShop = round2(68 + rand() * 35);
+      revSaldo = round2(revSaldo - extraShop);
+      pushTx({
+        Data: makeIso(y, m, 17),
+        Time: '15:20:00',
+        Conto: 'Revolut',
+        Tipo: 'Uscita',
+        Descrizione: 'Ordine Marketplace Demo',
+        Importo_Lordo: -extraShop,
+        Saldo_Dopo: revSaldo,
+        Categoria: 'Shopping & Tech',
+        Fonte_Categoria: 'Regola',
+      });
+    }
+
     // Piccolo picco bar negli ultimi 7 giorni per mostrare alert reali in Demo
     if (isLast) {
       [9, 11, 14].forEach((d) => {
@@ -275,7 +309,7 @@ export function createInitialDemoState() {
           Descrizione: 'Aperitivo Bistrot Demo',
           Importo_Lordo: -barAmt,
           Saldo_Dopo: revSaldo,
-          Categoria: 'Bar & Ristoranti',
+          Categoria: 'Bar & Caffè',
           Fonte_Categoria: 'AI',
           Flag_Verifica: 'AI',
         });
@@ -377,6 +411,10 @@ export function createInitialDemoState() {
       contanti_iniziali: '0',
       override_saldo_bbva: '',
       override_saldo_revolut: '',
+      pac_mensile_prospetto: '200',
+      stipendio_prospetto: '',
+      pac_rendimento_attuale_pct: '6.4',
+      pac_rendimento_atteso_pct: '0',
       ultimo_sync: '2026-12-14T20:15:00.000Z',
       categorie_custom: '[]',
       proposte_categorie_ai: JSON.stringify([
@@ -453,23 +491,42 @@ export function createInitialDemoState() {
     ],
     reports: [
       {
+        id: 'REPM_DEMO_1',
+        tipoReport: 'mensile',
+        dataGenerazione: '2026-12-01 09:00:00',
+        periodoDa: '2026-11-01',
+        periodoA: '2026-11-30',
+        riepilogo: 'Novembre equilibrato: entrate ordinarie regolari, Casa stabile (affitto + utenze) e versamenti PAC costanti. Negli ultimi 6 mesi si nota una crescita su Ristoranti & Delivery compensata dal calo su Shopping & Tech.',
+        consigli: [
+          'Fissa un tetto mensile su Ristoranti & Delivery per riportare la categoria verso la media del primo semestre.',
+          'Mantieni l’ottimo trend di riduzione degli acquisti su Shopping & Tech.',
+          'Verifica le stime ricorrenti nella scheda Cash & Future per confermare affitto e bollette.',
+        ],
+        alertAi: [
+          'Ristoranti & Delivery in aumento negli ultimi 6 mesi.',
+          'Shopping & Tech in calo costante rispetto al semestre precedente.',
+        ],
+      },
+      {
         id: 'REP_DEMO_3',
+        tipoReport: 'settimanale',
         dataGenerazione: '2026-12-14 20:16:00',
         periodoDa: '2026-12-08',
         periodoA: '2026-12-14',
-        riepilogo: 'Settimana in leggera accelerazione sulle uscite serali (Bar & Ristoranti sopra media), mentre i versamenti PAC da 50€ procedono con regolarità. La liquidità resta ampia e il savings rate medio rimane solido.',
+        riepilogo: 'Settimana in leggera accelerazione sulle uscite serali (Bar & Caffè sopra media), mentre i versamenti PAC da 50€ procedono con regolarità. La liquidità resta ampia e il savings rate medio rimane solido.',
         consigli: [
-          'Rientra nelle uscite aperitivi/cena fuori per riallineare Bar & Ristoranti alla media mobile.',
+          'Rientra nelle uscite aperitivi/colazioni fuori per riallineare Bar & Caffè alla media mobile.',
           'Verifica il bonifico generico da 250€ in Revisione così da mantenere pulito il calcolo del budget.',
           'Mantieni l’accantonamento settimanale PAC e accantona parte della 13ª per l’assicurazione di marzo.',
         ],
         alertAi: [
-          'Bar & Ristoranti sopra media negli ultimi 7 giorni.',
+          'Bar & Caffè sopra media negli ultimi 7 giorni.',
           '1 movimento da verificare manualmente nella sezione Revisione.',
         ],
       },
       {
         id: 'REP_DEMO_2',
+        tipoReport: 'settimanale',
         dataGenerazione: '2026-12-07 20:12:00',
         periodoDa: '2026-12-01',
         periodoA: '2026-12-07',
@@ -482,6 +539,7 @@ export function createInitialDemoState() {
       },
       {
         id: 'REP_DEMO_1',
+        tipoReport: 'settimanale',
         dataGenerazione: '2026-11-30 20:08:00',
         periodoDa: '2026-11-24',
         periodoA: '2026-11-30',
@@ -494,11 +552,13 @@ export function createInitialDemoState() {
       },
     ],
     rules: [
-      { id: 'R_D1', pattern: 'supermercato verde|bottega alimentari', categoria: 'Supermercato', origine: 'Default' },
-      { id: 'R_D2', pattern: 'caffè|trattoria|bistrot', categoria: 'Bar & Ristoranti', origine: 'Default' },
-      { id: 'R_D3', pattern: 'fornitore energia', categoria: 'Casa & Bollette', origine: 'Default' },
-      { id: 'R_D3B', pattern: 'canone locazione|affitto', categoria: 'Casa', origine: 'Default' },
-      { id: 'R_D4', pattern: 'carburante|trasporti urbani', categoria: 'Auto & Trasporti', origine: 'Default' },
+      { id: 'R_D1', pattern: 'supermercato verde', categoria: 'Supermercato', origine: 'Default' },
+      { id: 'R_D1B', pattern: 'bottega alimentari', categoria: 'Alimentari & Botteghe', origine: 'Default' },
+      { id: 'R_D2', pattern: 'caffè', categoria: 'Bar & Caffè', origine: 'Default' },
+      { id: 'R_D2B', pattern: 'trattoria|bistrot|osteria', categoria: 'Ristoranti & Delivery', origine: 'Default' },
+      { id: 'R_D3', pattern: 'fornitore energia|canone locazione|affitto', categoria: 'Casa', origine: 'Default' },
+      { id: 'R_D4', pattern: 'carburante', categoria: 'Carburante', origine: 'Default' },
+      { id: 'R_D4B', pattern: 'trasporti urbani', categoria: 'Trasporti Pubblici', origine: 'Default' },
     ],
   };
 }

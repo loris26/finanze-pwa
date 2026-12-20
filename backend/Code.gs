@@ -12,7 +12,7 @@
  *   USER_CARD_LAST4, PARTNER_CARD_LAST4, USER_NAME_MATCH, PARTNER_NAME_MATCH
  */
 
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.3.0';
 const MAX_EXEC_MS = 230000; // Margine di sicurezza rispetto al limite di 6 min di Apps Script
 const GEMINI_CHUNK_SIZE = 60;
 
@@ -38,7 +38,7 @@ const HEADERS = {
     'Origine', 'Stato', 'Pattern_Match', 'Conto_Previsto',
   ],
   REPORTS: [
-    'ID', 'Data_Generazione', 'Periodo_Da', 'Periodo_A', 'Riepilogo', 'Consigli_JSON', 'Alert_AI_JSON',
+    'ID', 'Data_Generazione', 'Periodo_Da', 'Periodo_A', 'Riepilogo', 'Consigli_JSON', 'Alert_AI_JSON', 'Tipo_Report',
   ],
   CONFIG: [
     'Chiave', 'Valore', 'Descrizione',
@@ -46,18 +46,35 @@ const HEADERS = {
 };
 
 const CATEGORIES_OUT = [
-  'Supermercato',
-  'Bar & Ristoranti',
   'Casa',
-  'Casa & Bollette',
-  'Auto & Trasporti',
-  'Shopping Online',
-  'Abbigliamento & Cura',
-  'Svago & Viaggi',
-  'Salute',
-  'Abbonamenti & Tech',
+  'Supermercato',
+  'Alimentari & Botteghe',
+  'Bar & Caffè',
+  'Ristoranti & Delivery',
+  'Carburante',
+  'Auto & Moto',
+  'Trasporti Pubblici',
+  'Abbigliamento & Scarpe',
+  'Cura Personale',
+  'Salute & Farmacia',
+  'Sport & Fitness',
+  'Viaggi & Vacanze',
+  'Svago & Uscite',
+  'Shopping & Tech',
+  'Abbonamenti Digitali',
   'Regali & Altro',
 ];
+
+const LEGACY_CATEGORY_MAP = {
+  'Casa & Bollette': 'Casa',
+  'Salute': 'Salute & Farmacia',
+  'Bar & Ristoranti': 'Ristoranti & Delivery',
+  'Auto & Trasporti': 'Auto & Moto',
+  'Shopping Online': 'Shopping & Tech',
+  'Abbigliamento & Cura': 'Abbigliamento & Scarpe',
+  'Svago & Viaggi': 'Svago & Uscite',
+  'Abbonamenti & Tech': 'Abbonamenti Digitali',
+};
 
 const CATEGORIES_IN = [
   'Stipendio Base',
@@ -92,6 +109,10 @@ const DEFAULT_CONFIG = [
   ['proposte_categorie_ai', '[]', 'JSON array proposte nuove categorie AI in attesa di conferma'],
   ['stime_scartate', '[]', 'JSON array patternKey ricorrenti scartati nelle stime future'],
   ['ai_token_usage', JSON.stringify(DEFAULT_TOKEN_USAGE), 'Statistiche cumulative token Gemini AI consumati'],
+  ['pac_mensile_prospetto', '200', 'Quota mensile PAC di default usata nel Prospetto Futuro (EUR)'],
+  ['stipendio_prospetto', '', 'Override opzionale entrate/stipendio mensile nel Prospetto Futuro (vuoto = automatico)'],
+  ['pac_rendimento_attuale_pct', '0', 'Rendimento attuale % inserito manualmente da Trade Republic per il Prospetto Futuro'],
+  ['pac_rendimento_atteso_pct', '0', 'Rendimento annuo atteso % PAC usato nel Prospetto Futuro'],
 ];
 
 /**
@@ -99,31 +120,42 @@ const DEFAULT_CONFIG = [
  * Nessun nome privato, datore di lavoro o numero carta reale.
  */
 const DEFAULT_RULES = [
-  // Supermercati e alimentari
-  ['R001', 'conad|esselunga|coop\\b|lidl|eurospin|carrefour|pam\\b|supermercat|super[oò]|sole\\s*365|md\\s*discount|penny\\s*market|todis|deco\\b|famila|tigros|iperal', 'Supermercato', '', '', 'Default'],
-  ['R002', 'caseificio|pescheria|macelleria|fruttivendolo|ortofrutta|salumeria|alimentari|forno\\b|panificio|casa\\s+del\\s+pane|bottega\\s+del\\s+vino|enoteca|bifulco|minimarket', 'Supermercato', '', '', 'Default'],
-  // Bar & Ristoranti
-  ['R003', '\\bbar\\b|caffetteria|caf[eè]|pizzeria|trattoria|ristorante|osteria|bistrot|pub\\b|public\\s+h|burger|mcdonald|kfc|sushi|asian\\s+kitchen|kebab|poke|piadineria|focacceria|gelat|pasticceria|cornetter|autogrill|glovo|deliveroo|just\\s*eat|take\\s*away|cantina|terrazza|osteria|paninoteca', 'Bar & Ristoranti', '', '', 'Default'],
-  // Casa (affitto / condominio)
-  ['R014', 'affitto|canone\\s*locazione|locatore|condomini|mutuo\\s*casa', 'Casa', '', '', 'Default'],
-  // Casa & Bollette (utenze e manutenzione)
-  ['R004', 'octopus\\s*energy|enel|eni\\s*plenitude|a2a\\b|hera\\b|iren\\b|edison|acea\\b|sorgenia|illumia|ne\\s*n|acqua|abc\\s+napoli|tari\\b|ferramenta|leroy\\s*merlin|bricoman|brico|ikea|casalinghi|arredo|lavanderia|elettric|idraulic', 'Casa & Bollette', '', '', 'Default'],
-  ['R005', '\\btim\\b|iliad|vodafone|wind\\s*tre|windtre|fastweb|ho\\.?\\s*mobile|very\\s*mobile|kena|poste\\s*mobile|fibra|sky\\s+wifi', 'Casa & Bollette', '', '', 'Default'],
-  // Auto & Trasporti
-  ['R006', '\\beni\\b|\\besso\\b|\\bq8\\b|tamoil|ip\\s+italiana|flama\\s+petroli|petroli|carburant|benzina|gasolio|gpl|service\\s+station|parchegg|garage|sosta', 'Auto & Trasporti', '', '', 'Default'],
-  ['R007', 'telepass|unipolmove|tangenziale|autostrade|trenitalia|italo\\s*treno|ntv|atac\\b|anm\\b|atm\\s+milano|unico\\s*campania|metro\\b|oasa\\b|m[eé]tropole|flixbus|uber|freenow|taxi|sharing|car\\s*wash|autolavaggio|elettrauto|officina|gommista|revisione|bollo\\s+auto|assicurazione\\s+auto', 'Auto & Trasporti', '', '', 'Default'],
-  // Shopping Online
-  ['R008', 'amazon|amzn|temu\\b|shein|aliexpress|ebay|vinted|subito|zalando|paypal|corporate\\s+benefits', 'Shopping Online', '', '', 'Default'],
-  // Abbigliamento & Cura
-  ['R009', 'zara\\b|\\bovs\\b|uniqlo|h&m|bershka|pull&bear|stradivarius|mango|decathlon|cisalfa|nike|adidas|foot\\s*locker|intimissimi|calzedonia|tezenis|parrucchier|barbier|barber|estetist|profumeria|sephora|douglas|tigot[aà]|acqua\\s*&\\s*sapone|store\\b|abbigliamento|scarpe|calzature', 'Abbigliamento & Cura', '', '', 'Default'],
-  // Svago & Viaggi
-  ['R010', 'booking\\.com|airbnb|ryanair|easyjet|wizz\\s*air|ita\\s*airways|lufthansa|vueling|hotel\\b|hostel|b&b|discovercars|rent\\s*a\\s*car|cinema|multicinema|teatro|museo|concerto|ticketone|ticketmaster|lido\\b|spiaggia|bagno\\s*\\d+|palestra|fitness|piscina|padel|calcetto|escape\\s*room|bowl|discoteca|club\\b', 'Svago & Viaggi', '', '', 'Default'],
-  // Salute
-  ['R011', 'farmacia|parafarmacia|clinica|ospedale|laboratorio\\s+analisi|dentista|odontoiatr|ottica|oculista|fisioterap|psicolog|studio\\s+medico|dott\\.?\\b|dr\\.?\\s|urologia|cardiolog|dermatolog|medico|sanitari', 'Salute', '', '', 'Default'],
-  // Abbonamenti & Tech
-  ['R012', 'netflix|spotify|dazn|disney\\+|amazon\\s*prime|prime\\s*video|youtube|apple\\.com|icloud|google\\s*\\*?(cloud|one|play|workspace|storage)|microsoft|adobe|chatgpt|openai|github|playstation|xbox|nintendo|steam|mediaworld|unieuro|euronics|apple\\s+store|comet\\b', 'Abbonamenti & Tech', '', '', 'Default'],
-  // Regali & Altro
-  ['R013', 'tabacchi|ricevitoria|poste\\s+italiane|libreria|cartoleria|fiorist|flower\\s*art|fiori|gioieller|regalo|beneficenza|donazione', 'Regali & Altro', '', '', 'Default'],
+  // 1. Casa (affitto, condominio, bollette luce/gas/acqua/TARI, internet/telefonia, manutenzione)
+  ['R001', 'affitto|canone\\s*locazione|locatore|condomini|mutuo\\s*casa', 'Casa', '', '', 'Default'],
+  ['R002', 'octopus\\s*energy|enel(?!\\s*x\\s*way)|eni\\s*plenitude|a2a\\b|hera\\b|iren\\b|edison|acea\\b|sorgenia|illumia|ne\\s*n|acqua|abc\\s+napoli|tari\\b|ferramenta|leroy\\s*merlin|bricoman|brico|ikea|casalinghi|arredo|lavanderia|elettric|idraulic', 'Casa', '', '', 'Default'],
+  ['R003', '\\btim\\b|iliad|vodafone|wind\\s*tre|windtre|fastweb|ho\\.?\\s*mobile|very\\s*mobile|kena|poste\\s*mobile|fibra|sky\\s+wifi', 'Casa', '', '', 'Default'],
+  // 2. Supermercato
+  ['R004', 'conad|esselunga|coop\\b|lidl|eurospin|carrefour|pam\\b|supermercat|super[oò]|sole\\s*365|md\\s*discount|penny\\s*market|todis|deco\\b|famila|tigros|iperal|despar|sigma\\b', 'Supermercato', '', '', 'Default'],
+  // 3. Alimentari & Botteghe
+  ['R005', 'caseificio|pescheria|macelleria|fruttivendolo|ortofrutta|salumeria|alimentari|forno\\b|panificio|casa\\s+del\\s+pane|bottega\\s+del\\s+vino|enoteca|gastronomia|minimarket', 'Alimentari & Botteghe', '', '', 'Default'],
+  // 4. Abbonamenti Digitali (prima di Shopping & Tech per matchare Amazon Prime)
+  ['R006', 'netflix|spotify|dazn|disney\\+|amazon\\s*prime|prime\\s*video|youtube|apple\\.com/bill|icloud|google\\s*\\*?(cloud|one|play|workspace|storage)|microsoft|adobe|chatgpt|openai|github|playstation|xbox|nintendo|steam|patreon|substack', 'Abbonamenti Digitali', '', '', 'Default'],
+  // 5. Ristoranti & Delivery (prima di Trasporti Pubblici per matchare Uber Eats)
+  ['R007', 'uber\\s*eats|glovo|deliveroo|just\\s*eat|ristorant|pizzeri|trattori|osteri|bistrot|pub\\b|birreria|burger|mcdonald|kfc|sushi|asian\\s+kitchen|kebab|poke|piadineria|focacceria|take\\s*away|paninoteca|autogrill|cantina|terrazza', 'Ristoranti & Delivery', '', '', 'Default'],
+  // 6. Bar & Caffè
+  ['R008', '\\bbar\\b|caffetteria|barcaffetteri|caf[eè]|coffee|pasticceria|gelat|cornetter|starbucks', 'Bar & Caffè', '', '', 'Default'],
+  // 7. Carburante (esclude Eni Plenitude già catturato da Casa)
+  ['R009', '\\beni\\b(?!\\s*plenitude)|\\besso\\b|\\bq8\\b|tamoil|\\bshell\\b|ip\\s+italiana|ip\\s+station|flama\\s+petroli|petroli|carburant|benzina|gasolio|gpl|distributore|rifornimento|service\\s+station|enel\\s*x\\s*way', 'Carburante', '', '', 'Default'],
+  // 8. Auto & Moto
+  ['R010', 'telepass|unipolmove|tangenziale|autostrad|pedaggio|parchegg|easypark|mycicero|garage|sosta|meccanico|officina|gommista|gomme\\b|pneumatic|autoricambi|\\bmoto\\b|honda|yamaha|revisione|autolavaggio|car\\s*wash|elettrauto|assicurazione\\s+auto|rc\\s*auto|bollo\\s+auto|unipol|allianz|prima\\s+assic|conte\\.it|genialloyd|\\baxa\\b', 'Auto & Moto', '', '', 'Default'],
+  // 9. Trasporti Pubblici
+  ['R011', 'trenitalia|italo\\s*treno|\\bitalo\\b|ntv|unico\\s*campania|\\banm\\b|\\batac\\b|\\batm\\b|metro\\b|autobus|tram\\b|flixbus|free\\s*now|freenow|uber(?!\\s*eats)|taxi|traghetto|aliscafo|snav|caremar|alilauro|oasa\\b|m[eé]tropole', 'Trasporti Pubblici', '', '', 'Default'],
+  // 10. Abbigliamento & Scarpe
+  ['R012', 'zara\\b|h&m|uniqlo|bershka|pull&bear|stradivarius|\\bovs\\b|primark|zalando|asos|foot\\s*locker|nike|adidas|intimissimi|calzedonia|tezenis|benetton|mango|scarpe|calzature|abbigliamento|boutique', 'Abbigliamento & Scarpe', '', '', 'Default'],
+  // 11. Cura Personale
+  ['R013', 'barbier|barber|parrucchier|hair\\b|salon|estetist|centro\\s+estetico|profumeria|sephora|douglas|tigot[aà]|acqua\\s*&\\s*sapone|kiko|cosmetici|\\bspa\\b|massaggi', 'Cura Personale', '', '', 'Default'],
+  // 12. Salute & Farmacia
+  ['R014', 'farmacia|parafarmacia|clinica|ospedale|laboratorio\\s+analisi|dentista|odontoiatr|ottica|oculista|fisioterap|psicolog|studio\\s+medico|dott\\.?\\b|dr\\.?\\s|urologia|cardiolog|dermatolog|medico|sanitari', 'Salute & Farmacia', '', '', 'Default'],
+  // 13. Sport & Fitness
+  ['R015', 'decathlon|cisalfa|palestra|fitness|virgin\\s+active|mcfit|anytime\\s+fitness|piscina|padel|tennis|calcetto|crossfit|yoga|pilates|centro\\s+sportivo|\\basd\\b', 'Sport & Fitness', '', '', 'Default'],
+  // 14. Viaggi & Vacanze
+  ['R016', 'ryanair|easyjet|wizz\\s*air|ita\\s*airways|lufthansa|vueling|booking\\.com|airbnb|expedia|trivago|hotel\\b|albergo|hostel|b&b|resort|autonoleggio|discovercars|rent\\s*a\\s*car|hertz|\\bavis\\b|europcar|sixt', 'Viaggi & Vacanze', '', '', 'Default'],
+  // 15. Svago & Uscite
+  ['R017', 'cinema|multicinema|uci\\s*cinema|the\\s*space|teatro|ticketone|ticketmaster|dice\\.fm|museo|mostra|concerto|lido\\b|spiaggia|bagno\\s*\\d+|stabilimento|bowling|escape\\s*room|discoteca|club\\b|cocktail', 'Svago & Uscite', '', '', 'Default'],
+  // 16. Shopping & Tech
+  ['R018', 'amazon(?!\\s*prime)|amzn|temu\\b|shein|aliexpress|ebay|vinted|subito|mediaworld|unieuro|euronics|apple\\s+store|comet\\b|mondadori|feltrinelli|libreria|cartoleria|elettronica|paypal|corporate\\s+benefits', 'Shopping & Tech', '', '', 'Default'],
+  // 17. Regali & Altro
+  ['R019', 'tabacchi|ricevitoria|poste\\s+italiane|fiorist|flower\\s*art|fiori|gioieller|regalo|beneficenza|donazione', 'Regali & Altro', '', '', 'Default'],
 ];
 
 // ---------------------------------------------------------------------------
@@ -360,6 +392,10 @@ function doPost(e) {
         return jsonResponse(handleAddCustomCategory(payload));
       case 'generateWeeklyReport':
         return jsonResponse(handleGenerateWeeklyReport());
+      case 'generateMonthlyReport':
+        return jsonResponse(handleGenerateMonthlyReport(payload));
+      case 'reclassifyTransactions':
+        return jsonResponse(handleReclassifyTransactions(payload));
       case 'aiChat':
         return jsonResponse(handleAiChat(payload));
       case 'getTransactions':
@@ -412,7 +448,7 @@ function readSheetObjects(sheet, headers) {
   });
 }
 
-function readTransactions(ss) {
+function readTransactionsRaw(ss) {
   const sheet = ss.getSheetByName(SHEET_NAMES.TX);
   const raw = readSheetObjects(sheet, HEADERS.TX);
   return raw
@@ -441,6 +477,30 @@ function readTransactions(ss) {
         Flag_Verifica: String(r.Flag_Verifica || '').trim(),
       };
     });
+}
+
+function readTransactions(ss) {
+  const scriptCfg = getScriptConfig();
+  return readTransactionsRaw(ss).map((tx) => {
+    if (tx.Categoria === 'Casa & Bollette') {
+      tx.Categoria = 'Casa';
+    }
+    if (tx.Conto === 'Revolut' && tx.Importo_Netto > 0 && tx.Fonte_Categoria !== 'Manuale') {
+      const healedType = classifyRevolutPositiveType(tx, scriptCfg);
+      if (healedType === 'Entrata_Partner') {
+        tx.Tipo = 'Entrata_Partner';
+        tx.Conto_Destinazione = '';
+        tx.Categoria = 'Rimborsi';
+        tx.Flag_Verifica = '';
+      } else if (healedType === 'Giroconto_In') {
+        tx.Tipo = 'Giroconto_In';
+        tx.Conto_Destinazione = 'Revolut';
+        tx.Categoria = 'Giroconto Revolut';
+        tx.Flag_Verifica = '';
+      }
+    }
+    return tx;
+  });
 }
 
 function txToRow(tx) {
@@ -536,8 +596,33 @@ function readFutureExpenses(ss) {
     });
 }
 
+function ensureReportHeaders(sheet) {
+  if (!sheet) return;
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, HEADERS.REPORTS.length).setValues([HEADERS.REPORTS]);
+    sheet.getRange(1, 1, 1, HEADERS.REPORTS.length).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+    return;
+  }
+  const existingHdr = sheet.getRange(1, 1, 1, HEADERS.REPORTS.length).getValues()[0];
+  let changed = false;
+  const merged = HEADERS.REPORTS.map((h, i) => {
+    const cur = String(existingHdr[i] || '').trim();
+    if (!cur) {
+      changed = true;
+      return h;
+    }
+    return cur;
+  });
+  if (changed) {
+    sheet.getRange(1, 1, 1, HEADERS.REPORTS.length).setValues([merged]);
+    sheet.getRange(1, 1, 1, HEADERS.REPORTS.length).setFontWeight('bold');
+  }
+}
+
 function readReports(ss) {
   const sheet = ss.getSheetByName(SHEET_NAMES.REPORTS);
+  ensureReportHeaders(sheet);
   return readSheetObjects(sheet, HEADERS.REPORTS)
     .filter((r) => String(r.ID || '').trim() !== '')
     .map((r) => {
@@ -546,8 +631,11 @@ function readReports(ss) {
       let alertAi = [];
       try { consigli = JSON.parse(String(r.Consigli_JSON || '[]')); } catch (_) {}
       try { alertAi = JSON.parse(String(r.Alert_AI_JSON || '[]')); } catch (_) {}
+      const rawTipo = String(r.Tipo_Report || '').trim().toLowerCase();
+      const tipoReport = rawTipo === 'mensile' ? 'mensile' : 'settimanale';
       return {
         id: String(r.ID).trim(),
+        tipoReport: tipoReport,
         dataGenerazione: dt ? dt.timestamp : String(r.Data_Generazione || ''),
         periodoDa: String(r.Periodo_Da || '').slice(0, 10),
         periodoA: String(r.Periodo_A || '').slice(0, 10),
@@ -557,7 +645,7 @@ function readReports(ss) {
       };
     })
     .sort((a, b) => b.dataGenerazione.localeCompare(a.dataGenerazione))
-    .slice(0, 24);
+    .slice(0, 40);
 }
 
 function readConfigMap(ss) {
@@ -662,7 +750,11 @@ function parseDateFlexible(val) {
 }
 
 function normalizeDesc(s) {
-  return String(s || '')
+  let out = String(s || '');
+  try {
+    out = out.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  } catch (_) {}
+  return out
     .trim()
     .toLowerCase()
     .replace(/\s+/g, ' ');
@@ -670,7 +762,7 @@ function normalizeDesc(s) {
 
 function splitMatchList(str) {
   return String(str || '')
-    .split(',')
+    .split(/[,;|]+/)
     .map((x) => normalizeDesc(x))
     .filter((x) => x.length > 0);
 }
@@ -679,7 +771,46 @@ function matchesAnyName(text, matchStr) {
   const norm = normalizeDesc(text);
   const terms = splitMatchList(matchStr);
   if (!norm || terms.length === 0) return false;
-  return terms.some((t) => norm.indexOf(t) !== -1);
+  return terms.some((t) => {
+    if (norm.indexOf(t) !== -1) return true;
+    const words = t.split(' ').filter((w) => w.length >= 2);
+    if (words.length >= 2) {
+      const reversed = words.slice().reverse().join(' ');
+      if (norm.indexOf(reversed) !== -1) return true;
+      const longWords = words.filter((w) => w.length >= 3);
+      if (longWords.length >= 2 && longWords.every((w) => norm.indexOf(w) !== -1)) {
+        return true;
+      }
+    }
+    return false;
+  });
+}
+
+function classifyRevolutPositiveType(tx, scriptCfg) {
+  if (!tx || tx.Conto !== 'Revolut' || !(Number(tx.Importo_Netto) > 0 || Number(tx.Importo_Lordo) > 0)) {
+    return '';
+  }
+  const desc = String(tx.Descrizione || '');
+  const descNorm = normalizeDesc(desc);
+  const rawParts = String(tx.Dettaglio_Raw || '').split('|');
+  const tipoNorm = normalizeDesc(rawParts[0] || '');
+
+  if (tipoNorm === 'rimborso su carta' || descNorm.indexOf('rimborso') === 0) {
+    return 'Entrata_Rimborso';
+  }
+  if (matchesCardLast4(desc, scriptCfg.USER_CARD_LAST4)) {
+    return 'Giroconto_In';
+  }
+  if (matchesCardLast4(desc, scriptCfg.PARTNER_CARD_LAST4)) {
+    return 'Entrata_Partner';
+  }
+  if (matchesAnyName(desc, scriptCfg.USER_NAME_MATCH)) {
+    return 'Giroconto_In';
+  }
+  if (matchesAnyName(desc, scriptCfg.PARTNER_NAME_MATCH)) {
+    return 'Entrata_Partner';
+  }
+  return '';
 }
 
 function matchesCardLast4(text, last4) {
@@ -1096,22 +1227,17 @@ function parseRevolutCsv(csvText, rules, scriptCfg) {
       tx.Categoria = 'Prelievo Contanti';
       tx.Fonte_Categoria = 'Regola_Revolut';
     } else if (importoLordo > 0) {
-      if (tipoNorm === 'rimborso su carta' || descNorm.indexOf('rimborso') === 0) {
+      const posType = classifyRevolutPositiveType(tx, scriptCfg);
+      if (posType === 'Entrata_Rimborso') {
         tx.Tipo = 'Entrata_Rimborso';
         tx.Categoria = 'Rimborsi';
         tx.Fonte_Categoria = 'Regola_Revolut';
-      } else if (
-        matchesCardLast4(desc, scriptCfg.USER_CARD_LAST4) ||
-        matchesAnyName(desc, scriptCfg.USER_NAME_MATCH)
-      ) {
+      } else if (posType === 'Giroconto_In') {
         tx.Tipo = 'Giroconto_In';
         tx.Conto_Destinazione = 'Revolut';
         tx.Categoria = 'Giroconto Revolut';
         tx.Fonte_Categoria = 'Regola_Revolut';
-      } else if (
-        matchesCardLast4(desc, scriptCfg.PARTNER_CARD_LAST4) ||
-        matchesAnyName(desc, scriptCfg.PARTNER_NAME_MATCH)
-      ) {
+      } else if (posType === 'Entrata_Partner') {
         tx.Tipo = 'Entrata_Partner';
         tx.Categoria = 'Rimborsi';
         tx.Fonte_Categoria = 'Regola_Revolut';
@@ -1461,6 +1587,37 @@ function handleSyncDrive() {
 
   // Salva subito i nuovi movimenti per evitare perdite anche se AI va vicina al timeout
   const txSheet = ss.getSheetByName(SHEET_NAMES.TX);
+  // Persisti eventuali righe Revolut Partner / Giroconto_In auto-guarite sullo storico
+  try {
+    const rawExisting = readTransactionsRaw(ss);
+    let healedCount = 0;
+    const col56 = rawExisting.map((tx) => {
+      if (tx.Conto === 'Revolut' && tx.Importo_Netto > 0 && tx.Fonte_Categoria !== 'Manuale') {
+        const pt = classifyRevolutPositiveType(tx, cfg);
+        if (pt === 'Entrata_Partner' && tx.Tipo !== 'Entrata_Partner') {
+          tx.Tipo = 'Entrata_Partner';
+          tx.Conto_Destinazione = '';
+          tx.Categoria = 'Rimborsi';
+          tx.Flag_Verifica = '';
+          healedCount++;
+        } else if (pt === 'Giroconto_In' && tx.Tipo !== 'Giroconto_In') {
+          tx.Tipo = 'Giroconto_In';
+          tx.Conto_Destinazione = 'Revolut';
+          tx.Categoria = 'Giroconto Revolut';
+          tx.Flag_Verifica = '';
+          healedCount++;
+        }
+      }
+      return [tx.Tipo, tx.Conto_Destinazione || ''];
+    });
+    if (healedCount > 0 && txSheet.getLastRow() >= 2) {
+      txSheet.getRange(2, 5, col56.length, 2).setValues(col56);
+      const col1315 = rawExisting.map((tx) => [tx.Categoria, tx.Fonte_Categoria, tx.Flag_Verifica || '']);
+      txSheet.getRange(2, 13, col1315.length, 3).setValues(col1315);
+      stats.partnerFixed = healedCount;
+    }
+  } catch (_) {}
+
   if (newRows.length > 0) {
     newRows.sort((a, b) => a.Timestamp.localeCompare(b.Timestamp));
     const values = newRows.map(txToRow);
@@ -1495,6 +1652,28 @@ function handleSyncDrive() {
       stats.reportGenerated = true;
     } catch (repErr) {
       stats.warnings.push('Report AI non generato: ' + (repErr && repErr.message ? repErr.message : String(repErr)));
+    }
+  }
+
+  // Resoconto mensile AI automatico per l'ultimo mese completo se ancora assente
+  if (cfg.GEMINI_API_KEY && (Date.now() - startMs) < MAX_EXEC_MS - 25000) {
+    try {
+      const snapTx = readTransactions(ss);
+      const snapCfg = readConfigMap(ss);
+      const snapDash = computeDashboardPayload(snapTx, snapCfg, readFutureExpenses(ss), [], [], null);
+      const ct = snapDash.views['50']['12m'].categoryTrends;
+      const lastComp = ct && ct.lastCompleteMonth ? ct.lastCompleteMonth : '';
+      if (lastComp) {
+        const hasMonthly = readReports(ss).some(
+          (r) => r.tipoReport === 'mensile' && r.periodoDa.slice(0, 7) === lastComp
+        );
+        if (!hasMonthly) {
+          generateAndSaveMonthlyReport(ss, cfg, lastComp);
+          stats.monthlyReportGenerated = true;
+        }
+      }
+    } catch (mErr) {
+      stats.warnings.push('Report mensile non generato: ' + (mErr && mErr.message ? mErr.message : String(mErr)));
     }
   }
 
@@ -1639,8 +1818,10 @@ function runGeminiCategorizationChunks(ss, cfg, startMs, maxChunks) {
       'Sei un classificatore di spese bancarie personali italiane.',
       'Assegna a ciascuna voce ESATTAMENTE una categoria tra questa lista:',
       JSON.stringify(activeCategories),
-      'Usa "Casa" per affitto, canone locazione, condominio, mutuo casa.',
-      'Usa "Casa & Bollette" per luce, gas, acqua, internet, telefonia, manutenzione casa.',
+      'Usa "Casa" per affitto, canone locazione, condominio, mutuo casa, bollette (luce, gas, acqua, TARI), internet, telefonia e manutenzione casa.',
+      'Usa "Bar & Caffè" per bar, caffè, colazioni, gelaterie, pasticcerie; "Ristoranti & Delivery" per ristoranti, pizzerie, sushi, pub, delivery.',
+      'Usa "Carburante" solo per benzina/gasolio/GPL/ricarica auto; "Auto & Moto" per manutenzione, gomme, pedaggi, parcheggi, assicurazione, bollo; "Trasporti Pubblici" per treni, metro, bus, taxi, traghetti.',
+      'Usa "Salute & Farmacia" per farmaci e visite mediche; "Sport & Fitness" per palestra, piscina, attrezzatura sportiva; "Cura Personale" per barbiere, parrucchiere, estetista, profumeria.',
       'SOLO se un gruppo di spese NON rientra chiaramente in nessuna categoria esistente, puoi proporre al massimo 2 nuove categorie brevi (max 2 parole) in "proposte_nuove_categorie", assegnando intanto una categoria esistente di fallback.',
       'Rispondi SOLO con un oggetto JSON con questo formato:',
       '{"assegnazioni":[{"id":0,"categoria":"Supermercato"}],"proposte_nuove_categorie":[{"nome":"Animali","motivo":"Spese veterinarie ricorrenti","ids":[3]}]}',
@@ -1826,6 +2007,7 @@ function generateAndSaveWeeklyReport(ss, cfg) {
   const aiObj = callGeminiJson(cfg, prompt, 0.35, { ss: ss, source: 'report' });
   const report = {
     id: 'REP_' + Date.now(),
+    tipoReport: 'settimanale',
     dataGenerazione: new Date().toISOString().replace('T', ' ').slice(0, 19),
     periodoDa: periodFrom,
     periodoA: refDate,
@@ -1835,6 +2017,7 @@ function generateAndSaveWeeklyReport(ss, cfg) {
   };
 
   const sheet = ss.getSheetByName(SHEET_NAMES.REPORTS);
+  ensureReportHeaders(sheet);
   sheet.appendRow([
     report.id,
     report.dataGenerazione,
@@ -1843,6 +2026,7 @@ function generateAndSaveWeeklyReport(ss, cfg) {
     report.riepilogo,
     JSON.stringify(report.consigli),
     JSON.stringify(report.alertAi),
+    'settimanale',
   ]);
 
   return report;
@@ -1855,6 +2039,263 @@ function handleGenerateWeeklyReport() {
   return {
     ok: true,
     report: report,
+    dashboard: buildDashboardResponse(ss).dashboard,
+  };
+}
+
+function lastDayOfMonthIso(ym) {
+  const parts = String(ym || '').split('-');
+  if (parts.length !== 2) return todayIso();
+  const y = Number(parts[0]);
+  const m = Number(parts[1]);
+  const d = new Date(Date.UTC(y, m, 0));
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+}
+
+function generateAndSaveMonthlyReport(ss, cfg, targetMonth) {
+  const allTx = readTransactions(ss);
+  const configMap = readConfigMap(ss);
+  const futureExpenses = readFutureExpenses(ss);
+  const analytics = computeDashboardPayload(allTx, configMap, futureExpenses, [], [], null);
+  const v12 = analytics.views['50']['12m'];
+  const refDate = analytics.meta.lastDate || todayIso();
+  const ct = v12.categoryTrends || { lastCompleteMonth: '', monthlyAlerts: [], window6m: [], window12m: [] };
+
+  const ym = (targetMonth && /^\d{4}-\d{2}$/.test(String(targetMonth)))
+    ? String(targetMonth)
+    : (ct.lastCompleteMonth || '');
+
+  const periodFrom = ym ? `${ym}-01` : addDaysIso(refDate, -29);
+  const periodTo = ym ? lastDayOfMonthIso(ym) : refDate;
+
+  // Aggregazione del mese selezionato (vista personale 50% Revolut)
+  let monthIncome = 0;
+  let monthGrossExp = 0;
+  let monthRefunds = 0;
+  let monthPac = 0;
+  const monthCats = {};
+  const pacCanonical = computeCanonicalPacTransfers(allTx);
+  pacCanonical.canonicalEvents.forEach((ev) => {
+    if (ev.Data >= periodFrom && ev.Data <= periodTo) {
+      monthPac = round2(monthPac + ev.amount);
+    }
+  });
+  allTx.forEach((t) => {
+    if (t.Data < periodFrom || t.Data > periodTo) return;
+    const factor = t.Conto === 'Revolut' ? 0.5 : 1.0;
+    if (t.Tipo === 'Entrata') {
+      monthIncome = round2(monthIncome + Math.max(0, t.Importo_Netto) * factor);
+    } else if (t.Tipo === 'Entrata_Rimborso' || (t.Tipo === 'Entrata' && t.Categoria === 'Rimborsi')) {
+      monthRefunds = round2(monthRefunds + Math.abs(t.Importo_Netto) * factor);
+    } else if (t.Tipo === 'Uscita') {
+      const a = round2(Math.abs(t.Importo_Netto) * factor);
+      monthGrossExp = round2(monthGrossExp + a);
+      monthCats[t.Categoria] = round2((monthCats[t.Categoria] || 0) + a);
+    }
+  });
+  const monthNetExp = round2(Math.max(0, monthGrossExp - monthRefunds));
+  const monthSr = monthIncome > 0 ? round2(((monthIncome - monthNetExp) / monthIncome) * 100) : 0;
+
+  const catBreakdown = Object.keys(monthCats)
+    .map((k) => ({ categoria: k, spesa_mese_eur: monthCats[k] }))
+    .sort((a, b) => b.spesa_mese_eur - a.spesa_mese_eur)
+    .slice(0, 14);
+
+  const summaryInput = {
+    mese_riferimento: ym || `${periodFrom} -> ${periodTo}`,
+    periodo: `${periodFrom} -> ${periodTo}`,
+    vista: '50% personale (Revolut dimezzato, BBVA e Contanti al 100%)',
+    patrimonio_netto_eur: analytics.silosBase.netWorth50,
+    pac_versato_totale_eur: analytics.silosBase.pac,
+    pac_versato_mese_eur: monthPac,
+    entrate_mese_eur: monthIncome,
+    spese_nette_mese_eur: monthNetExp,
+    savings_rate_mese_pct: monthSr,
+    runway_mesi: v12.kpis.runwayMonths,
+    spese_per_categoria_mese: catBreakdown,
+    alert_mensili_categoria: ct.monthlyAlerts,
+    tendenze_6_mesi: ct.window6m,
+    tendenze_12_mesi: ct.window12m,
+  };
+
+  const prompt = [
+    'Sei un financial coach personale pragmatico, diretto e orientato ai trend mensili.',
+    'Analizza il mese indicato (tutti i valori in EUR, vista personale 50% Revolut; il PAC è solo capitale versato).',
+    'Evidenzia sia gli scostamenti del mese rispetto alla media sia le categorie strutturalmente in aumento o in calo su 6 e 12 mesi.',
+    'Rispondi SOLO con un oggetto JSON con questa struttura esatta:',
+    '{"riepilogo":"3-4 frasi concrete con numeri del mese e tendenze principali","consigli":["max 3 consigli pratici e misurabili"],"alert_ai":["note sintetiche sulle categorie in aumento o in declino su 6-12 mesi"]}',
+    'Dati:',
+    JSON.stringify(summaryInput),
+  ].join('\n');
+
+  const aiObj = callGeminiJson(cfg, prompt, 0.35, { ss: ss, source: 'report' });
+  const report = {
+    id: 'REPM_' + Date.now(),
+    tipoReport: 'mensile',
+    dataGenerazione: new Date().toISOString().replace('T', ' ').slice(0, 19),
+    periodoDa: periodFrom,
+    periodoA: periodTo,
+    riepilogo: String(aiObj.riepilogo || ''),
+    consigli: Array.isArray(aiObj.consigli) ? aiObj.consigli.slice(0, 3).map(String) : [],
+    alertAi: Array.isArray(aiObj.alert_ai) ? aiObj.alert_ai.slice(0, 6).map(String) : [],
+  };
+
+  const sheet = ss.getSheetByName(SHEET_NAMES.REPORTS);
+  ensureReportHeaders(sheet);
+  sheet.appendRow([
+    report.id,
+    report.dataGenerazione,
+    report.periodoDa,
+    report.periodoA,
+    report.riepilogo,
+    JSON.stringify(report.consigli),
+    JSON.stringify(report.alertAi),
+    'mensile',
+  ]);
+
+  return report;
+}
+
+function handleGenerateMonthlyReport(payload) {
+  const cfg = getScriptConfig();
+  const ss = getSpreadsheet();
+  const targetMonth = payload && payload.month ? String(payload.month).trim() : '';
+  const report = generateAndSaveMonthlyReport(ss, cfg, targetMonth);
+  return {
+    ok: true,
+    report: report,
+    dashboard: buildDashboardResponse(ss).dashboard,
+  };
+}
+
+function handleReclassifyTransactions(payload) {
+  const cfg = getScriptConfig();
+  const ss = getSpreadsheet();
+  const includeManual = Boolean(payload && payload.includeManual);
+
+  // 1. Aggiorna le regole Default alle 17 categorie mantenendo intatte quelle Manuale
+  const rulesSheet = ss.getSheetByName(SHEET_NAMES.RULES);
+  const existingRules = readRules(ss);
+  const manualRules = existingRules
+    .filter((r) => r.origine === 'Manuale')
+    .map((r) => [
+      r.id,
+      r.pattern,
+      LEGACY_CATEGORY_MAP[r.categoria] || r.categoria,
+      r.tipoOverride || '',
+      r.destOverride || '',
+      'Manuale',
+    ]);
+
+  const mergedRuleRows = manualRules.concat(DEFAULT_RULES);
+  if (rulesSheet.getLastRow() > 1) {
+    rulesSheet.getRange(2, 1, rulesSheet.getLastRow() - 1, HEADERS.RULES.length).clearContent();
+  }
+  if (mergedRuleRows.length > 0) {
+    rulesSheet.getRange(2, 1, mergedRuleRows.length, HEADERS.RULES.length).setValues(mergedRuleRows);
+  }
+
+  // Ordine ricerca: prima regole Manuale, poi Default
+  const activeRules = mergedRuleRows.map((r) => ({
+    id: String(r[0] || ''),
+    pattern: String(r[1] || ''),
+    categoria: String(r[2] || ''),
+    tipoOverride: String(r[3] || ''),
+    destOverride: String(r[4] || ''),
+    origine: String(r[5] || ''),
+  }));
+
+  // 2. Rilegge le righe grezze per rilevare e persistere le correzioni reali
+  const txSheet = ss.getSheetByName(SHEET_NAMES.TX);
+  const allTx = readTransactionsRaw(ss);
+  let partnerFixed = 0;
+  let reclassifiedByRules = 0;
+  let queuedForAI = 0;
+  let manualMigrated = 0;
+
+  allTx.forEach((tx) => {
+    // Auto-guarigione righe positive Revolut (Partner / Giroconto_In)
+    if (tx.Conto === 'Revolut' && tx.Importo_Netto > 0 && tx.Fonte_Categoria !== 'Manuale') {
+      const posType = classifyRevolutPositiveType(tx, cfg);
+      if (posType === 'Entrata_Partner') {
+        if (tx.Tipo !== 'Entrata_Partner') partnerFixed++;
+        tx.Tipo = 'Entrata_Partner';
+        tx.Conto_Destinazione = '';
+        tx.Categoria = 'Rimborsi';
+        tx.Fonte_Categoria = 'Regola_Revolut';
+        tx.Flag_Verifica = '';
+        return;
+      }
+      if (posType === 'Giroconto_In') {
+        if (tx.Tipo !== 'Giroconto_In') partnerFixed++;
+        tx.Tipo = 'Giroconto_In';
+        tx.Conto_Destinazione = 'Revolut';
+        tx.Categoria = 'Giroconto Revolut';
+        tx.Fonte_Categoria = 'Regola_Revolut';
+        tx.Flag_Verifica = '';
+        return;
+      }
+      if (posType === 'Entrata_Rimborso') {
+        tx.Tipo = 'Entrata_Rimborso';
+        tx.Conto_Destinazione = '';
+        tx.Categoria = 'Rimborsi';
+        tx.Fonte_Categoria = 'Regola_Revolut';
+        tx.Flag_Verifica = '';
+        return;
+      }
+    }
+
+    if (tx.Tipo !== 'Uscita' || !(tx.Importo_Netto < 0)) {
+      if (LEGACY_CATEGORY_MAP[tx.Categoria]) {
+        tx.Categoria = LEGACY_CATEGORY_MAP[tx.Categoria];
+      }
+      return;
+    }
+
+    if (tx.Fonte_Categoria === 'Manuale' && !includeManual) {
+      if (LEGACY_CATEGORY_MAP[tx.Categoria]) {
+        tx.Categoria = LEGACY_CATEGORY_MAP[tx.Categoria];
+        manualMigrated++;
+      }
+      return;
+    }
+
+    if (tx.Fonte_Categoria === 'Regola_Affitto' || (cfg.RENT_MATCH && matchesAnyName(tx.Descrizione, cfg.RENT_MATCH))) {
+      tx.Categoria = 'Casa';
+      tx.Fonte_Categoria = 'Regola_Affitto';
+      tx.Flag_Verifica = '';
+      reclassifiedByRules++;
+      return;
+    }
+
+    const rule = findRuleMatch(tx.Descrizione, activeRules);
+    if (rule) {
+      applyRuleOverride(tx, rule);
+      tx.Flag_Verifica = '';
+      reclassifiedByRules++;
+    } else {
+      tx.Categoria = 'Regali & Altro';
+      tx.Fonte_Categoria = 'Da_Categorizzare';
+      tx.Flag_Verifica = '';
+      queuedForAI++;
+    }
+  });
+
+  if (allTx.length > 0 && txSheet.getLastRow() >= 2) {
+    const col56 = allTx.map((tx) => [tx.Tipo, tx.Conto_Destinazione || '']);
+    txSheet.getRange(2, 5, col56.length, 2).setValues(col56);
+    const col1315 = allTx.map((tx) => [tx.Categoria, tx.Fonte_Categoria, tx.Flag_Verifica || '']);
+    txSheet.getRange(2, 13, col1315.length, 3).setValues(col1315);
+  }
+
+  setConfigValues(ss, { proposte_categorie_ai: '[]' });
+
+  return {
+    ok: true,
+    partnerFixed: partnerFixed,
+    reclassifiedByRules: reclassifiedByRules,
+    queuedForAI: queuedForAI,
+    manualMigrated: manualMigrated,
     dashboard: buildDashboardResponse(ss).dashboard,
   };
 }
@@ -2656,7 +3097,7 @@ function handleGetAccountDetail(payload) {
     .sort((a, b) => b.amount - a.amount);
 
   const totalTransactionsCount = matchingTx.length;
-  const txLimit = category !== 'all' ? 1000 : 250;
+  const txLimit = category !== 'all' ? 5000 : 250;
   const topExpenses = matchingTx.slice().sort((a, b) => b.amount - a.amount).slice(0, 15);
   const transactions = matchingTx.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, txLimit);
 
@@ -2871,7 +3312,16 @@ function handleAiChat(payload) {
 
 function handleSaveConfig(payload) {
   const ss = getSpreadsheet();
-  const allowed = ['pac_capitale_iniziale', 'contanti_iniziali', 'override_saldo_bbva', 'override_saldo_revolut'];
+  const allowed = [
+    'pac_capitale_iniziale',
+    'contanti_iniziali',
+    'override_saldo_bbva',
+    'override_saldo_revolut',
+    'pac_mensile_prospetto',
+    'stipendio_prospetto',
+    'pac_rendimento_attuale_pct',
+    'pac_rendimento_atteso_pct',
+  ];
   const updates = {};
   allowed.forEach((k) => {
     if (Object.prototype.hasOwnProperty.call(payload, k)) {
@@ -3103,8 +3553,12 @@ function detectRecurringPatterns(sortedAll) {
     const withinBandMonths = monthlyAmounts.filter((a) => a >= med * 0.55 && a <= med * 1.85).length;
     const varianceOk = (minM > 0 && (maxM / minM) <= 2.2) || withinBandMonths >= 3;
     const tightLargeRecurring = monthsCount >= 2 && med >= 300 && minM > 0 && (maxM / minM) <= 1.25;
+    const annualSpanDays = monthsCount >= 2
+      ? Math.round((parseIsoToUtcMs(byMonth[monthsKeys[monthsKeys.length - 1]].maxTx.Data) - parseIsoToUtcMs(byMonth[monthsKeys[0]].maxTx.Data)) / 86400000) / (monthsCount - 1)
+      : 0;
+    const annualRecurring = monthsCount >= 2 && annualSpanDays >= 300 && annualSpanDays <= 420 && med >= 40 && minM > 0 && (maxM / minM) <= 1.35;
 
-    if (!((monthsCount >= 3 && varianceOk) || tightLargeRecurring)) return;
+    if (!((monthsCount >= 3 && varianceOk) || tightLargeRecurring || annualRecurring)) return;
 
     recurringKeySet[key] = true;
 
@@ -3143,7 +3597,7 @@ function detectRecurringPatterns(sortedAll) {
     items.forEach((x) => { accCounts[x.Conto] = (accCounts[x.Conto] || 0) + 1; });
     const topAccount = Object.keys(accCounts).sort((a, b) => accCounts[b] - accCounts[a])[0] || latest.Conto;
 
-    if (med < 15 && latest.Categoria === 'Bar & Ristoranti') return;
+    if (med < 15 && (latest.Categoria === 'Bar & Caffè' || latest.Categoria === 'Ristoranti & Delivery')) return;
 
     patterns.push({
       patternKey: key,
@@ -3164,6 +3618,124 @@ function detectRecurringPatterns(sortedAll) {
 
   patterns.sort((a, b) => b.rawMedianAmount - a.rawMedianAmount);
   return { recurringKeySet: recurringKeySet, patterns: patterns };
+}
+
+function computeCategoryTrendsAndMonthlyAlerts(sortedAll, lastDate, revFactor) {
+  const byMonthCat = {};
+  const earliestYm = sortedAll.length > 0 ? sortedAll[0].Data.slice(0, 7) : lastDate.slice(0, 7);
+  sortedAll.forEach((t) => {
+    if (t.Tipo !== 'Uscita') return;
+    const ym = t.Data.slice(0, 7);
+    const factor = t.Conto === 'Revolut' ? revFactor : 1.0;
+    const amt = round2(Math.abs(t.Importo_Netto) * factor);
+    if (!byMonthCat[ym]) byMonthCat[ym] = {};
+    byMonthCat[ym][t.Categoria] = round2((byMonthCat[ym][t.Categoria] || 0) + amt);
+  });
+
+  const lastDay = Number(String(lastDate || '').slice(8, 10)) || 1;
+  const lastCompleteMonth = lastDay >= 25
+    ? lastDate.slice(0, 7)
+    : addMonthsIso(lastDate.slice(0, 7) + '-01', -1).slice(0, 7);
+
+  const months12 = [];
+  let cur = lastCompleteMonth;
+  for (let i = 0; i < 12; i++) {
+    if (cur < earliestYm) break;
+    months12.unshift(cur);
+    cur = addMonthsIso(cur + '-01', -1).slice(0, 7);
+  }
+  const months6 = months12.slice(-6);
+
+  const monthlyAlerts = [];
+  if (months12.length >= 3) {
+    const priorMonths = months12.slice(0, -1);
+    const lastMap = byMonthCat[lastCompleteMonth] || {};
+    const catSet = {};
+    months12.forEach((ym) => {
+      Object.keys(byMonthCat[ym] || {}).forEach((c) => { catSet[c] = true; });
+    });
+    Object.keys(catSet).forEach((cat) => {
+      const lastVal = round2(lastMap[cat] || 0);
+      const priorSum = priorMonths.reduce((s, ym) => s + ((byMonthCat[ym] && byMonthCat[ym][cat]) || 0), 0);
+      const priorAvg = round2(priorSum / priorMonths.length);
+      if (priorAvg < 20 || Math.abs(lastVal - priorAvg) < 20) return;
+      const deltaPct = round2(((lastVal - priorAvg) / priorAvg) * 100);
+      if (deltaPct >= 25 || deltaPct <= -25) {
+        const direction = deltaPct > 0 ? 'up' : 'down';
+        const severity = direction === 'up' ? (deltaPct >= 50 ? 'high' : 'medium') : 'low';
+        monthlyAlerts.push({
+          category: cat,
+          direction: direction,
+          severity: severity,
+          lastMonth: lastCompleteMonth,
+          lastAmount: lastVal,
+          avgAmount: priorAvg,
+          deltaPct: deltaPct,
+          message: `${cat}: ${deltaPct > 0 ? '+' : ''}${Math.round(deltaPct)}% nel mese ${lastCompleteMonth} (${lastVal.toFixed(0)}€ vs ${priorAvg.toFixed(0)}€/mese)`,
+        });
+      }
+    });
+    monthlyAlerts.sort((a, b) => Math.abs(b.deltaPct) - Math.abs(a.deltaPct));
+  }
+
+  function analyzeWindow(monthsList, minMonths) {
+    const n = monthsList.length;
+    if (n < minMonths) return [];
+    const half = Math.floor(n / 2);
+    const catSet = {};
+    monthsList.forEach((ym) => {
+      Object.keys(byMonthCat[ym] || {}).forEach((c) => { catSet[c] = true; });
+    });
+    const out = [];
+    const xMean = (n - 1) / 2;
+    let denom = 0;
+    for (let i = 0; i < n; i++) denom += (i - xMean) * (i - xMean);
+
+    Object.keys(catSet).forEach((cat) => {
+      const vals = monthsList.map((ym) => round2((byMonthCat[ym] && byMonthCat[ym][cat]) || 0));
+      const overallAvg = vals.reduce((s, v) => s + v, 0) / n;
+      if (overallAvg < 15) return;
+      const firstHalf = vals.slice(0, half);
+      const secondHalf = vals.slice(half);
+      const firstHalfAvg = firstHalf.reduce((s, v) => s + v, 0) / Math.max(1, firstHalf.length);
+      const secondHalfAvg = secondHalf.reduce((s, v) => s + v, 0) / Math.max(1, secondHalf.length);
+      if (Math.abs(secondHalfAvg - firstHalfAvg) < 15) return;
+
+      let numer = 0;
+      for (let i = 0; i < n; i++) numer += (i - xMean) * (vals[i] - overallAvg);
+      const slope = denom > 0 ? (numer / denom) : 0;
+      const deltaPct = firstHalfAvg > 0
+        ? round2(((secondHalfAvg - firstHalfAvg) / firstHalfAvg) * 100)
+        : (secondHalfAvg > 0 ? 100 : 0);
+
+      let direction = '';
+      if (deltaPct >= 18 && slope > 0) direction = 'up';
+      else if (deltaPct <= -18 && slope < 0) direction = 'down';
+      if (!direction) return;
+
+      out.push({
+        category: cat,
+        direction: direction,
+        deltaPct: deltaPct,
+        firstHalfAvg: round2(firstHalfAvg),
+        secondHalfAvg: round2(secondHalfAvg),
+        overallAvg: round2(overallAvg),
+        slopePerMonth: round2(slope),
+        monthsAnalyzed: n,
+        message: `${cat}: ${direction === 'up' ? 'in aumento' : 'in calo'} (${deltaPct > 0 ? '+' : ''}${Math.round(deltaPct)}%, da ${Math.round(firstHalfAvg)}€ a ${Math.round(secondHalfAvg)}€/mese)`,
+      });
+    });
+    out.sort((a, b) => Math.abs(b.deltaPct) - Math.abs(a.deltaPct));
+    return out.slice(0, 8);
+  }
+
+  return {
+    lastCompleteMonth: months12.length > 0 ? lastCompleteMonth : '',
+    completeMonthsCount: months12.length,
+    monthlyAlerts: monthlyAlerts.slice(0, 6),
+    window6m: analyzeWindow(months6, 4),
+    window12m: analyzeWindow(months12, 6),
+  };
 }
 
 function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rules, lastSyncStats) {
@@ -3593,6 +4165,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       accountDetails: accountStats,
       alerts: alerts.slice(0, 6),
       weeklyComparison: weeklyComparison,
+      categoryTrends: computeCategoryTrendsAndMonthlyAlerts(sortedAll, lastDate, revFactor),
     };
   }
 
@@ -3615,16 +4188,61 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     views['100'][pk].kpis.personalSavingsRate = views['50'][pk].kpis.savingsRate;
   });
 
+  const pacAvgByPeriod = {};
+  ['3m', '6m', '12m', 'all'].forEach((pk) => {
+    const vv = views['50'][pk];
+    const mSpan = Math.max(1, vv.monthsSpan);
+    pacAvgByPeriod[pk] = {
+      monthly: round2(vv.flows.toPac / mSpan),
+      total: round2(vv.flows.toPac),
+      months: round2(mSpan),
+    };
+  });
+  availableYears.forEach((yr) => {
+    const yrStart = `${yr}-01-01` < earliestDate ? earliestDate : `${yr}-01-01`;
+    const yrEnd = `${yr}-12-31` > lastDate ? lastDate : `${yr}-12-31`;
+    const yrDays = Math.max(1, Math.round((parseIsoToUtcMs(yrEnd) - parseIsoToUtcMs(yrStart)) / 86400000) + 1);
+    const yrMonths = Math.max(1, yrDays / 30.4375);
+    const yrTotal = round2(
+      pacCanonical.canonicalEvents
+        .filter((ev) => ev.Data >= yrStart && ev.Data <= yrEnd)
+        .reduce((s, ev) => s + ev.amount, 0)
+    );
+    pacAvgByPeriod['year:' + yr] = {
+      monthly: round2(yrTotal / yrMonths),
+      total: yrTotal,
+      months: round2(yrMonths),
+    };
+  });
+
+  const savedPacMonthly = (configMap.pac_mensile_prospetto !== '' && configMap.pac_mensile_prospetto !== undefined)
+    ? round2(parseNumberEU(configMap.pac_mensile_prospetto))
+    : 200;
+  const savedSalaryOverride = (configMap.stipendio_prospetto !== '' && configMap.stipendio_prospetto !== undefined)
+    ? round2(parseNumberEU(configMap.stipendio_prospetto))
+    : null;
+  const savedCurrentReturnPct = round2(parseNumberEU(configMap.pac_rendimento_attuale_pct || 0));
+  const savedExpectedReturnPct = round2(parseNumberEU(configMap.pac_rendimento_atteso_pct || 0));
+
   function buildProjectionBase(shareMode) {
     const v12 = views[shareMode]['12m'];
     const m = Math.max(1, v12.monthsSpan);
-    const pacMonthly = round2(v12.flows.toPac / m);
-    const netLiquidSavingsMonthly = round2((v12.kpis.totalIncome - v12.kpis.netExpenses - v12.flows.toPac) / m);
+    const pacMonthlyHist = round2(v12.flows.toPac / m);
+    const effPacMonthly = savedPacMonthly >= 0 ? savedPacMonthly : 200;
+    const effIncome = savedSalaryOverride !== null ? savedSalaryOverride : v12.kpis.avgMonthlyIncome;
+    const netLiquidSavingsMonthly = round2(effIncome - v12.kpis.avgMonthlyExpenses - effPacMonthly);
     return {
       referenceDate: lastDate,
       pacCurrent: silosBase.pac,
       liquidityCurrent: shareMode === '50' ? silosBase.liquidity50 : silosBase.liquidity100,
-      pacMonthly: pacMonthly,
+      pacMonthly: effPacMonthly,
+      pacMonthlyHistorical12m: pacMonthlyHist,
+      pacAvgByPeriod: pacAvgByPeriod,
+      baseMonthlySalary: salaryInfo.baseMonthly,
+      savedPacMonthly: effPacMonthly,
+      savedSalaryOverride: savedSalaryOverride,
+      savedCurrentReturnPct: savedCurrentReturnPct,
+      savedExpectedReturnPct: savedExpectedReturnPct,
       netLiquidSavingsMonthly: netLiquidSavingsMonthly,
       avgMonthlyIncome: v12.kpis.avgMonthlyIncome,
       avgMonthlyExpenses: v12.kpis.avgMonthlyExpenses,
@@ -3697,6 +4315,10 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       contanti_iniziali: cashInit,
       override_saldo_bbva: configMap.override_saldo_bbva || '',
       override_saldo_revolut: configMap.override_saldo_revolut || '',
+      pac_mensile_prospetto: savedPacMonthly,
+      stipendio_prospetto: savedSalaryOverride === null ? '' : savedSalaryOverride,
+      pac_rendimento_attuale_pct: savedCurrentReturnPct,
+      pac_rendimento_atteso_pct: savedExpectedReturnPct,
     },
     customCategories: getCustomCategories(configMap),
     categoryProposals: getCategoryProposals(configMap),
