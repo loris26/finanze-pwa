@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="description" content="Progressive Web App personale mobile-first per tracciare i 5 silos finanziari (BBVA, Webank, Revolut cointestato, PAC solo capitale versato, Contanti) con Google Drive e Gemini AI." />
+  <meta name="description" content="Progressive Web App personale per tracciare i 5 silos finanziari (BBVA, Webank, Revolut cointestato, PAC, Contanti) con Google Drive e Gemini AI." />
   <meta name="theme-color" id="themeColorMeta" content="#090c10" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -32,7 +32,7 @@
   <title>Finanze Silos — Dashboard Personale</title>
 </head>
 <body>
-  <!-- Header fisso globale -->
+  <!-- Header fisso globale (Desktop: barra singola con nav integrata · Mobile: 2 righe pulite) -->
   <header class="app-header">
     <div class="header-inner">
       <div class="header-top">
@@ -48,7 +48,41 @@
             </div>
           </div>
         </div>
+
+        <!-- Navigazione Desktop integrata nell'header -->
+        <nav class="desktop-nav" aria-label="Navigazione principale desktop">
+          <button class="desktop-nav-btn active" type="button" data-tab="panoramica" id="dnav-panoramica">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="10" width="3.5" height="10" rx="1.5"></rect>
+              <rect x="8.5" y="13" width="3.5" height="7" rx="1.5"></rect>
+              <rect x="14" y="4" width="3.5" height="16" rx="1.5"></rect>
+              <rect x="19.5" y="15" width="2" height="5" rx="1"></rect>
+            </svg>
+            <span>Panoramica</span>
+          </button>
+          <button class="desktop-nav-btn" type="button" data-tab="prospetto" id="dnav-prospetto">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="23 6 13.5 15.5 8.5 10.5 1 18"></polyline>
+              <polyline points="17 6 23 6 23 12"></polyline>
+            </svg>
+            <span>Prospetto</span>
+            <span id="dnavFutureDot" class="inline-nav-dot" style="display:none;">0</span>
+          </button>
+          <button class="desktop-nav-btn" type="button" data-tab="contanti" id="dnav-contanti">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9"></circle>
+              <line x1="12" y1="8" x2="12" y2="16"></line>
+              <line x1="8" y1="12" x2="16" y2="12"></line>
+            </svg>
+            <span>Contanti</span>
+          </button>
+        </nav>
+
         <div class="header-actions">
+          <button id="headerNetChipBtn" class="net-chip net-chip-btn desktop-only-chip" type="button" title="Imposta rendimento attuale Trade Republic" aria-label="Patrimonio netto, clicca per gestire rendimento Trade Republic">
+            <span>Patrimonio</span>
+            <strong id="headerNetWorth" class="money">—</strong>
+          </button>
           <button id="openChatBtn" class="icon-btn" type="button" aria-label="Apri Chat AI finanziaria" title="Chat AI">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
@@ -74,24 +108,28 @@
               <path d="M16 16h5v5"></path>
             </svg>
           </button>
-          <button id="settingsBtn" class="icon-btn" type="button" aria-label="Apri impostazioni" title="Impostazioni">
+          <button id="settingsBtn" class="icon-btn settings-icon-btn" type="button" aria-label="Apri impostazioni e sincronizzazione" title="Impostazioni &amp; Sync">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="3"></circle>
               <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01A1.65 1.65 0 0 0 10 3.09V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
             </svg>
+            <span id="settingsSyncDot" class="header-dot" style="display:none;">0</span>
           </button>
         </div>
       </div>
 
+      <!-- Barra controlli globali: quota Revolut + periodo unico (nessuna ripetizione) -->
       <div class="header-controls">
         <div class="segmented" role="group" aria-label="Quota Revolut">
           <button id="share50Btn" type="button" class="active" data-share="50">50% Mio</button>
           <button id="share100Btn" type="button" data-share="100">100% Coppia</button>
         </div>
-        <button id="headerNetChipBtn" class="net-chip net-chip-btn" type="button" title="Imposta rendimento attuale Trade Republic" aria-label="Patrimonio netto, tocca per gestire rendimento Trade Republic">
-          <span>Patrimonio</span>
-          <strong id="headerNetWorth" class="money">—</strong>
-        </button>
+        <div class="segmented compact" role="group" aria-label="Periodo globale">
+          <button type="button" data-period="3m">3M</button>
+          <button type="button" data-period="6m">6M</button>
+          <button type="button" data-period="12m" class="active">12M</button>
+          <button type="button" data-period="all">Tutto</button>
+        </div>
       </div>
     </div>
   </header>
@@ -99,160 +137,187 @@
   <!-- Main -->
   <main class="app-main">
     <div id="backendVersionBanner" class="backend-banner" style="display:none;" role="status"></div>
-    <!-- VISTA 1: SILOS & FLUSSI -->
-    <section id="view-silos" class="view-panel active" aria-label="Silos e Flussi">
-      <div class="card">
-        <div class="silos-hero-top">
-          <div>
-            <div class="hero-amount-label">Totale 5 Silos</div>
-            <div id="silosTotalValue" class="hero-amount money">—</div>
-          </div>
-          <div class="segmented compact" role="group" aria-label="Selettore periodo">
-            <button type="button" data-period="3m">3M</button>
-            <button type="button" data-period="6m">6M</button>
-            <button type="button" data-period="12m" class="active">12M</button>
-            <button type="button" data-period="all">Tutto</button>
-          </div>
-        </div>
-        <div id="silosGrid" class="silos-grid"></div>
-      </div>
 
-      <div class="card">
-        <div class="toolbar-row" style="margin-bottom:14px;">
-          <div class="segmented" role="group" aria-label="Modalità esplorazione" style="flex-wrap:wrap;">
-            <button id="exploreFlowsBtn" type="button" class="active" data-explore="flows">Movimenti tra conti</button>
-            <button id="exploreSpendingBtn" type="button" data-explore="spending">Dove vanno i soldi</button>
-            <button id="exploreIncomeBtn" type="button" data-explore="income">Entrate</button>
-          </div>
-          <div id="flowsChartToggle" class="segmented compact" role="group" aria-label="Tipo grafico flussi">
-            <button type="button" class="active" data-flow-chart="bars">Barre</button>
-            <button type="button" data-flow-chart="sankey">Sankey</button>
-          </div>
-          <div id="catChartToggle" class="segmented compact" role="group" aria-label="Tipo grafico categorie" style="display:none;">
-            <button type="button" class="active" data-cat-chart="donut">Ciambella</button>
-            <button type="button" data-cat-chart="hbar">Barre</button>
-            <button type="button" data-cat-chart="sankey">Sankey</button>
-          </div>
-        </div>
+    <!-- VISTA 1: PANORAMICA (Silos + Alert/KPI + Budget + Patrimonio + Esploratore + AI Coach + Dettaglio Conti) -->
+    <section id="view-panoramica" class="view-panel active" aria-label="Panoramica Finanziaria">
 
-        <div id="flowsSection">
-          <div id="flowsSummaryGrid" class="flows-summary-grid"></div>
-          <div id="flowsChartEl" class="chart-box tall"></div>
-        </div>
-
-        <div id="spendingSection" style="display:none;">
-          <div id="categoriesChartEl" class="chart-box"></div>
-          <div id="categoriesListEl" class="cat-list"></div>
-        </div>
-
-        <div id="incomeSection" style="display:none;">
-          <div class="segmented compact wrap-pills" role="group" aria-label="Filtro entrate" style="margin-bottom:12px;">
-            <button type="button" class="active" data-income-filter="all">Tutte</button>
-            <button type="button" data-income-filter="salary_only">Solo Stipendio</button>
-            <button type="button" data-income-filter="no_salary">Escludi Stipendio</button>
-            <button type="button" data-income-filter="extra">Extra &amp; Interessi</button>
-            <button id="incomeFilterPartnerBtn" type="button" data-income-filter="partner" style="display:none;">Partner</button>
-            <button type="button" data-income-filter="refunds">Rimborsi</button>
-          </div>
-          <div id="incomeSummaryGrid" class="flows-summary-grid"></div>
-          <div id="incomeChartEl" class="chart-box"></div>
-          <div id="incomeListEl" class="tx-list" style="margin-top:12px;"></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- VISTA 2: ANALISI & PATRIMONIO -->
-    <section id="view-analisi" class="view-panel" aria-label="Analisi e Patrimonio">
-      <div id="analisiBackBar" class="back-drill-bar" style="display:none;">
-        <button id="analisiBackBtn" class="btn btn-secondary btn-sm" type="button">← Torna a Silos</button>
-        <span id="analisiBackLabel" class="helper-text"></span>
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">KPI Patrimoniali</h2>
-            <p id="analisiPeriodLabel" class="card-subtitle">Basati sul periodo selezionato</p>
-          </div>
-          <div class="segmented compact" role="group" aria-label="Selettore periodo analisi">
-            <button type="button" data-period="3m">3M</button>
-            <button type="button" data-period="6m">6M</button>
-            <button type="button" data-period="12m" class="active">12M</button>
-            <button type="button" data-period="all">Tutto</button>
-          </div>
-        </div>
-        <div id="kpiGrid" class="kpi-grid"></div>
-      </div>
-
-      <div class="card" id="currentMonthBudgetCard">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">Budget Mese Corrente</h2>
-            <p id="budgetSubtitle" class="card-subtitle">Confronto speso finora vs budget mensili confermati</p>
-          </div>
-          <button id="editBudgetBtn" class="btn btn-secondary btn-sm" type="button">Modifica budget</button>
-        </div>
-        <div id="budgetContent"></div>
-      </div>
-
-      <div class="card" id="netWorthHistoryCard">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">Evoluzione Patrimonio Netto</h2>
-            <p id="netWorthHistorySub" class="card-subtitle">Liquidità + PAC mese per mese</p>
-          </div>
-          <span id="netWorthDeltaPill" class="nw-delta-pill pos" style="display:none;">—</span>
-        </div>
-        <div id="netWorthHistoryChartEl" class="chart-box tall" aria-label="Grafico storico patrimonio netto"></div>
-      </div>
-
-      <div class="card" id="coupleBalanceCard">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">Bilancio Coppia 50/50 · Revolut</h2>
-            <p id="coupleBalanceSub" class="card-subtitle">Versamenti del mese in corso sul conto cointestato</p>
-          </div>
-        </div>
-        <div id="coupleBalanceContent"></div>
-      </div>
-
-      <div class="card" id="aiCoachCard">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">Alert Automatici &amp; AI Coach</h2>
-            <p class="card-subtitle">Alert settimanali e mensili (depurati da affitto/Casa), trend 6–12M e chat AI</p>
-          </div>
-          <div class="segmented compact wrap-pills" role="group" aria-label="Modalità AI Coach">
-            <button id="coachWeeklyTabBtn" type="button" class="active" data-coach-tab="weekly">Settimanale</button>
-            <button id="coachMonthlyTabBtn" type="button" data-coach-tab="monthly">Mensile</button>
-            <button id="coachChatTabBtn" type="button" data-coach-tab="chat">Chat AI</button>
-          </div>
-        </div>
-        <div id="alertsContainer"></div>
-        <div id="categoryTrendsSection" class="trend-alerts-box"></div>
-        <div id="aiCoachBox" class="ai-coach-box"></div>
-        <div id="aiChatBox" class="ai-chat-box" style="display:none;">
-          <div class="chat-toolbar">
-            <div class="quick-prompts">
-              <button type="button" class="prompt-chip" data-quick-prompt="Quali sono le mie spese ricorrenti più importanti?">Spese ricorrenti</button>
-              <button type="button" class="prompt-chip" data-quick-prompt="Dammi consigli pratici di budget sugli ultimi 12 mesi.">Consigli budget</button>
-              <button type="button" class="prompt-chip" data-quick-prompt="Quanto ho speso in Ristoranti quest'anno?">Query Ristoranti</button>
+      <!-- 1. ALERT & ANOMALIE DI SPESA (priorità massima, collassabile) -->
+      <div class="card card-anomalies" id="anomaliesCard">
+        <div class="collapsible-head">
+          <div class="collapsible-head-main">
+            <div class="anomalies-title-row">
+              <h2 class="card-title">Alert &amp; Anomalie di Spesa</h2>
+              <span id="anomaliesCountPill" class="anomaly-pill ok">Nella media ✓</span>
             </div>
-            <button id="clearChatBtn" class="btn btn-secondary btn-sm" type="button" title="Cancella cronologia chat">Pulisci</button>
+            <p id="anomaliesSubtitle" class="card-subtitle">Categorie fuori media, sforamenti budget e spese insolite</p>
           </div>
-          <div id="aiChatMessages" class="chat-messages" aria-live="polite"></div>
-          <form id="aiChatForm" class="chat-form">
-            <input id="aiChatInput" class="input" type="text" maxlength="500" placeholder="Chiedi all'AI dei tuoi movimenti, categorie, totali..." autocomplete="off" />
-            <button id="aiChatSendBtn" class="btn btn-primary btn-sm" type="submit">Invia</button>
-          </form>
+          <button class="collapse-btn" type="button" data-collapse="anomalies" aria-expanded="true" aria-controls="anomaliesBody" aria-label="Comprimi o espandi alert di spesa" title="Comprimi / Espandi">
+            <svg class="collapse-chevron" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </button>
+        </div>
+        <div id="anomaliesBody" class="collapsible-body">
+          <div id="alertsContainer"></div>
+          <div id="categoryTrendsSection" class="trend-alerts-box"></div>
         </div>
       </div>
 
+      <!-- 2. HERO ORIZZONTALE: 5 Silos (sinistra) + KPI Chiave (destra) -->
+      <div class="desktop-grid-hero">
+        <div class="card" id="silosCard">
+          <div class="silos-hero-top">
+            <div>
+              <div class="hero-amount-label">Patrimonio · 5 Silos</div>
+              <div id="silosTotalValue" class="hero-amount money">—</div>
+            </div>
+            <button id="silosTrBadgeBtn" class="badge ai clickable-badge" type="button" title="Gestisci rendimento Trade Republic">
+              PAC: Solo versato
+            </button>
+          </div>
+          <div id="silosGrid" class="silos-grid"></div>
+        </div>
+
+        <div class="card" id="kpiCard">
+          <div class="card-header" style="margin-bottom:12px;">
+            <div>
+              <h2 class="card-title">KPI Chiave</h2>
+              <p id="analisiPeriodLabel" class="card-subtitle">Basati sul periodo selezionato</p>
+            </div>
+          </div>
+          <div id="kpiGrid" class="kpi-grid"></div>
+        </div>
+      </div>
+
+      <!-- 3. BUDGET MESE CORRENTE + EVOLUZIONE PATRIMONIO NETTO (2 colonne su PC) -->
+      <div class="desktop-grid-2">
+        <div class="card" id="currentMonthBudgetCard">
+          <div class="card-header" style="margin-bottom:12px;">
+            <div>
+              <h2 class="card-title">Budget Mese Corrente</h2>
+              <p id="budgetSubtitle" class="card-subtitle">Confronto speso finora vs budget mensili confermati</p>
+            </div>
+            <div class="card-header-actions">
+              <button id="editBudgetBtn" class="btn btn-secondary btn-sm" type="button">Modifica</button>
+              <button class="collapse-btn" type="button" data-collapse="budgetList" aria-expanded="true" aria-controls="budgetListCollapse" aria-label="Comprimi o espandi categorie budget" title="Mostra / Nascondi categorie budget">
+                <svg class="collapse-chevron" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="6 9 12 15 18 9"></polyline>
+                </svg>
+              </button>
+            </div>
+          </div>
+          <div id="budgetContent"></div>
+        </div>
+
+        <div class="card" id="netWorthHistoryCard">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Evoluzione Patrimonio Netto</h2>
+              <p id="netWorthHistorySub" class="card-subtitle">Liquidità + PAC mese per mese</p>
+            </div>
+            <span id="netWorthDeltaPill" class="nw-delta-pill pos" style="display:none;">—</span>
+          </div>
+          <div id="netWorthHistoryChartEl" class="chart-box tall" aria-label="Grafico storico patrimonio netto"></div>
+        </div>
+      </div>
+
+      <!-- 4. ESPLORATORE (Flussi / Categorie / Entrate) + AI COACH & CHAT (2 colonne su PC) -->
+      <div class="desktop-grid-explore">
+        <div class="card" id="explorerCard">
+          <div class="toolbar-row" style="margin-bottom:14px;">
+            <div class="segmented" role="group" aria-label="Modalità esplorazione" style="flex-wrap:wrap;">
+              <button id="exploreSpendingBtn" type="button" class="active" data-explore="spending">Dove vanno i soldi</button>
+              <button id="exploreFlowsBtn" type="button" data-explore="flows">Flussi tra conti</button>
+              <button id="exploreIncomeBtn" type="button" data-explore="income">Entrate</button>
+            </div>
+            <div id="flowsChartToggle" class="segmented compact" role="group" aria-label="Tipo grafico flussi" style="display:none;">
+              <button type="button" class="active" data-flow-chart="bars">Barre</button>
+              <button type="button" data-flow-chart="sankey">Sankey</button>
+            </div>
+            <div id="catChartToggle" class="segmented compact" role="group" aria-label="Tipo grafico categorie">
+              <button type="button" class="active" data-cat-chart="donut">Ciambella</button>
+              <button type="button" data-cat-chart="hbar">Barre</button>
+              <button type="button" data-cat-chart="sankey">Sankey</button>
+            </div>
+          </div>
+
+          <div id="spendingSection">
+            <div id="categoriesChartEl" class="chart-box"></div>
+            <div class="sub-collapsible-bar">
+              <span class="detail-hint">Dettaglio categorie di spesa <strong id="spendingCatCount" class="mono"></strong></span>
+              <button class="collapse-btn collapse-btn-sm" type="button" data-collapse="spendingCats" aria-expanded="true" aria-controls="categoriesListEl" aria-label="Comprimi o espandi elenco categorie di spesa" title="Comprimi / Espandi categorie">
+                <svg class="collapse-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="6 9 12 15 18 9"></polyline>
+                </svg>
+              </button>
+            </div>
+            <div id="categoriesListEl" class="cat-list collapsible-body"></div>
+          </div>
+
+          <div id="flowsSection" style="display:none;">
+            <div id="flowsSummaryGrid" class="flows-summary-grid"></div>
+            <div id="flowsChartEl" class="chart-box tall"></div>
+          </div>
+
+          <div id="incomeSection" style="display:none;">
+            <div class="segmented compact wrap-pills" role="group" aria-label="Filtro entrate" style="margin-bottom:12px;">
+              <button type="button" class="active" data-income-filter="all">Tutte</button>
+              <button type="button" data-income-filter="salary_only">Solo Stipendio</button>
+              <button type="button" data-income-filter="no_salary">Escludi Stipendio</button>
+              <button type="button" data-income-filter="extra">Extra &amp; Interessi</button>
+              <button id="incomeFilterPartnerBtn" type="button" data-income-filter="partner" style="display:none;">Partner</button>
+              <button type="button" data-income-filter="refunds">Rimborsi</button>
+            </div>
+            <div id="incomeSummaryGrid" class="flows-summary-grid"></div>
+            <div id="incomeChartEl" class="chart-box"></div>
+            <div id="incomeListEl" class="tx-list" style="margin-top:12px;"></div>
+          </div>
+        </div>
+
+        <div class="card" id="aiCoachCard">
+          <div class="collapsible-head">
+            <div class="collapsible-head-main">
+              <h2 class="card-title">AI Coach &amp; Chat</h2>
+              <p class="card-subtitle">Report Gemini settimanali/mensili e query in linguaggio naturale</p>
+            </div>
+            <button class="collapse-btn" type="button" data-collapse="aiCoach" aria-expanded="true" aria-controls="aiCoachCollapseBody" aria-label="Comprimi o espandi AI Coach" title="Comprimi / Espandi">
+              <svg class="collapse-chevron" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </button>
+          </div>
+          <div id="aiCoachCollapseBody" class="collapsible-body">
+            <div class="segmented compact wrap-pills" role="group" aria-label="Modalità AI Coach" style="margin:10px 0 12px;">
+              <button id="coachWeeklyTabBtn" type="button" class="active" data-coach-tab="weekly">Settimanale</button>
+              <button id="coachMonthlyTabBtn" type="button" data-coach-tab="monthly">Mensile</button>
+              <button id="coachChatTabBtn" type="button" data-coach-tab="chat">Chat AI</button>
+            </div>
+            <div id="aiCoachBox" class="ai-coach-box"></div>
+            <div id="aiChatBox" class="ai-chat-box" style="display:none;">
+              <div class="chat-toolbar">
+                <div class="quick-prompts">
+                  <button type="button" class="prompt-chip" data-quick-prompt="Quali sono le mie spese ricorrenti più importanti?">Spese ricorrenti</button>
+                  <button type="button" class="prompt-chip" data-quick-prompt="Dammi consigli pratici di budget sugli ultimi 12 mesi.">Consigli budget</button>
+                  <button type="button" class="prompt-chip" data-quick-prompt="Quanto ho speso in Ristoranti quest'anno?">Query Ristoranti</button>
+                </div>
+                <button id="clearChatBtn" class="btn btn-secondary btn-sm" type="button" title="Cancella cronologia chat">Pulisci</button>
+              </div>
+              <div id="aiChatMessages" class="chat-messages" aria-live="polite"></div>
+              <form id="aiChatForm" class="chat-form">
+                <input id="aiChatInput" class="input" type="text" maxlength="500" placeholder="Chiedi all'AI dei tuoi movimenti, categorie, totali..." autocomplete="off" />
+                <button id="aiChatSendBtn" class="btn btn-primary btn-sm" type="submit">Invia</button>
+              </form>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 5. DETTAGLIO CONTI & MOVIMENTI (su PC: grafico trend a sinistra, liste/movimenti a destra) -->
       <div class="card" id="detailContiCard">
         <div class="card-header detail-header-clean">
           <div>
-            <h2 class="card-title">Dettaglio Conti</h2>
-            <p id="detailRangeSubtitle" class="card-subtitle">Saldo medio ponderato e spese nette</p>
+            <h2 class="card-title">Dettaglio Conti &amp; Movimenti</h2>
+            <p id="detailRangeSubtitle" class="card-subtitle">Saldo medio ponderato, trend e movimenti filtrabili</p>
           </div>
           <div class="detail-header-actions">
             <button id="detailFilterToggleBtn" class="icon-btn filter-icon-btn" type="button" aria-expanded="false" aria-controls="detailFilterDrawer" title="Filtra periodo e categoria" aria-label="Apri filtri calendario e categoria">
@@ -264,319 +329,299 @@
               </svg>
               <span id="detailFilterDot" class="filter-dot" style="display:none;"></span>
             </button>
+            <button class="collapse-btn" type="button" data-collapse="detailConti" aria-expanded="true" aria-controls="detailContiBody" aria-label="Comprimi o espandi dettaglio conti" title="Comprimi / Espandi">
+              <svg class="collapse-chevron" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </button>
           </div>
         </div>
 
-        <div class="detail-top-bar">
-          <div class="segmented compact wrap-pills" role="group" aria-label="Filtro conto">
-            <button type="button" class="active" data-detail-account="all">Tutti</button>
-            <button type="button" data-detail-account="BBVA">BBVA</button>
-            <button type="button" data-detail-account="Webank">Webank</button>
-            <button type="button" data-detail-account="Revolut">Revolut</button>
-            <button type="button" data-detail-account="Contanti">Contanti</button>
-          </div>
-        </div>
-
-        <div id="detailActiveChips" class="detail-active-chips"></div>
-
-        <div id="detailFilterDrawer" class="detail-filter-drawer" style="display:none;">
-          <div id="detailPresetBar" class="segmented compact wrap-pills" role="group" aria-label="Periodo rapido dettaglio conti">
-            <button type="button" data-detail-preset="3d">3G</button>
-            <button type="button" data-detail-preset="7d">7G</button>
-            <button type="button" data-detail-preset="1m">1M</button>
-            <button type="button" data-detail-preset="3m">3M</button>
-            <button type="button" data-detail-preset="6m">6M</button>
-            <button type="button" data-detail-preset="12m" class="active">12M</button>
-            <button type="button" data-detail-preset="all">Tutto</button>
-          </div>
-          <div id="detailYearPills" class="segmented compact wrap-pills" role="group" aria-label="Filtra per anno"></div>
-          <div class="detail-custom-grid">
-            <div class="field">
-              <label for="detailStartDate">Da</label>
-              <input id="detailStartDate" class="input mono" type="date" />
-            </div>
-            <div class="field">
-              <label for="detailEndDate">A</label>
-              <input id="detailEndDate" class="input mono" type="date" />
-            </div>
-            <div class="field">
-              <label for="detailCategorySelect">Categoria</label>
-              <select id="detailCategorySelect" class="select"></select>
+        <div id="detailContiBody" class="collapsible-body">
+          <div class="detail-top-bar">
+            <div class="segmented compact wrap-pills" role="group" aria-label="Filtro conto">
+              <button type="button" class="active" data-detail-account="all">Tutti</button>
+              <button type="button" data-detail-account="BBVA">BBVA</button>
+              <button type="button" data-detail-account="Webank">Webank</button>
+              <button type="button" data-detail-account="Revolut">Revolut</button>
+              <button type="button" data-detail-account="Contanti">Contanti</button>
             </div>
           </div>
-        </div>
 
-        <div id="detailPerAccountNet" class="net-account-strip"></div>
-        <div id="detailAccountSummary" class="flows-summary-grid"></div>
+          <div id="detailActiveChips" class="detail-active-chips"></div>
 
-        <div class="detail-trend-box">
-          <div class="detail-section-head">
-            <div class="segmented compact" role="group" aria-label="Tipo di trend">
-              <button type="button" class="active" data-detail-trend="spending">Trend Spese</button>
-              <button type="button" data-detail-trend="income">Trend Entrate</button>
-              <button type="button" data-detail-trend="balance">Trend Saldo</button>
+          <div id="detailFilterDrawer" class="detail-filter-drawer" style="display:none;">
+            <div id="detailPresetBar" class="segmented compact wrap-pills" role="group" aria-label="Periodo rapido dettaglio conti">
+              <button type="button" data-detail-preset="3d">3G</button>
+              <button type="button" data-detail-preset="7d">7G</button>
+              <button type="button" data-detail-preset="1m">1M</button>
+              <button type="button" data-detail-preset="3m">3M</button>
+              <button type="button" data-detail-preset="6m">6M</button>
+              <button type="button" data-detail-preset="12m" class="active">12M</button>
+              <button type="button" data-detail-preset="all">Tutto</button>
             </div>
-            <div id="detailTrendTypeToggle" class="segmented compact" role="group" aria-label="Stile grafico trend">
-              <button type="button" class="active" data-detail-trend-type="bar">Barre</button>
-              <button type="button" data-detail-trend-type="line">Linea</button>
-            </div>
-          </div>
-          <p id="detailTrendMeta" class="detail-trend-meta"></p>
-          <div id="detailTrendChartEl" class="chart-box detail-trend-chart" aria-label="Grafico trend dettaglio conti"></div>
-        </div>
-
-        <div id="detailSubTabs" class="segmented detail-subtabs" role="group" aria-label="Sezione dettaglio conti">
-          <button type="button" class="active" data-detail-subtab="categories">Categorie</button>
-          <button type="button" data-detail-subtab="top">Top spese</button>
-          <button type="button" data-detail-subtab="transactions">Movimenti (<span id="detailTxCountLabel">0</span>)</button>
-        </div>
-
-        <div id="detailPanelCategories" class="detail-subpanel">
-          <div class="detail-section-head">
-            <span class="detail-hint">Tocca una categoria per filtrare trend e movimenti</span>
-          </div>
-          <div id="detailCategoryList" class="cat-list"></div>
-        </div>
-
-        <div id="detailPanelTop" class="detail-subpanel" style="display:none;">
-          <div class="detail-section-head">
-            <span class="detail-hint">Spese più alte nel periodo</span>
-            <div id="detailTopLimitBar" class="segmented compact" role="group" aria-label="Numero top spese">
-              <button type="button" class="active" data-top-limit="5">5</button>
-              <button type="button" data-top-limit="10">10</button>
-              <button type="button" data-top-limit="20">20</button>
-              <button type="button" data-top-limit="all">Tutte</button>
-            </div>
-          </div>
-          <div id="detailTopExpenses" class="tx-list"></div>
-        </div>
-
-        <div id="detailPanelTransactions" class="detail-subpanel" style="display:none;">
-          <div class="detail-section-head">
-            <span class="detail-hint">Uscite filtrate (esclusi giroconti, entrate e rimborsi verificati)</span>
-            <div class="detail-tx-controls">
-              <div class="segmented compact" role="group" aria-label="Ordina movimenti">
-                <button type="button" class="active" data-detail-sort="date">Data ↓</button>
-                <button type="button" data-detail-sort="amount">Importo ↓</button>
+            <div id="detailYearPills" class="segmented compact wrap-pills" role="group" aria-label="Filtra per anno"></div>
+            <div class="detail-custom-grid">
+              <div class="field">
+                <label for="detailStartDate">Da</label>
+                <input id="detailStartDate" class="input mono" type="date" />
               </div>
-              <button type="button" id="clearDetailCatBtn" class="btn btn-secondary btn-sm" style="display:none;">✕ Tutte</button>
+              <div class="field">
+                <label for="detailEndDate">A</label>
+                <input id="detailEndDate" class="input mono" type="date" />
+              </div>
+              <div class="field">
+                <label for="detailCategorySelect">Categoria</label>
+                <select id="detailCategorySelect" class="select"></select>
+              </div>
             </div>
           </div>
-          <div id="detailTxList" class="tx-list"></div>
-        </div>
-      </div>
-    </section>
 
-    <!-- VISTA 3: PROSPETTO FUTURO -->
-    <section id="view-prospetto" class="view-panel" aria-label="Prospetto Futuro">
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">Prospetto Futuro</h2>
-            <p id="projectionSubtitle" class="card-subtitle">Simulazione liquida netta + PAC (0% = solo capitale versato)</p>
-          </div>
-          <div class="segmented compact" role="group" aria-label="Orizzonte temporale">
-            <button type="button" data-horizon="6">6M</button>
-            <button type="button" data-horizon="12" class="active">12M</button>
-            <button type="button" data-horizon="24">24M</button>
-            <button type="button" data-horizon="36">36M</button>
-          </div>
-        </div>
-        <div class="proj-controls-grid">
-          <div class="field">
-            <label for="projTargetYear">Anno obiettivo (opz.)</label>
-            <input id="projTargetYear" class="input mono" type="number" min="2027" max="2075" step="1" placeholder="es. 2037" />
-          </div>
-          <div class="field">
-            <label for="projPacMonthly">PAC mensile prospetto (€)</label>
-            <input id="projPacMonthly" class="input mono" type="number" min="0" step="10" value="200" placeholder="200" />
-          </div>
-          <div class="field">
-            <label for="projIncomeOverride">Stipendio / Entrate (€/mese)</label>
-            <input id="projIncomeOverride" class="input mono" type="number" min="0" step="10" placeholder="Automatico" />
-          </div>
-          <div class="field" title="Guadagno/perdita attuale % visibile oggi su Trade Republic (cambia il capitale di partenza se il flag è attivo)">
-            <label for="projCurrentReturn">Rendimento attuale TR (%)</label>
-            <input id="projCurrentReturn" class="input mono" type="number" min="-95" max="500" step="0.1" value="0" placeholder="es. 6.4" />
-          </div>
-          <div class="field" title="Rendimento medio annuo ipotizzato da oggi in avanti (composto ogni mese)">
-            <label for="projExpectedReturn">Rendimento annuo atteso (%)</label>
-            <input id="projExpectedReturn" class="input mono" type="number" min="-95" max="100" step="0.1" value="0" placeholder="es. -5 o 7" />
-          </div>
-        </div>
-        <div id="projTrValueNote" class="helper-text" style="margin-top:8px;"></div>
-        <div class="proj-actions-row">
-          <button id="saveProjParamsBtn" class="btn btn-primary btn-sm" type="button">Salva parametri</button>
-          <button id="resetProjIncomeBtn" class="btn btn-secondary btn-sm" type="button">Stipendio auto</button>
-        </div>
-        <div id="projPacHistoryBar" class="proj-pac-history">
-          <div class="proj-pac-history-left">
-            <label for="projPacAvgSelect">Media PAC storica</label>
-            <select id="projPacAvgSelect" class="select select-sm"></select>
-          </div>
-          <div class="proj-pac-history-right">
-            <strong id="projPacAvgValue" class="mono">—</strong>
-            <button id="applyPacAvgBtn" class="btn btn-secondary btn-sm" type="button">Usa media</button>
-          </div>
-        </div>
-        <div id="projectionGrid" class="projection-grid"></div>
-        <div id="projectionChartEl" class="chart-box tall" style="margin-top:14px;" aria-label="Grafico proiezione patrimonio"></div>
-        <div id="projectionFormula" class="proj-formula"></div>
-        <div id="projectionMatched" style="margin-top:8px;"></div>
-        <div id="projFutureLinkRow" class="proj-future-link-row">
-          <button id="goToFutureExpensesBtn" class="btn btn-secondary btn-sm" type="button">Vedi spese future &amp; stime</button>
-        </div>
-      </div>
-    </section>
+          <div id="detailPerAccountNet" class="net-account-strip"></div>
+          <div id="detailAccountSummary" class="flows-summary-grid"></div>
 
-    <!-- VISTA 4: CONTANTI & SPESE FUTURE -->
-    <section id="view-contanti" class="view-panel" aria-label="Contanti e Spese Future">
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">Quick-Add Contanti</h2>
-            <p class="card-subtitle">Registra entrate o spese in contanti (es. regali o piccoli acquisti)</p>
-          </div>
-          <div id="cashBalancePill" class="badge manuale" style="font-size:11.5px;padding:4px 9px;">—</div>
-        </div>
-        <form id="cashForm" class="form-grid">
-          <input id="cashEditId" type="hidden" value="" />
-          <div class="field full">
-            <div class="segmented" style="width:100%;" role="group" aria-label="Direzione movimento">
-              <button id="cashDirOutBtn" type="button" class="active" style="flex:1;" data-cash-dir="Uscita">Spesa (−)</button>
-              <button id="cashDirInBtn" type="button" style="flex:1;" data-cash-dir="Entrata">Entrata (+)</button>
+          <div class="detail-split-desktop">
+            <div class="detail-trend-box">
+              <div class="detail-section-head">
+                <div class="segmented compact" role="group" aria-label="Tipo di trend">
+                  <button type="button" class="active" data-detail-trend="spending">Trend Spese</button>
+                  <button type="button" data-detail-trend="income">Trend Entrate</button>
+                  <button type="button" data-detail-trend="balance">Trend Saldo</button>
+                </div>
+                <div id="detailTrendTypeToggle" class="segmented compact" role="group" aria-label="Stile grafico trend">
+                  <button type="button" class="active" data-detail-trend-type="bar">Barre</button>
+                  <button type="button" data-detail-trend-type="line">Linea</button>
+                </div>
+              </div>
+              <p id="detailTrendMeta" class="detail-trend-meta"></p>
+              <div id="detailTrendChartEl" class="chart-box detail-trend-chart" aria-label="Grafico trend dettaglio conti"></div>
+            </div>
+
+            <div class="detail-lists-col">
+              <div id="detailSubTabs" class="segmented detail-subtabs" role="group" aria-label="Sezione dettaglio conti">
+                <button type="button" class="active" data-detail-subtab="categories">Categorie</button>
+                <button type="button" data-detail-subtab="top">Top spese</button>
+                <button type="button" data-detail-subtab="transactions">Movimenti (<span id="detailTxCountLabel">0</span>)</button>
+              </div>
+
+              <div id="detailPanelCategories" class="detail-subpanel">
+                <div class="detail-section-head">
+                  <span class="detail-hint">Tocca una categoria per filtrare trend e movimenti</span>
+                </div>
+                <div id="detailCategoryList" class="cat-list detail-scroll-list"></div>
+              </div>
+
+              <div id="detailPanelTop" class="detail-subpanel" style="display:none;">
+                <div class="detail-section-head">
+                  <span class="detail-hint">Spese più alte nel periodo</span>
+                  <div id="detailTopLimitBar" class="segmented compact" role="group" aria-label="Numero top spese">
+                    <button type="button" class="active" data-top-limit="5">5</button>
+                    <button type="button" data-top-limit="10">10</button>
+                    <button type="button" data-top-limit="20">20</button>
+                    <button type="button" data-top-limit="all">Tutte</button>
+                  </div>
+                </div>
+                <div id="detailTopExpenses" class="tx-list detail-scroll-list"></div>
+              </div>
+
+              <div id="detailPanelTransactions" class="detail-subpanel" style="display:none;">
+                <div class="detail-section-head">
+                  <span class="detail-hint">Uscite filtrate (esclusi giroconti, entrate e rimborsi verificati)</span>
+                  <div class="detail-tx-controls">
+                    <div class="segmented compact" role="group" aria-label="Ordina movimenti">
+                      <button type="button" class="active" data-detail-sort="date">Data ↓</button>
+                      <button type="button" data-detail-sort="amount">Importo ↓</button>
+                    </div>
+                    <button type="button" id="clearDetailCatBtn" class="btn btn-secondary btn-sm" style="display:none;">✕ Tutte</button>
+                  </div>
+                </div>
+                <div id="detailTxList" class="tx-list detail-scroll-list"></div>
+              </div>
             </div>
           </div>
-          <div class="field">
-            <label for="cashAmount">Importo (€)</label>
-            <input id="cashAmount" class="input mono" type="number" step="0.01" min="0.01" placeholder="25.00" required />
-          </div>
-          <div class="field">
-            <label for="cashDate">Data</label>
-            <input id="cashDate" class="input mono" type="date" required />
-          </div>
-          <div class="field">
-            <label for="cashCategory">Categoria</label>
-            <select id="cashCategory" class="select"></select>
-          </div>
-          <div class="field">
-            <label for="cashNote">Nota</label>
-            <input id="cashNote" class="input" type="text" maxlength="120" placeholder="Es. Mercato, regalo genitori..." />
-          </div>
-          <div class="field full btn-row">
-            <button id="cashSubmitBtn" class="btn btn-primary" type="submit" style="flex:1;">Aggiungi movimento contanti</button>
-            <button id="cashCancelEditBtn" class="btn btn-secondary" type="button" style="display:none;">Annulla</button>
-          </div>
-        </form>
-        <h3 style="margin:18px 0 10px;font-size:13px;color:var(--text-secondary);">Ultimi movimenti contanti</h3>
-        <div id="recentCashList" class="tx-list"></div>
+        </div>
       </div>
 
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">Spese Future &amp; Stime</h2>
-            <p class="card-subtitle">Conferma le ricorrenze stimate dallo storico; le mancate/diverse vengono rimosse dopo verifica</p>
+      <!-- 6. BILANCIO COPPIA (secondario, chiuso di default, riepilogo in 1 riga) -->
+      <div class="card card-subtle" id="coupleBalanceCard">
+        <div class="collapsible-head">
+          <div class="collapsible-head-main">
+            <div class="couple-compact-row">
+              <h2 class="card-title" style="font-size:13.5px;color:var(--text-secondary);">Bilancio Coppia 50/50 · Revolut</h2>
+              <span id="coupleCompactSummary" class="couple-inline-summary">—</span>
+            </div>
+            <p id="coupleBalanceSub" class="card-subtitle">Versamenti del mese in corso sul conto cointestato</p>
           </div>
-          <button id="reconcileFutureBtn" class="btn btn-secondary btn-sm" type="button">Verifica scadute</button>
+          <button class="collapse-btn" type="button" data-collapse="coupleBalance" aria-expanded="false" aria-controls="coupleBalanceContent" aria-label="Espandi o comprimi bilancio coppia" title="Espandi / Comprimi">
+            <svg class="collapse-chevron" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </button>
         </div>
-        <form id="futureForm" class="form-grid">
-          <input id="futureEditId" type="hidden" value="" />
-          <div class="field">
-            <label for="futureTitle">Titolo</label>
-            <input id="futureTitle" class="input" type="text" maxlength="80" placeholder="Es. Assicurazione auto" required />
-          </div>
-          <div class="field">
-            <label for="futureAmount">Importo (€)</label>
-            <input id="futureAmount" class="input mono" type="number" step="0.01" min="0.01" placeholder="600.00" required />
-          </div>
-          <div class="field">
-            <label for="futureDate">Data prevista</label>
-            <input id="futureDate" class="input mono" type="date" required />
-          </div>
-          <div class="field">
-            <label for="futureRecurrence">Ricorrenza</label>
-            <select id="futureRecurrence" class="select">
-              <option value="singola">Singola</option>
-              <option value="mensile">Mensile</option>
-              <option value="bimestrale">Bimestrale</option>
-              <option value="annuale">Annuale</option>
-            </select>
-          </div>
-          <div class="field full">
-            <label for="futureNote">Note (opzionale)</label>
-            <input id="futureNote" class="input" type="text" maxlength="140" placeholder="Dettagli o promemoria..." />
-          </div>
-          <div class="field full btn-row">
-            <button id="futureSubmitBtn" class="btn btn-primary" type="submit" style="flex:1;">Salva spesa futura</button>
-            <button id="futureCancelBtn" class="btn btn-secondary" type="button" style="display:none;">Annulla</button>
-          </div>
-        </form>
-
-        <div class="segmented compact wrap-pills" role="group" aria-label="Sotto-schede spese future" style="margin-top:16px;margin-bottom:10px;">
-          <button id="futureTabConfirmedBtn" type="button" class="active" data-future-tab="confirmed">Confermate (0)</button>
-          <button id="futureTabPredictedBtn" type="button" data-future-tab="predicted">Stime da confermare (0)</button>
-          <button id="futureTabVerifiedBtn" type="button" data-future-tab="verified">Storico verificate (0)</button>
-        </div>
-        <div id="futureExpensesList" class="tx-list"></div>
+        <div id="coupleBalanceContent" class="collapsible-body collapsed"></div>
       </div>
     </section>
 
-    <!-- VISTA 5: SYNC & REVISIONE -->
-    <section id="view-sync" class="view-panel" aria-label="Sync e Revisione">
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">Sincronizzazione Google Drive</h2>
-            <p id="lastSyncLabel" class="card-subtitle">Importa nuovi file BBVA (.xlsx), Revolut (.csv) e Trade Republic (.csv) senza duplicati</p>
+    <!-- VISTA 2: PROSPETTO FUTURO & SPESE PROGRAMMATE (2 colonne su PC) -->
+    <section id="view-prospetto" class="view-panel" aria-label="Prospetto Futuro e Spese Programmate">
+      <div class="desktop-grid-prospetto">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Prospetto Futuro</h2>
+              <p id="projectionSubtitle" class="card-subtitle">Simulazione liquida netta + PAC (0% = solo capitale versato)</p>
+            </div>
+            <div class="segmented compact" role="group" aria-label="Orizzonte temporale">
+              <button type="button" data-horizon="6">6M</button>
+              <button type="button" data-horizon="12" class="active">12M</button>
+              <button type="button" data-horizon="24">24M</button>
+              <button type="button" data-horizon="36">36M</button>
+            </div>
           </div>
-        </div>
-        <div class="btn-row">
-          <button id="syncDriveBtn" class="btn btn-primary" type="button">Sincronizza da Drive</button>
-          <button id="categorizeAIBtn" class="btn btn-secondary" type="button">Categorizza residui AI</button>
-          <button id="stopAIBtn" class="btn btn-danger btn-sm" type="button" style="display:none;">Ferma</button>
-          <button id="regenReportBtn" class="btn btn-secondary" type="button">Report Settimanale</button>
-          <button id="genMonthlyReportBtn" class="btn btn-secondary" type="button">Report Mensile</button>
-          <button id="reclassifyBtn" class="btn btn-secondary" type="button">Ricategorizza storico (18 cat.)</button>
-          <button id="refineAltroBtn" class="btn btn-secondary" type="button">Migliora “Altro” con Google Search</button>
-        </div>
-        <p class="helper-text" style="margin:8px 0 0;">“Ricategorizza storico” applica le categorie attive, riallinea i movimenti Partner e conserva le modifiche manuali. L’AI usa Google Search per identificare gli esercenti locali sconosciuti.</p>
-        <div class="ai-progress-wrap">
-          <div class="ai-progress-meta">
-            <span id="aiProgressLabel">Categorizzazione spese: —</span>
-            <strong id="aiProgressPct" class="mono">—%</strong>
+          <div class="proj-controls-grid">
+            <div class="field">
+              <label for="projTargetYear">Anno obiettivo (opz.)</label>
+              <input id="projTargetYear" class="input mono" type="number" min="2027" max="2075" step="1" placeholder="es. 2037" />
+            </div>
+            <div class="field">
+              <label for="projPacMonthly">PAC mensile prospetto (€)</label>
+              <input id="projPacMonthly" class="input mono" type="number" min="0" step="10" value="200" placeholder="200" />
+            </div>
+            <div class="field">
+              <label for="projIncomeOverride">Stipendio / Entrate (€/mese)</label>
+              <input id="projIncomeOverride" class="input mono" type="number" min="0" step="10" placeholder="Automatico" />
+            </div>
+            <div class="field" title="Guadagno/perdita attuale % visibile oggi su Trade Republic (cambia il capitale di partenza se il flag è attivo)">
+              <label for="projCurrentReturn">Rendimento attuale TR (%)</label>
+              <input id="projCurrentReturn" class="input mono" type="number" min="-95" max="500" step="0.1" value="0" placeholder="es. 6.4" />
+            </div>
+            <div class="field" title="Rendimento medio annuo ipotizzato da oggi in avanti (composto ogni mese)">
+              <label for="projExpectedReturn">Rendimento annuo atteso (%)</label>
+              <input id="projExpectedReturn" class="input mono" type="number" min="-95" max="100" step="0.1" value="0" placeholder="es. -5 o 7" />
+            </div>
           </div>
-          <div id="aiProgressTrack" class="ai-progress-track">
-            <div id="aiProgressFill" class="ai-progress-fill" style="width:0%;"></div>
+          <div id="projTrValueNote" class="helper-text" style="margin-top:8px;"></div>
+          <div class="proj-actions-row">
+            <button id="saveProjParamsBtn" class="btn btn-primary btn-sm" type="button">Salva parametri</button>
+            <button id="resetProjIncomeBtn" class="btn btn-secondary btn-sm" type="button">Stipendio auto</button>
           </div>
+          <div id="projPacHistoryBar" class="proj-pac-history">
+            <div class="proj-pac-history-left">
+              <label for="projPacAvgSelect">Media PAC storica</label>
+              <select id="projPacAvgSelect" class="select select-sm"></select>
+            </div>
+            <div class="proj-pac-history-right">
+              <strong id="projPacAvgValue" class="mono">—</strong>
+              <button id="applyPacAvgBtn" class="btn btn-secondary btn-sm" type="button">Usa media</button>
+            </div>
+          </div>
+          <div id="projectionGrid" class="projection-grid"></div>
+          <div id="projectionChartEl" class="chart-box tall" style="margin-top:14px;" aria-label="Grafico proiezione patrimonio"></div>
+          <div id="projectionFormula" class="proj-formula"></div>
+          <div id="projectionMatched" style="margin-top:8px;"></div>
         </div>
-        <div id="syncFeedbackBox"></div>
+
+        <div class="card" id="futureExpensesCard">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Spese Future &amp; Budget Stime</h2>
+              <p class="card-subtitle">Alimentano il Prospetto Futuro e il Budget Mese Corrente</p>
+            </div>
+            <button id="reconcileFutureBtn" class="btn btn-secondary btn-sm" type="button">Verifica scadute</button>
+          </div>
+          <form id="futureForm" class="form-grid">
+            <input id="futureEditId" type="hidden" value="" />
+            <div class="field">
+              <label for="futureTitle">Titolo</label>
+              <input id="futureTitle" class="input" type="text" maxlength="80" placeholder="Es. Assicurazione auto" required />
+            </div>
+            <div class="field">
+              <label for="futureAmount">Importo (€)</label>
+              <input id="futureAmount" class="input mono" type="number" step="0.01" min="0.01" placeholder="600.00" required />
+            </div>
+            <div class="field">
+              <label for="futureDate">Data prevista</label>
+              <input id="futureDate" class="input mono" type="date" required />
+            </div>
+            <div class="field">
+              <label for="futureRecurrence">Ricorrenza</label>
+              <select id="futureRecurrence" class="select">
+                <option value="singola">Singola</option>
+                <option value="mensile">Mensile</option>
+                <option value="bimestrale">Bimestrale</option>
+                <option value="annuale">Annuale</option>
+              </select>
+            </div>
+            <div class="field full">
+              <label for="futureNote">Note (opzionale)</label>
+              <input id="futureNote" class="input" type="text" maxlength="140" placeholder="Dettagli o promemoria..." />
+            </div>
+            <div class="field full btn-row">
+              <button id="futureSubmitBtn" class="btn btn-primary" type="submit" style="flex:1;">Salva spesa futura</button>
+              <button id="futureCancelBtn" class="btn btn-secondary" type="button" style="display:none;">Annulla</button>
+            </div>
+          </form>
+
+          <div class="segmented compact wrap-pills" role="group" aria-label="Sotto-schede spese future" style="margin-top:16px;margin-bottom:10px;">
+            <button id="futureTabConfirmedBtn" type="button" class="active" data-future-tab="confirmed">Confermate (0)</button>
+            <button id="futureTabPredictedBtn" type="button" data-future-tab="predicted">Stime da confermare (0)</button>
+            <button id="futureTabVerifiedBtn" type="button" data-future-tab="verified">Storico verificate (0)</button>
+          </div>
+          <div id="futureExpensesList" class="tx-list future-scroll-list"></div>
+        </div>
       </div>
+    </section>
 
-      <div id="refundVerificationCard" class="card" style="display:none;"></div>
-
-      <div id="categoryProposalsBox" class="card" style="display:none;"></div>
-
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">Revisione Rapida Categorie</h2>
-            <p class="card-subtitle">Usa “In attesa AI” per i movimenti ancora da classificare, o “Solo Verifica” per quelli dubbi</p>
+    <!-- VISTA 3: CONTANTI (2 colonne su PC: Quick-Add a sinistra, Ultimi movimenti a destra) -->
+    <section id="view-contanti" class="view-panel" aria-label="Contanti">
+      <div class="desktop-grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Quick-Add Contanti</h2>
+              <p class="card-subtitle">Registra entrate o spese in contanti (es. regali o piccoli acquisti)</p>
+            </div>
+            <div id="cashBalancePill" class="badge manuale" style="font-size:11.5px;padding:4px 9px;">—</div>
           </div>
-          <button id="openRulesManagerBtn" class="btn btn-secondary btn-sm" type="button">Regole &amp; Categorie</button>
+          <form id="cashForm" class="form-grid">
+            <input id="cashEditId" type="hidden" value="" />
+            <div class="field full">
+              <div class="segmented" style="width:100%;" role="group" aria-label="Direzione movimento">
+                <button id="cashDirOutBtn" type="button" class="active" style="flex:1;" data-cash-dir="Uscita">Spesa (−)</button>
+                <button id="cashDirInBtn" type="button" style="flex:1;" data-cash-dir="Entrata">Entrata (+)</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="cashAmount">Importo (€)</label>
+              <input id="cashAmount" class="input mono" type="number" step="0.01" min="0.01" placeholder="25.00" required />
+            </div>
+            <div class="field">
+              <label for="cashDate">Data</label>
+              <input id="cashDate" class="input mono" type="date" required />
+            </div>
+            <div class="field">
+              <label for="cashCategory">Categoria</label>
+              <select id="cashCategory" class="select"></select>
+            </div>
+            <div class="field">
+              <label for="cashNote">Nota</label>
+              <input id="cashNote" class="input" type="text" maxlength="120" placeholder="Es. Mercato, regalo genitori..." />
+            </div>
+            <div class="field full btn-row">
+              <button id="cashSubmitBtn" class="btn btn-primary" type="submit" style="flex:1;">Aggiungi movimento contanti</button>
+              <button id="cashCancelEditBtn" class="btn btn-secondary" type="button" style="display:none;">Annulla</button>
+            </div>
+          </form>
         </div>
-        <div class="review-controls">
-          <input id="reviewSearchInput" class="input" type="search" placeholder="Cerca esercente, causale o categoria..." />
-          <div class="segmented compact wrap-pills" role="group" aria-label="Filtro revisione" style="align-self:flex-start;">
-            <button type="button" class="active" data-review-filter="pending">In attesa AI (0)</button>
-            <button type="button" data-review-filter="verifica">Solo Verifica (0)</button>
-            <button type="button" data-review-filter="ai">Da AI (0)</button>
-            <button type="button" data-review-filter="all">Tutti (0)</button>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Ultimi movimenti contanti</h2>
+              <p class="card-subtitle">Modifica o elimina facilmente le spese registrate a mano</p>
+            </div>
           </div>
-        </div>
-        <div id="reviewList" class="tx-list"></div>
-        <div id="reviewLoadMoreWrap" style="margin-top:12px;display:none;text-align:center;">
-          <button id="reviewLoadMoreBtn" class="btn btn-secondary btn-sm" type="button">Carica altri</button>
+          <div id="recentCashList" class="tx-list"></div>
         </div>
       </div>
     </section>
@@ -594,23 +639,17 @@
     </div>
   </div>
 
-  <!-- Barra di navigazione inferiore fissa (5 tab) -->
-  <nav class="bottom-nav" aria-label="Navigazione principale">
+  <!-- Barra di navigazione inferiore fissa (SOLO Mobile: 3 tab puliti) -->
+  <nav class="bottom-nav" aria-label="Navigazione principale mobile">
     <div class="bottom-nav-inner">
-      <button class="nav-btn active" type="button" data-tab="silos" id="nav-silos">
+      <button class="nav-btn active" type="button" data-tab="panoramica" id="nav-panoramica">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <rect x="3" y="10" width="3.5" height="10" rx="1.5"></rect>
           <rect x="8.5" y="13" width="3.5" height="7" rx="1.5"></rect>
           <rect x="14" y="4" width="3.5" height="16" rx="1.5"></rect>
           <rect x="19.5" y="15" width="2" height="5" rx="1"></rect>
         </svg>
-        <span>Silos</span>
-      </button>
-      <button class="nav-btn" type="button" data-tab="analisi" id="nav-analisi">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
-        </svg>
-        <span>Analisi</span>
+        <span>Panoramica</span>
       </button>
       <button class="nav-btn" type="button" data-tab="prospetto" id="nav-prospetto">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -618,6 +657,7 @@
           <polyline points="17 6 23 6 23 12"></polyline>
         </svg>
         <span>Prospetto</span>
+        <span id="navFutureDot" class="nav-dot" style="display:none;">0</span>
       </button>
       <button class="nav-btn" type="button" data-tab="contanti" id="nav-contanti">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -625,95 +665,158 @@
           <line x1="12" y1="8" x2="12" y2="16"></line>
           <line x1="8" y1="12" x2="16" y2="12"></line>
         </svg>
-        <span>Cash</span>
-        <span id="navFutureDot" class="nav-dot" style="display:none;">0</span>
-      </button>
-      <button class="nav-btn" type="button" data-tab="sync" id="nav-sync">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
-          <path d="M3 3v5h5"></path>
-          <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path>
-          <path d="M16 16h5v5"></path>
-        </svg>
-        <span>Sync</span>
-        <span id="navReviewDot" class="nav-dot" style="display:none;">0</span>
+        <span>Contanti</span>
       </button>
     </div>
   </nav>
 
-  <!-- Modale Impostazioni (essenziale: solo App Token visibile) -->
+  <!-- Modale Impostazioni & Centro Sync/Revisione -->
   <div id="settingsModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
-    <div class="modal-sheet">
+    <div class="modal-sheet modal-sheet-xl">
       <div class="modal-header">
-        <h2 id="settingsModalTitle" class="modal-title">Impostazioni</h2>
+        <h2 id="settingsModalTitle" class="modal-title">Impostazioni &amp; Sync</h2>
         <button id="closeSettingsBtn" class="icon-btn" type="button" aria-label="Chiudi">✕</button>
       </div>
 
-      <div class="field">
-        <label>Aspetto</label>
-        <div class="segmented" style="width:100%;" role="group" aria-label="Tema applicazione">
-          <button id="themeDarkBtn" type="button" style="flex:1;" class="active" data-theme-pref="dark">Scuro</button>
-          <button id="themeLightBtn" type="button" style="flex:1;" data-theme-pref="light">Chiaro</button>
-          <button id="themeAutoBtn" type="button" style="flex:1;" data-theme-pref="auto">Auto</button>
-        </div>
+      <div class="segmented" style="width:100%;" role="group" aria-label="Sezioni impostazioni">
+        <button id="settingsTabSyncBtn" type="button" style="flex:1;" class="active" data-settings-tab="sync">Sync &amp; Revisione <span id="settingsTabSyncBadge" class="inline-nav-dot" style="display:none;">0</span></button>
+        <button id="settingsTabAppBtn" type="button" style="flex:1;" data-settings-tab="app">App &amp; Connessione</button>
       </div>
 
-      <div class="field">
-        <label>Modalità dati</label>
-        <div class="segmented" style="width:100%;">
-          <button id="modeDemoBtn" type="button" style="flex:1;" class="active" data-mode="demo">Demo locale</button>
-          <button id="modeLiveBtn" type="button" style="flex:1;" data-mode="live">Live (Apps Script)</button>
-        </div>
-      </div>
-
-      <div class="field">
-        <label for="cfgAppToken">App Token</label>
-        <input id="cfgAppToken" class="input mono" type="password" placeholder="Inserisci APP_TOKEN" autocomplete="off" />
-      </div>
-
-      <div class="btn-row">
-        <button id="saveSettingsBtn" class="btn btn-primary" type="button" style="flex:1;">Salva impostazioni</button>
-        <button id="testConnBtn" class="btn btn-secondary btn-sm" type="button">Testa</button>
-      </div>
-      <span id="testConnStatus" class="helper-text"></span>
-
-      <details class="settings-details">
-        <summary>Allinea saldo reale contanti</summary>
-        <div class="settings-details-body">
-          <p class="helper-text" style="margin-bottom:10px;">Crea una rettifica per far combaciare il saldo con i contanti reali nel portafoglio.</p>
-          <form id="reconcileCashForm" class="form-grid">
-            <div class="field">
-              <label for="reconcileCashTarget">Contanti reali (€)</label>
-              <input id="reconcileCashTarget" class="input mono" type="number" step="0.01" min="0" placeholder="200.00" required />
+      <!-- TAB 1 SETTINGS: SYNC & REVISIONE -->
+      <div id="settingsSyncPanel" class="settings-panel-stack">
+        <div class="settings-section-box">
+          <div class="card-header" style="margin-bottom:10px;">
+            <div>
+              <h3 class="card-title">Sincronizzazione Google Drive</h3>
+              <p id="lastSyncLabel" class="card-subtitle">Importa nuovi file BBVA, Webank, Revolut e Trade Republic senza duplicati</p>
             </div>
-            <div class="field">
-              <label for="reconcileCashCategory">Categoria rettifica</label>
-              <select id="reconcileCashCategory" class="select"></select>
-            </div>
-            <div class="field full">
-              <label for="reconcileCashNote">Descrizione movimento</label>
-              <input id="reconcileCashNote" class="input" type="text" maxlength="120" value="Spese generiche pregresse (allineamento contanti)" />
-            </div>
-            <div class="field full">
-              <button id="reconcileCashBtn" class="btn btn-secondary" type="submit" style="width:100%;">Allinea saldo</button>
-            </div>
-          </form>
-        </div>
-      </details>
-
-      <details class="settings-details">
-        <summary>Avanzate: URL Backend</summary>
-        <div class="settings-details-body">
-          <div class="field">
-            <label for="cfgApiUrl">URL Web App Google Apps Script</label>
-            <input id="cfgApiUrl" class="input mono" type="url" placeholder="https://script.google.com/macros/s/.../exec" />
+            <button id="openRulesManagerBtn" class="btn btn-secondary btn-sm" type="button">Regole &amp; Categorie</button>
           </div>
-          <div class="btn-row" style="margin-top:8px;">
-            <button id="restoreDefaultUrlBtn" class="btn btn-secondary btn-sm" type="button">Ripristina URL predefinito</button>
-            <button id="resetDemoBtn" class="btn btn-secondary btn-sm" type="button">Reset Demo</button>
+          <div class="btn-row">
+            <button id="syncDriveBtn" class="btn btn-primary btn-sm" type="button">Sincronizza da Drive</button>
+            <button id="categorizeAIBtn" class="btn btn-secondary btn-sm" type="button">Categorizza residui AI</button>
+            <button id="stopAIBtn" class="btn btn-danger btn-sm" type="button" style="display:none;">Ferma</button>
+            <button id="regenReportBtn" class="btn btn-secondary btn-sm" type="button">Report Settimanale</button>
+            <button id="genMonthlyReportBtn" class="btn btn-secondary btn-sm" type="button">Report Mensile</button>
+          </div>
+          <details class="settings-details" style="margin-top:10px;">
+            <summary>Azioni avanzate AI &amp; ricategorizzazione</summary>
+            <div class="settings-details-body">
+              <div class="btn-row">
+                <button id="reclassifyBtn" class="btn btn-secondary btn-sm" type="button">Ricategorizza storico (18 cat.)</button>
+                <button id="refineAltroBtn" class="btn btn-secondary btn-sm" type="button">Migliora “Altro” con Google Search</button>
+              </div>
+              <p class="helper-text" style="margin:8px 0 0;">“Ricategorizza storico” applica le categorie attive, riallinea i movimenti Partner e conserva le modifiche manuali. L’AI usa Google Search per identificare gli esercenti locali sconosciuti.</p>
+            </div>
+          </details>
+          <div class="ai-progress-wrap">
+            <div class="ai-progress-meta">
+              <span id="aiProgressLabel">Categorizzazione spese: —</span>
+              <strong id="aiProgressPct" class="mono">—%</strong>
+            </div>
+            <div id="aiProgressTrack" class="ai-progress-track">
+              <div id="aiProgressFill" class="ai-progress-fill" style="width:0%;"></div>
+            </div>
+          </div>
+          <div id="syncFeedbackBox"></div>
+        </div>
+
+        <div id="refundVerificationCard" class="settings-section-box" style="display:none;"></div>
+
+        <div id="categoryProposalsBox" class="settings-section-box" style="display:none;"></div>
+
+        <div class="settings-section-box">
+          <div class="card-header" style="margin-bottom:10px;">
+            <div>
+              <h3 class="card-title">Revisione Rapida Categorie</h3>
+              <p class="card-subtitle">Usa “In attesa AI” o “Solo Verifica” per sistemare i movimenti dubbi</p>
+            </div>
+          </div>
+          <div class="review-controls">
+            <input id="reviewSearchInput" class="input" type="search" placeholder="Cerca esercente, causale o categoria..." />
+            <div class="segmented compact wrap-pills" role="group" aria-label="Filtro revisione" style="align-self:flex-start;">
+              <button type="button" class="active" data-review-filter="pending">In attesa AI (0)</button>
+              <button type="button" data-review-filter="verifica">Solo Verifica (0)</button>
+              <button type="button" data-review-filter="ai">Da AI (0)</button>
+              <button type="button" data-review-filter="all">Tutti (0)</button>
+            </div>
+          </div>
+          <div id="reviewList" class="tx-list review-scroll-list"></div>
+          <div id="reviewLoadMoreWrap" style="margin-top:12px;display:none;text-align:center;">
+            <button id="reviewLoadMoreBtn" class="btn btn-secondary btn-sm" type="button">Carica altri</button>
           </div>
         </div>
-      </details>
+      </div>
+
+      <!-- TAB 2 SETTINGS: APP & CONNESSIONE -->
+      <div id="settingsAppPanel" class="settings-panel-stack" style="display:none;">
+        <div class="field">
+          <label>Aspetto</label>
+          <div class="segmented" style="width:100%;" role="group" aria-label="Tema applicazione">
+            <button id="themeDarkBtn" type="button" style="flex:1;" class="active" data-theme-pref="dark">Scuro</button>
+            <button id="themeLightBtn" type="button" style="flex:1;" data-theme-pref="light">Chiaro</button>
+            <button id="themeAutoBtn" type="button" style="flex:1;" data-theme-pref="auto">Auto</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>Modalità dati</label>
+          <div class="segmented" style="width:100%;">
+            <button id="modeDemoBtn" type="button" style="flex:1;" class="active" data-mode="demo">Demo locale</button>
+            <button id="modeLiveBtn" type="button" style="flex:1;" data-mode="live">Live (Apps Script)</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="cfgAppToken">App Token</label>
+          <input id="cfgAppToken" class="input mono" type="password" placeholder="Inserisci APP_TOKEN" autocomplete="off" />
+        </div>
+
+        <div class="btn-row">
+          <button id="saveSettingsBtn" class="btn btn-primary" type="button" style="flex:1;">Salva impostazioni</button>
+          <button id="testConnBtn" class="btn btn-secondary btn-sm" type="button">Testa</button>
+        </div>
+        <span id="testConnStatus" class="helper-text"></span>
+
+        <details class="settings-details">
+          <summary>Allinea saldo reale contanti</summary>
+          <div class="settings-details-body">
+            <p class="helper-text" style="margin-bottom:10px;">Crea una rettifica per far combaciare il saldo con i contanti reali nel portafoglio.</p>
+            <form id="reconcileCashForm" class="form-grid">
+              <div class="field">
+                <label for="reconcileCashTarget">Contanti reali (€)</label>
+                <input id="reconcileCashTarget" class="input mono" type="number" step="0.01" min="0" placeholder="200.00" required />
+              </div>
+              <div class="field">
+                <label for="reconcileCashCategory">Categoria rettifica</label>
+                <select id="reconcileCashCategory" class="select"></select>
+              </div>
+              <div class="field full">
+                <label for="reconcileCashNote">Descrizione movimento</label>
+                <input id="reconcileCashNote" class="input" type="text" maxlength="120" value="Spese generiche pregresse (allineamento contanti)" />
+              </div>
+              <div class="field full">
+                <button id="reconcileCashBtn" class="btn btn-secondary" type="submit" style="width:100%;">Allinea saldo</button>
+              </div>
+            </form>
+          </div>
+        </details>
+
+        <details class="settings-details">
+          <summary>Avanzate: URL Backend</summary>
+          <div class="settings-details-body">
+            <div class="field">
+              <label for="cfgApiUrl">URL Web App Google Apps Script</label>
+              <input id="cfgApiUrl" class="input mono" type="url" placeholder="https://script.google.com/macros/s/.../exec" />
+            </div>
+            <div class="btn-row" style="margin-top:8px;">
+              <button id="restoreDefaultUrlBtn" class="btn btn-secondary btn-sm" type="button">Ripristina URL predefinito</button>
+              <button id="resetDemoBtn" class="btn btn-secondary btn-sm" type="button">Reset Demo</button>
+            </div>
+          </div>
+        </details>
+      </div>
     </div>
   </div>
 

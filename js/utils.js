@@ -153,10 +153,10 @@ export function saveSettings(settings) {
 
 export function loadUiPrefs() {
   return loadJsonStorage(STORAGE_KEYS.UI, {
-    activeTab: 'silos',
+    activeTab: 'panoramica',
     shareMode: '50',
     period: '12m',
-    exploreMode: 'flows',
+    exploreMode: 'spending',
     flowsChartType: 'bars',
     categoryChartType: 'donut',
     privacyMode: false,
@@ -180,6 +180,10 @@ export function loadUiPrefs() {
     coachTab: 'weekly',
     reviewFilter: 'pending',
     rulesModalTab: 'rules',
+    settingsTab: 'sync',
+    collapsedSections: {
+      coupleBalance: true,
+    },
     theme: 'dark',
   });
 }

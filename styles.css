@@ -1068,11 +1068,11 @@ body.privacy-mode .money {
 }
 
 .bottom-nav-inner {
-  max-width: 640px;
+  max-width: 540px;
   margin: 0 auto;
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 2px;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
 }
 
 .nav-btn {
@@ -2499,3 +2499,522 @@ body.privacy-mode .money {
   background: var(--surface-soft);
 }
 
+
+/* ============================================================================
+   v2.8.0 — Desktop Horizontal Layout, 3-Tab Unified UX, Alerts-First & Collapsibles
+   ============================================================================ */
+
+/* Desktop Navigation (hidden on mobile, shown in header >= 860px) */
+.desktop-nav {
+  display: none;
+  align-items: center;
+  gap: 4px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 3px;
+}
+
+.desktop-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 14px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  transition: background 150ms ease, color 150ms ease, box-shadow 150ms ease;
+  white-space: nowrap;
+}
+
+.desktop-nav-btn:hover {
+  color: var(--text);
+  background: var(--surface-soft);
+}
+
+.desktop-nav-btn.active {
+  background: var(--segmented-active-bg);
+  color: var(--revolut);
+  box-shadow: var(--segmented-shadow);
+}
+
+.inline-nav-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #fff;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  margin-left: 2px;
+}
+
+.settings-icon-btn {
+  position: relative;
+}
+
+.header-dot {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #fff;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid var(--bg);
+}
+
+.desktop-only-chip {
+  display: none;
+  padding: 4px 10px;
+  border-radius: 10px;
+}
+
+/* Clickable badge (PAC TR in Silos Hero) */
+.clickable-badge {
+  cursor: pointer;
+  padding: 5px 10px;
+  font-size: 11px;
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  transition: transform 120ms ease, filter 150ms ease, border-color 150ms ease;
+}
+.clickable-badge:hover {
+  filter: brightness(1.1);
+  border-color: var(--pac);
+}
+.clickable-badge:active {
+  transform: scale(0.97);
+}
+
+/* Collapsible Sections & Animated Chevrons */
+.collapsible-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.collapsible-head-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.card-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.collapse-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.collapse-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.collapse-btn-sm {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+
+.collapse-chevron {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.collapse-btn[aria-expanded="false"] .collapse-chevron {
+  transform: rotate(-90deg);
+}
+
+.collapsible-body {
+  margin-top: 12px;
+}
+
+.collapsible-body.collapsed {
+  display: none !important;
+}
+
+.sub-collapsible-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+/* Top Priority: Alert & Anomalie di Spesa */
+.card-anomalies {
+  padding: 14px 16px;
+}
+
+.card-anomalies.has-high {
+  background: linear-gradient(180deg, rgba(248, 113, 113, 0.065), var(--surface) 75%);
+  border-color: rgba(248, 113, 113, 0.28);
+}
+
+.card-anomalies.has-warn {
+  background: linear-gradient(180deg, rgba(251, 191, 36, 0.055), var(--surface) 75%);
+  border-color: rgba(251, 191, 36, 0.24);
+}
+
+.anomalies-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.anomaly-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+}
+.anomaly-pill.ok {
+  background: var(--alert-ok-bg);
+  color: var(--alert-ok-text);
+  border: 1px solid var(--alert-ok-border);
+}
+.anomaly-pill.warn {
+  background: var(--alert-warn-bg);
+  color: var(--alert-warn-text);
+  border: 1px solid var(--alert-warn-border);
+}
+.anomaly-pill.high {
+  background: var(--alert-high-bg);
+  color: var(--alert-high-text);
+  border: 1px solid var(--alert-high-border);
+}
+
+.alert-item.clickable-alert {
+  cursor: pointer;
+  transition: transform 120ms ease, filter 150ms ease;
+}
+.alert-item.clickable-alert:hover {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+.alert-item-action {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.8;
+  white-space: nowrap;
+}
+
+/* KPI Status Accent (Ritmo Mese Corrente) */
+.kpi-tile.kpi-status-over {
+  border-color: rgba(248, 113, 113, 0.35);
+  background: var(--alert-high-bg);
+}
+.kpi-tile.kpi-status-warn {
+  border-color: rgba(251, 191, 36, 0.3);
+  background: var(--alert-warn-bg);
+}
+
+/* Subtle secondary card (Bilancio Coppia) */
+.card-subtle {
+  background: var(--bg-elevated);
+  border-color: var(--border);
+  padding: 12px 16px;
+}
+
+.couple-compact-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.couple-inline-summary {
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 9px;
+}
+
+/* Settings & Sync Modal (wider on desktop, clean tabs) */
+.modal-sheet-xl {
+  max-width: 780px;
+}
+
+.settings-panel-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settings-section-box {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 14px;
+}
+
+.review-scroll-list {
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+/* Responsive Layout Grids (Mobile: 1 col stacked · Desktop: multi-col horizontal) */
+.desktop-grid-hero,
+.desktop-grid-2,
+.desktop-grid-explore,
+.desktop-grid-prospetto,
+.detail-split-desktop {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 16px;
+}
+
+.desktop-grid-hero > .card,
+.desktop-grid-2 > .card,
+.desktop-grid-explore > .card,
+.desktop-grid-prospetto > .card {
+  min-width: 0;
+}
+
+.detail-lists-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ============================================================================
+   DESKTOP BREAKPOINT (>= 860px): Top Nav, Wider Canvas, No Bottom Bar
+   ============================================================================ */
+@media (min-width: 860px) {
+  .app-header {
+    padding: 10px 24px;
+  }
+
+  .header-inner {
+    max-width: 1380px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+
+  .header-top {
+    flex: 1 1 auto;
+    gap: 16px;
+  }
+
+  .desktop-nav {
+    display: inline-flex;
+  }
+
+  .desktop-only-chip {
+    display: inline-block;
+  }
+
+  .header-controls {
+    width: auto;
+    flex: 0 0 auto;
+    gap: 10px;
+  }
+
+  .app-main {
+    max-width: 1380px;
+    padding: 20px 24px calc(var(--token-bar-h) + 28px);
+  }
+
+  .bottom-nav {
+    display: none;
+  }
+
+  .token-bar {
+    bottom: 0;
+    padding: 0 24px;
+  }
+
+  .token-bar-inner {
+    max-width: 1380px;
+  }
+
+  .toast {
+    bottom: calc(var(--token-bar-h) + 18px);
+  }
+
+  .modal-backdrop {
+    align-items: center;
+  }
+
+  .silo-vessel {
+    height: 164px;
+  }
+}
+
+/* ============================================================================
+   WIDE DESKTOP HORIZONTAL GRIDS (>= 1024px)
+   ============================================================================ */
+@media (min-width: 1024px) {
+  .desktop-grid-hero {
+    grid-template-columns: 1.32fr 1fr;
+    align-items: stretch;
+  }
+
+  .desktop-grid-2 {
+    grid-template-columns: 1fr 1fr;
+    align-items: start;
+  }
+
+  .desktop-grid-explore {
+    grid-template-columns: 1.28fr 1fr;
+    align-items: start;
+  }
+
+  .desktop-grid-prospetto {
+    grid-template-columns: 1.32fr 1fr;
+    align-items: start;
+  }
+
+  .detail-split-desktop {
+    grid-template-columns: 1.12fr 1fr;
+    align-items: start;
+    gap: 18px;
+    margin-top: 12px;
+  }
+
+  .detail-split-desktop .detail-subtabs {
+    margin-top: 0;
+  }
+
+  .detail-scroll-list {
+    max-height: 390px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding-right: 4px;
+  }
+
+  .detail-scroll-list .cat-row.clickable {
+    margin: 0;
+  }
+
+  .future-scroll-list {
+    max-height: 440px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding-right: 4px;
+  }
+
+  #budgetListCollapse .budget-list {
+    max-height: 290px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding-right: 4px;
+  }
+
+  /* Alert items side-by-side in 2 columns on wide desktop */
+  #anomaliesCard .alert-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+}
+
+/* ============================================================================
+   MOBILE REFINEMENTS (< 860px & < 480px)
+   ============================================================================ */
+@media (max-width: 859px) {
+  .header-controls {
+    gap: 8px;
+  }
+  .header-controls .segmented button {
+    padding: 5px 8px;
+    font-size: 11px;
+  }
+  .nav-btn {
+    font-size: 11px;
+    padding: 6px 4px;
+  }
+  .nav-btn .nav-dot {
+    right: calc(50% - 20px);
+  }
+}
+
+@media (max-width: 480px) {
+  .header-actions {
+    gap: 5px;
+  }
+  .icon-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+  }
+  .icon-btn svg {
+    width: 16px;
+    height: 16px;
+  }
+  .brand-title {
+    font-size: 15px;
+  }
+  .app-main {
+    padding: 12px 12px calc(var(--nav-h) + var(--token-bar-h) + env(safe-area-inset-bottom) + 22px);
+  }
+  .card {
+    padding: 14px;
+    border-radius: 16px;
+  }
+  .silos-grid {
+    gap: 6px;
+  }
+  .silo-vessel {
+    height: 126px;
+  }
+  .silo-name {
+    font-size: 11px;
+  }
+  .silo-val {
+    font-size: 11px;
+  }
+  .kpi-grid {
+    gap: 8px;
+  }
+  .kpi-tile {
+    padding: 11px 12px;
+  }
+  .kpi-value {
+    font-size: 16.5px;
+  }
+}
