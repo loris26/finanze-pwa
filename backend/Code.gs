@@ -6914,6 +6914,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       pac_usa_rendimento_attuale: pacUseCurrentReturn,
       pac_rendimento_atteso_pct: savedExpectedReturnPct,
       forfait_mode: forfaitInfo.mode,
+      forfait_tx_ids: (function () { try { const a = JSON.parse(String(configMap.forfait_tx_ids || '[]')); return Array.isArray(a) ? a : []; } catch (e) { return []; } })(),
       budget_mensili_custom: parseJsonObjectConfig(configMap.budget_mensili_custom),
       couple_transfer_month_overrides: parseJsonObjectConfig(configMap.couple_transfer_month_overrides),
     },

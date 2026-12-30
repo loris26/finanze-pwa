@@ -1106,14 +1106,21 @@ function renderDetailSection() {
           : b.date.localeCompare(a.date) || (b.amount - a.amount)
       ));
       const allCats = activeAllCategories();
+      const manualForfaitSet = new Set((dash.config && Array.isArray(dash.config.forfait_tx_ids)) ? dash.config.forfait_tx_ids : []);
       txListEl.innerHTML = sortedRows.map((e) => {
-        const catControl = e.isFee
+        const isSlice = String(e.id || '').includes('__forfait_');
+        const isManualForfait = manualForfaitSet.has(e.id);
+        const catControl = (e.isFee || isSlice)
           ? `<span class="badge">${escapeHtml(e.category)}</span>`
           : `<select class="select select-sm detail-cat-select" data-detail-tx-cat="${escapeHtml(e.id)}" aria-label="Categoria per ${escapeHtml(e.desc)}">${allCats.map((c) =>
               `<option value="${escapeHtml(c)}" ${c === e.category ? 'selected' : ''}>${escapeHtml(c)}</option>`
             ).join('')}</select>`;
         const partialBadge = e.partialRefund > 0
           ? `<span class="badge refund">Netto (rimb. ${moneySpan(e.partialRefund)})</span>`
+          : '';
+        const sliceBadge = isSlice ? '<span class="badge ai">Quota forfait 1/12</span>' : '';
+        const forfaitBtn = (!e.isFee && !isSlice)
+          ? `<button type="button" class="btn btn-secondary btn-sm" style="padding:2px 7px;font-size:10.5px;min-height:22px;" data-toggle-forfait-tx="${escapeHtml(e.id)}" title="${isManualForfait ? 'Rimuovi etichetta rettifica/forfait' : 'Etichetta come rettifica storica / forfait annuale'}">${isManualForfait ? '✓ Forfait' : 'Forfait'}</button>`
           : '';
         return `
           <div class="tx-row">
@@ -1123,7 +1130,9 @@ function renderDetailSection() {
                 <span class="mono">${escapeHtml(formatDateIT(e.date))}</span>
                 <span class="badge">${escapeHtml(e.account)}</span>
                 ${e.isFee ? '<span class="badge">Commissione</span>' : ''}
+                ${sliceBadge}
                 ${partialBadge}
+                ${forfaitBtn}
               </div>
             </div>
             <div class="detail-tx-right">
@@ -1133,6 +1142,10 @@ function renderDetailSection() {
           </div>
         `;
       }).join('');
+
+      txListEl.querySelectorAll('[data-toggle-forfait-tx]').forEach((btn) => {
+        btn.addEventListener('click', () => toggleForfaitTx(btn.dataset.toggleForfaitTx, btn));
+      });
 
       txListEl.querySelectorAll('[data-detail-tx-cat]').forEach((sel) => {
         sel.addEventListener('change', () => {
@@ -1974,6 +1987,25 @@ function renderPeriodTrendsBox() {
   });
 }
 
+async function toggleForfaitTx(txId, btn = null) {
+  const dash = state.dashboard;
+  if (!dash || !txId) return;
+  const curList = (dash.config && Array.isArray(dash.config.forfait_tx_ids)) ? dash.config.forfait_tx_ids.slice() : [];
+  const exists = curList.includes(txId);
+  const nextList = exists ? curList.filter((x) => x !== txId) : [...curList, txId];
+  if (btn) btn.disabled = true;
+  try {
+    const res = await saveConfigValues(state.settings, { forfait_tx_ids: nextList });
+    applyFreshDashboard(res.dashboard);
+    renderAll();
+    await Promise.all([loadDetailAccountData(), loadPeriodTrends()]);
+    showToast(exists ? 'Movimento rimosso dai forfait/rettifiche.' : 'Movimento etichettato come rettifica/forfait annuale.', 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
+    if (btn) btn.disabled = false;
+  }
+}
+
 function renderForfaitBanner() {
   const dash = state.dashboard;
   const el = document.getElementById('forfaitBannerEl');
@@ -1985,17 +2017,54 @@ function renderForfaitBanner() {
   }
   const amt = state.ui.shareMode === '100' ? fi.totalAmount100 : fi.totalAmount50;
   const mode = fi.mode || 'spread';
+  const manualSet = new Set((dash.config && Array.isArray(dash.config.forfait_tx_ids)) ? dash.config.forfait_tx_ids : []);
+  const items = Array.isArray(fi.items) ? fi.items : [];
+  const itemsHtml = items.length > 0
+    ? `
+      <details class="settings-details" style="width:100%;margin-top:6px;">
+        <summary>Vedi voci isolate come rettifica / forfait (${escapeHtml(String(items.length))})</summary>
+        <div class="settings-details-body">
+          <div class="tx-list">
+            ${items.map((it) => {
+              const val = state.ui.shareMode === '100' ? it.amount100 : it.amount50;
+              const isMan = manualSet.has(it.id);
+              return `
+                <div class="tx-row">
+                  <div class="tx-main">
+                    <div class="tx-desc">${escapeHtml(it.desc)}</div>
+                    <div class="tx-meta">
+                      <span class="mono">${escapeHtml(formatDateIT(it.date))}</span>
+                      <span class="badge">${escapeHtml(it.account)}</span>
+                      <span class="badge">${escapeHtml(it.category)}</span>
+                      <span class="badge ${isMan ? 'manuale' : 'ai'}">${isMan ? 'Manuale' : 'Auto 31/12'}</span>
+                    </div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span class="tx-amt neg">${moneySpan(-val)}</span>
+                    ${isMan ? `<button type="button" class="btn btn-secondary btn-sm" data-unflag-forfait="${escapeHtml(it.id)}" title="Rimuovi da forfait">✕</button>` : ''}
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+          <p class="helper-text" style="margin-top:8px;">Puoi etichettare qualsiasi altra spesa (es. un saldo cumulato su Supermercato o Altro) cliccando <strong>Forfait</strong> nella lista <strong>Movimenti</strong> in Analisi Spese.</p>
+        </div>
+      </details>
+    `
+    : '';
+
   el.style.display = 'flex';
   el.innerHTML = `
     <div>
-      <strong>Forfait 31/12 rilevati (${escapeHtml(String(fi.count))})</strong>: ${moneySpan(amt)}
-      <span class="helper-text" style="margin-left:6px;">(${mode === 'spread' ? 'spalmati su 12 mesi per categoria' : (mode === 'exclude' ? 'esclusi dalle medie spese' : 'conteggiati reali al 31/12')})</span>
+      <strong>Rettifiche / Forfait isolati (${escapeHtml(String(fi.count))})</strong>: ${moneySpan(amt)}
+      <span class="helper-text" style="margin-left:6px;">(${mode === 'spread' ? 'spalmati su 12 mesi per categoria' : (mode === 'exclude' ? 'esclusi da savings rate, medie e grafici' : 'conteggiati reali')})</span>
     </div>
-    <div class="segmented compact" role="group" aria-label="Gestione forfait 31 dicembre">
+    <div class="segmented compact" role="group" aria-label="Gestione forfait e rettifiche">
       <button type="button" class="${mode === 'spread' ? 'active' : ''}" data-forfait-mode="spread">Spalma 12M</button>
       <button type="button" class="${mode === 'exclude' ? 'active' : ''}" data-forfait-mode="exclude">Escludi</button>
       <button type="button" class="${mode === 'raw' ? 'active' : ''}" data-forfait-mode="raw">Reale</button>
     </div>
+    ${itemsHtml}
   `;
   el.querySelectorAll('[data-forfait-mode]').forEach((btn) => {
     btn.addEventListener('click', async () => {
@@ -2009,7 +2078,7 @@ function renderForfaitBanner() {
         loadDetailAccountData();
         loadPeriodTrends();
         showToast(
-          nextMode === 'spread' ? 'Forfait 31/12 spalmati sui 12 mesi.' : (nextMode === 'exclude' ? 'Forfait 31/12 esclusi dalle analisi.' : 'Forfait 31/12 mostrati reali.'),
+          nextMode === 'spread' ? 'Rettifiche/Forfait spalmati sui 12 mesi.' : (nextMode === 'exclude' ? 'Rettifiche/Forfait esclusi da savings rate e analisi.' : 'Rettifiche/Forfait mostrati reali.'),
           'success'
         );
       } catch (err) {
@@ -2017,6 +2086,9 @@ function renderForfaitBanner() {
         btn.disabled = false;
       }
     });
+  });
+  el.querySelectorAll('[data-unflag-forfait]').forEach((btn) => {
+    btn.addEventListener('click', () => toggleForfaitTx(btn.dataset.unflagForfait, btn));
   });
 }
 

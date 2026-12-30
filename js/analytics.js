@@ -2157,6 +2157,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
       pac_rendimento_atteso_pct: Number.isFinite(savedExpectedReturnPct) ? savedExpectedReturnPct : 0,
       pac_usa_rendimento_attuale: savedUseCurrentReturn,
       forfait_mode: forfaitInfo.mode,
+      forfait_tx_ids: parseJsonArrayConfig(configMap.forfait_tx_ids),
       budget_mensili_custom: parseJsonObjectConfig(configMap.budget_mensili_custom),
       couple_transfer_month_overrides: parseJsonObjectConfig(configMap.couple_transfer_month_overrides),
     },
