@@ -3984,7 +3984,9 @@ function handleGetAccountDetail(payload) {
   const catMap = {};
   const matchingTx = [];
 
-  sortedAll.forEach((t) => {
+  const analyticsTx = applyForfaitAdjustment(sortedAll, configMap).analyticsTx;
+
+  analyticsTx.forEach((t) => {
     if (t.Data < startIso || t.Data > endIso) return;
     if (t.Tipo === 'Versamento_PAC' || t.Tipo === 'Giroconto_In' || t.Tipo === 'Entrata_AltraCarta') return;
     const factor = t.Conto === 'Revolut' ? revFactor : 1.0;

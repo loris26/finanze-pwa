@@ -248,15 +248,6 @@
             <p id="detailRangeSubtitle" class="card-subtitle">Tocca una categoria per vedere subito movimenti e trend qui accanto</p>
           </div>
           <div class="detail-header-actions">
-            <button id="detailFilterToggleBtn" class="icon-btn filter-icon-btn" type="button" aria-expanded="false" aria-controls="detailFilterDrawer" title="Filtra periodo, anno e categoria" aria-label="Apri filtri calendario e categoria">
-              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
-                <line x1="16" y1="2" x2="16" y2="6"></line>
-                <line x1="8" y1="2" x2="8" y2="6"></line>
-                <line x1="3" y1="10" x2="21" y2="10"></line>
-              </svg>
-              <span id="detailFilterDot" class="filter-dot" style="display:none;"></span>
-            </button>
             <button class="collapse-btn" type="button" data-collapse="detailConti" aria-expanded="true" aria-controls="detailContiBody" aria-label="Comprimi o espandi analisi spese" title="Comprimi / Espandi">
               <svg class="collapse-chevron" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                 <polyline points="6 9 12 15 18 9"></polyline>
@@ -286,43 +277,36 @@
 
           <!-- SEZIONE A: DOVE VANNO I SOLDI + ISPETTORE IMMEDIATO AFFIANCATO -->
           <div id="spendingSection">
-            <div class="detail-top-bar">
+            <div class="detail-inline-filters">
               <div class="segmented compact wrap-pills" role="group" aria-label="Filtro conto">
-                <button type="button" class="active" data-detail-account="all">Tutti i conti</button>
+                <button type="button" class="active" data-detail-account="all">Tutti</button>
                 <button type="button" data-detail-account="BBVA">BBVA</button>
                 <button type="button" data-detail-account="Webank">Webank</button>
                 <button type="button" data-detail-account="Revolut">Revolut</button>
                 <button type="button" data-detail-account="Contanti">Contanti</button>
               </div>
-            </div>
-
-            <div id="detailActiveChips" class="detail-active-chips"></div>
-
-            <div id="detailFilterDrawer" class="detail-filter-drawer" style="display:none;">
-              <div id="detailPresetBar" class="segmented compact wrap-pills" role="group" aria-label="Periodo rapido analisi">
+              <div id="detailPresetBar" class="segmented compact wrap-pills" role="group" aria-label="Periodo analisi spese">
                 <button type="button" data-detail-preset="15d">15G</button>
                 <button type="button" data-detail-preset="1m">1M</button>
                 <button type="button" data-detail-preset="3m">3M</button>
                 <button type="button" data-detail-preset="6m">6M</button>
                 <button type="button" data-detail-preset="12m" class="active">12M</button>
                 <button type="button" data-detail-preset="all">Tutto</button>
-              </div>
-              <div id="detailYearPills" class="segmented compact wrap-pills" role="group" aria-label="Filtra per anno"></div>
-              <div class="detail-custom-grid">
-                <div class="field">
-                  <label for="detailStartDate">Da</label>
-                  <input id="detailStartDate" class="input mono" type="date" />
-                </div>
-                <div class="field">
-                  <label for="detailEndDate">A</label>
-                  <input id="detailEndDate" class="input mono" type="date" />
-                </div>
-                <div class="field">
-                  <label for="detailCategorySelect">Categoria</label>
-                  <select id="detailCategorySelect" class="select"></select>
-                </div>
+                <button id="detailFilterToggleBtn" type="button" aria-expanded="false" aria-controls="detailFilterDrawer" title="Scegli anno o date personalizzate">Date…</button>
               </div>
             </div>
+
+            <div id="detailFilterDrawer" class="detail-custom-bar" style="display:none;">
+              <div id="detailYearPills" class="segmented compact wrap-pills" role="group" aria-label="Filtra per anno"></div>
+              <div class="detail-custom-dates-inline">
+                <label for="detailStartDate" class="helper-text">Da</label>
+                <input id="detailStartDate" class="input input-sm mono" type="date" />
+                <label for="detailEndDate" class="helper-text">A</label>
+                <input id="detailEndDate" class="input input-sm mono" type="date" />
+              </div>
+            </div>
+
+            <div id="detailActiveChips" class="detail-active-chips"></div>
 
             <div id="detailAccountSummary" class="flows-summary-grid"></div>
 

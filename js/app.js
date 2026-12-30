@@ -789,12 +789,14 @@ function renderSilosView() {
     }
   } else if (mode === 'spending') {
     const det = state.detailResult;
-    const activeCats = (det && Array.isArray(det.categories) && det.categories.length > 0) ? det.categories : view.categories;
+    const activeCats = (det && Array.isArray(det.categories)) ? det.categories : view.categories;
     const chartEl = document.getElementById('categoriesChartEl');
     if (chartEl && state.ui.activeTab === 'panoramica') {
       requestAnimationFrame(() => {
         if (state.ui.categoryChartType === 'sankey') {
-          const links = buildSpendingSankeyLinks(view);
+          const allLinks = buildSpendingSankeyLinks(view);
+          const accFilter = state.ui.detailAccount || 'all';
+          const links = accFilter === 'all' ? allLinks : allLinks.filter((l) => l.source === accFilter);
           renderSpendingSankeyChart(chartEl, links, state.ui.privacyMode, (cat) => drillDownToCategory(cat, null, { scroll: false }));
         } else {
           renderCategoriesChart(chartEl, activeCats, state.ui.categoryChartType, state.ui.privacyMode, (cat) => drillDownToCategory(cat, null, { scroll: false }));
@@ -1003,18 +1005,20 @@ function renderDetailSection() {
       ? `<div class="kpi-note">Lordi ${moneySpan(grossExpenses)} − Rimb. non verif. ${moneySpan(refunds)}</div>`
       : '';
     detSummary.innerHTML = `
-      <div class="mini-stat">
-        <div class="mini-stat-label">Saldo medio ponderato</div>
+      <div class="mini-stat" title="Media giornaliera della liquidità presente sul conto nel periodo selezionato">
+        <div class="mini-stat-label">Saldo medio nel periodo</div>
         <div class="mini-stat-val">${moneySpan(avgBalance)}</div>
+        <div class="kpi-note">Giacenza media giornaliera</div>
       </div>
-      <div class="mini-stat">
-        <div class="mini-stat-label">Spese nette filtrate</div>
+      <div class="mini-stat" title="Totale delle uscite reali nel periodo, al netto di eventuali rimborsi">
+        <div class="mini-stat-label">Totale spese</div>
         <div class="mini-stat-val" style="color:var(--expense);">${moneySpan(netExpenses)}</div>
-        ${netNote}
+        ${netNote || '<div class="kpi-note">Al netto di rimborsi e giroconti</div>'}
       </div>
       <div class="mini-stat">
-        <div class="mini-stat-label">Movimenti spesa</div>
+        <div class="mini-stat-label">N. spese</div>
         <div class="mini-stat-val mono">${escapeHtml(String(txCount))}</div>
+        <div class="kpi-note">${state.ui.detailAccount === 'all' ? 'Tutti i conti' : escapeHtml(state.ui.detailAccount)}</div>
       </div>
     `;
   }
@@ -3515,12 +3519,17 @@ function bindEvents() {
     }
   });
 
-  // Period buttons (shared Silos & Analisi)
+  // Period buttons (global header -> syncs Panoramica & Analisi Spese)
   document.querySelectorAll('[data-period]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.ui.period = btn.dataset.period;
+      state.ui.detailPreset = btn.dataset.period;
+      const r = resolveDetailDateRange();
+      state.ui.detailStartDate = r.startDate;
+      state.ui.detailEndDate = r.endDate;
       saveUiPrefs(state.ui);
       renderAll();
+      loadDetailAccountData();
     });
   });
 
