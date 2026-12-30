@@ -84,6 +84,7 @@ export function renderFlowsBarChart(el, monthlySeries, privacyMode) {
   const t = getChartTheme();
   const labels = monthlySeries.map((m) => formatMonthLabel(m.month));
   const revData = monthlySeries.map((m) => m.toRevolut);
+  const webankData = monthlySeries.map((m) => m.toWebank || 0);
   const pacData = monthlySeries.map((m) => m.toPac);
   const cashData = monthlySeries.map((m) => m.toCash);
 
@@ -140,6 +141,14 @@ export function renderFlowsBarChart(el, monthlySeries, privacyMode) {
         itemStyle: { color: '#2dd4bf', borderRadius: [0, 0, 2, 2] },
       },
       {
+        name: '→ Webank',
+        type: 'bar',
+        stack: 'flows',
+        data: webankData,
+        barMaxWidth: 26,
+        itemStyle: { color: '#818cf8' },
+      },
+      {
         name: '→ PAC',
         type: 'bar',
         stack: 'flows',
@@ -174,6 +183,7 @@ export function renderFlowsSankeyChart(el, sankeyLinks, privacyMode) {
   const nodeColors = {
     'Entrate BBVA': '#38bdf8',
     'Revolut': '#2dd4bf',
+    'Webank': '#818cf8',
     'PAC (Versato)': '#f5c451',
     'Contanti': '#34d399',
     'Spese dirette BBVA': '#fb923c',
@@ -681,6 +691,7 @@ export function renderSpendingSankeyChart(el, links, privacyMode, onCategoryClic
   const t = getChartTheme();
   const accountColors = {
     BBVA: '#38bdf8',
+    Webank: '#818cf8',
     Revolut: '#2dd4bf',
     Contanti: '#34d399',
   };

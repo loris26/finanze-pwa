@@ -3,7 +3,7 @@
  *
  * Architettura zero-costi:
  * - Database: Google Sheets (5 fogli creati automaticamente da setupSheets()).
- * - Ingestion: Google Drive (legge file .xlsx BBVA e .csv Revolut dalla cartella
+ * - Ingestion: Google Drive (legge file .xlsx BBVA, .xlsx Webank, .csv Revolut e .csv Trade Republic dalla cartella
  *   configurata in DRIVE_FOLDER_ID e dalle relative sottocartelle dirette, esclusa Archivio).
  * - AI: Google Gemini API (categorizzazione a chunk degli sconosciuti + report settimanale).
  *
@@ -12,7 +12,7 @@
  *   USER_CARD_LAST4, PARTNER_CARD_LAST4, USER_NAME_MATCH, PARTNER_NAME_MATCH
  */
 
-const APP_VERSION = '2.6.0';
+const APP_VERSION = '2.7.0';
 const MAX_EXEC_MS = 230000; // Margine di sicurezza rispetto al limite di 6 min di Apps Script
 const GEMINI_CHUNK_SIZE = 60;
 const GEMINI_SEARCH_CHUNK_SIZE = 20;
@@ -88,6 +88,8 @@ const CATEGORIES_IN = [
 
 const CATEGORIES_INTERNAL = [
   'Giroconto Revolut',
+  'Giroconto Webank',
+  'Giroconto BBVA',
   'Versamento PAC',
   'Prelievo Contanti',
 ];
@@ -104,7 +106,9 @@ const DEFAULT_TOKEN_USAGE = {
 const DEFAULT_CONFIG = [
   ['pac_capitale_iniziale', '0', 'Capitale già versato nel PAC / Conto Titoli prima dei file importati (EUR)'],
   ['contanti_iniziali', '0', 'Contanti posseduti prima dei file importati (EUR)'],
+  ['webank_iniziale', '0', 'Saldo iniziale Webank prima dei file importati (EUR)'],
   ['override_saldo_bbva', '', 'Override manuale opzionale saldo BBVA (lasciare vuoto per calcolo automatico)'],
+  ['override_saldo_webank', '', 'Override manuale opzionale saldo Webank (lasciare vuoto per calcolo automatico)'],
   ['override_saldo_revolut', '', 'Override manuale opzionale saldo Revolut (lasciare vuoto per calcolo automatico)'],
   ['ultimo_sync', '', 'Data/ora ISO ultimo sync da Google Drive'],
   ['ultimo_sync_stats', '', 'JSON statistiche ultimo sync'],
@@ -300,7 +304,7 @@ function recordTokenUsage(ss, source, usageMeta) {
   return current;
 }
 
-const DASH_CACHE_PREFIX = 'finanze_dash_v26_';
+const DASH_CACHE_PREFIX = 'finanze_dash_v27_';
 const DASH_CACHE_CHUNK_SIZE = 85000;
 const DASH_CACHE_TTL_SEC = 1800;
 
@@ -816,7 +820,11 @@ function round2(n) {
 function parseNumberEU(val) {
   if (val === null || val === undefined || val === '') return 0;
   if (typeof val === 'number') return isFinite(val) ? val : 0;
-  let s = String(val).replace(/\u00a0/g, ' ').replace(/€/g, '').replace(/\s+/g, '').trim();
+  let s = String(val)
+    .replace(/\u00a0/g, ' ')
+    .replace(/€|\b(EUR|USD|GBP|CHF)\b/gi, '')
+    .replace(/\s+/g, '')
+    .trim();
   if (!s) return 0;
   const lastComma = s.lastIndexOf(',');
   const lastDot = s.lastIndexOf('.');
@@ -1036,6 +1044,12 @@ function applyRuleOverride(tx, rule) {
   } else if (tx.Categoria === 'Giroconto Revolut') {
     tx.Tipo = tx.Conto === 'Revolut' && tx.Importo_Netto > 0 ? 'Giroconto_In' : 'Giroconto';
     tx.Conto_Destinazione = 'Revolut';
+  } else if (tx.Categoria === 'Giroconto Webank') {
+    tx.Tipo = tx.Conto === 'Webank' && tx.Importo_Netto > 0 ? 'Giroconto_In' : 'Giroconto';
+    tx.Conto_Destinazione = 'Webank';
+  } else if (tx.Categoria === 'Giroconto BBVA') {
+    tx.Tipo = tx.Conto === 'BBVA' && tx.Importo_Netto > 0 ? 'Giroconto_In' : 'Giroconto';
+    tx.Conto_Destinazione = 'BBVA';
   } else if (tx.Categoria === 'Prelievo Contanti') {
     tx.Tipo = 'Giroconto';
     tx.Conto_Destinazione = 'Contanti';
@@ -1057,13 +1071,16 @@ function parseBbvaMatrix(matrix, rules, scriptCfg) {
   let headerIdx = -1;
   for (let i = 0; i < Math.min(matrix.length, 30); i++) {
     const cells = matrix[i].map((c) => normalizeDesc(c));
-    if (cells.indexOf('data valuta') !== -1 && cells.indexOf('parola chiave') !== -1) {
+    const hasValuta = cells.indexOf('data valuta') !== -1;
+    const isFormatA = hasValuta && cells.indexOf('parola chiave') !== -1;
+    const isFormatB = hasValuta && cells.indexOf('causale') !== -1;
+    if (isFormatA || isFormatB) {
       headerIdx = i;
       break;
     }
   }
   if (headerIdx === -1) {
-    throw new Error('Intestazione BBVA non trovata (attese colonne "Data valuta" e "Parola chiave").');
+    throw new Error('Intestazione BBVA non trovata (attese colonne "Data valuta" e "Parola chiave" oppure "Causale").');
   }
 
   const hdr = matrix[headerIdx].map((c) => String(c || '').trim());
@@ -1072,6 +1089,7 @@ function parseBbvaMatrix(matrix, rules, scriptCfg) {
     data: -1,
     parolaChiave: -1,
     movimento: -1,
+    beneficiario: -1,
     importo: -1,
     disponibile: -1,
     osservazioni: -1,
@@ -1083,8 +1101,9 @@ function parseBbvaMatrix(matrix, rules, scriptCfg) {
     const key = normalizeDesc(h);
     if (key === 'data valuta') colIdx.dataValuta = idx;
     else if (key === 'data') colIdx.data = idx;
-    else if (key === 'parola chiave') colIdx.parolaChiave = idx;
+    else if (key === 'parola chiave' || key === 'causale') colIdx.parolaChiave = idx;
     else if (key === 'movimento') colIdx.movimento = idx;
+    else if (key === 'beneficiario') colIdx.beneficiario = idx;
     else if (key === 'importo') colIdx.importo = idx;
     else if (key === 'disponibile') colIdx.disponibile = idx;
     else if (key === 'osservazioni') colIdx.osservazioni = idx;
@@ -1094,8 +1113,8 @@ function parseBbvaMatrix(matrix, rules, scriptCfg) {
     }
   });
 
-  if (colIdx.importo === -1 || colIdx.disponibile === -1 || colIdx.parolaChiave === -1) {
-    throw new Error('Colonne essenziali BBVA mancanti (Importo, Disponibile o Parola chiave).');
+  if (colIdx.importo === -1 || colIdx.parolaChiave === -1) {
+    throw new Error('Colonne essenziali BBVA mancanti (Importo o Parola chiave/Causale).');
   }
 
   const dataRows = [];
@@ -1114,9 +1133,12 @@ function parseBbvaMatrix(matrix, rules, scriptCfg) {
   dataRows.reverse();
 
   const transactions = [];
+  const noSaldoOcc = {};
   const pacNumericRe = /^\d{8,12}\s+\d{12,16}$/;
   const pacKeywordRe = /trade\s*republic|\betf\b|lump\s*sum|\bazioni\b|\bpac\b|investiment/i;
   const revolutWireRe = /conto\s*cointestato|cointestato|ricarica\s*revolut/i;
+  const webankKeywordRe = /\bwebank\b|\bbanco\s*bpm\b/i;
+  const selfTransferRe = /trasferiment[oi]\s+tra\s+conti|\bgiroconto\b/i;
   const speseMeseRe = /^spese\s+(gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre)\b/i;
   const genericKwRe = /^(bonifico eseguito|bonifico ricevuto|trasferimento da conto|rit\.?\s*contanti|comm\.?\s*rit\.?\s*cont|liquidazione interessi|cashback promozione|bonus promozione|accredito dello stipendio)/i;
   const incomingReimbRe = /rimborso|telepass|spese|vinted|subito/i;
@@ -1125,21 +1147,39 @@ function parseBbvaMatrix(matrix, rules, scriptCfg) {
   dataRows.forEach(({ row, parsedDate }) => {
     const kw = String(row[colIdx.parolaChiave] || '').trim().replace(/\s+/g, ' ');
     const mov = colIdx.movimento !== -1 ? String(row[colIdx.movimento] || '').trim().replace(/\s+/g, ' ') : '';
+    const benefRaw = colIdx.beneficiario !== -1 ? String(row[colIdx.beneficiario] || '').trim().replace(/\s+/g, ' ') : '';
+    const benefSafe = benefRaw && benefRaw !== '- -' ? sanitizeChatText(benefRaw) : '';
     const obs = colIdx.osservazioni !== -1 ? String(row[colIdx.osservazioni] || '').trim().replace(/\s+/g, ' ') : '';
     const importo = round2(parseNumberEU(row[colIdx.importo]));
-    const saldo = round2(parseNumberEU(row[colIdx.disponibile]));
+    const hasSaldo = colIdx.disponibile !== -1 && String(row[colIdx.disponibile] === null || row[colIdx.disponibile] === undefined ? '' : row[colIdx.disponibile]).trim() !== '';
+    const saldo = hasSaldo ? round2(parseNumberEU(row[colIdx.disponibile])) : null;
     const kwNorm = normalizeDesc(kw);
     const movNorm = normalizeDesc(mov);
-    const combinedRaw = [kw, mov, obs].filter(Boolean).join(' | ');
+    const combinedRaw = [kw, mov, obs, benefSafe].filter(Boolean).join(' | ');
     const descReadable = (genericKwRe.test(kw) && mov) ? `${kw} — ${mov}` : kw;
 
-    const hashInput = [
-      'BBVA',
-      parsedDate.isoDate,
-      Math.round(importo * 100),
-      normalizeDesc(kw + ' ' + mov),
-      Math.round(saldo * 100),
-    ].join('|');
+    let hashInput;
+    if (hasSaldo) {
+      hashInput = [
+        'BBVA',
+        parsedDate.isoDate,
+        Math.round(importo * 100),
+        normalizeDesc(kw + ' ' + mov),
+        Math.round(saldo * 100),
+      ].join('|');
+    } else {
+      const occKey = [parsedDate.isoDate, Math.round(importo * 100), normalizeDesc(kw + ' ' + mov)].join('|');
+      const occIdx = noSaldoOcc[occKey] || 0;
+      noSaldoOcc[occKey] = occIdx + 1;
+      hashInput = [
+        'BBVA',
+        parsedDate.isoDate,
+        Math.round(importo * 100),
+        normalizeDesc(kw + ' ' + mov),
+        'NOSALDO',
+        occIdx,
+      ].join('|');
+    }
 
     const tx = {
       ID_Hash: sha256Hex(hashInput),
@@ -1187,13 +1227,31 @@ function parseBbvaMatrix(matrix, rules, scriptCfg) {
       tx.Categoria = 'Giroconto Revolut';
       tx.Fonte_Categoria = 'Regola_BBVA';
     } else if (kwNorm === 'bonifico eseguito' && importo < 0) {
-      if (pacNumericRe.test(mov) || pacKeywordRe.test(mov)) {
+      const isWebankAbi = /\bIT\d{2}[A-Z]05034/i.test(benefRaw);
+      const isTrAbi = /\bIT\d{2}[A-Z]03674/i.test(benefRaw);
+      const isRevAbi = /\bIT\d{2}[A-Z]03385/i.test(benefRaw);
+      const isSelfBenef = scriptCfg && scriptCfg.USER_NAME_MATCH
+        ? matchesAnyName(benefRaw, scriptCfg.USER_NAME_MATCH)
+        : true;
+
+      if (pacNumericRe.test(mov) || pacKeywordRe.test(mov) || (isTrAbi && isSelfBenef)) {
         tx.Tipo = 'Giroconto';
         tx.Conto_Destinazione = 'PAC';
         tx.Categoria = 'Versamento PAC';
         tx.Fonte_Categoria = 'Regola_BBVA';
       } else if (
+        (isWebankAbi && isSelfBenef) ||
+        webankKeywordRe.test(mov + ' ' + obs) ||
+        (isSelfBenef && benefRaw !== '' && !isRevAbi && !isTrAbi && selfTransferRe.test(mov))
+      ) {
+        tx.Tipo = 'Giroconto';
+        tx.Conto_Destinazione = 'Webank';
+        tx.Categoria = 'Giroconto Webank';
+        tx.Fonte_Categoria = 'Regola_BBVA';
+        tx.Flag_Verifica = '';
+      } else if (
         revolutWireRe.test(mov) ||
+        (isRevAbi && isSelfBenef) ||
         (movNorm === 'trasferimento' && Math.abs(importo) >= 150) ||
         (speseMeseRe.test(mov) && Math.abs(importo) >= 150)
       ) {
@@ -1263,6 +1321,196 @@ function parseBbvaMatrix(matrix, rules, scriptCfg) {
     transactions: transactions,
     cancelledSkipped: 0,
     totalRows: dataRows.length,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 6b. Parser Webank (.xlsx convertito in matrice 2D)
+// ---------------------------------------------------------------------------
+
+function parseWebankMatrix(matrix, rules, scriptCfg) {
+  if (!matrix || matrix.length === 0) {
+    throw new Error('File Webank vuoto o non leggibile.');
+  }
+
+  let headerIdx = -1;
+  for (let i = 0; i < Math.min(matrix.length, 20); i++) {
+    const cells = matrix[i].map((c) => normalizeDesc(String(c || '').trim()));
+    if (cells.indexOf('data contabile') !== -1 && cells.indexOf('importo') !== -1) {
+      headerIdx = i;
+      break;
+    }
+  }
+  if (headerIdx === -1) {
+    throw new Error('Intestazione Webank non trovata (attese colonne "Data Contabile" e "Importo").');
+  }
+
+  const hdr = matrix[headerIdx].map((c) => String(c || '').trim());
+  const colIdx = {
+    dataContabile: -1,
+    dataValuta: -1,
+    importo: -1,
+    divisa: -1,
+    causale: -1,
+    stato: -1,
+    canale: -1,
+    saldo: -1,
+  };
+
+  hdr.forEach((h, idx) => {
+    const key = normalizeDesc(h);
+    if (key === 'data contabile') colIdx.dataContabile = idx;
+    else if (key === 'data valuta') colIdx.dataValuta = idx;
+    else if (key === 'importo') colIdx.importo = idx;
+    else if (key === 'divisa' || key === 'valuta') colIdx.divisa = idx;
+    else if (key === 'causale / descrizione' || key === 'causale' || key === 'descrizione') colIdx.causale = idx;
+    else if (key === 'stato') colIdx.stato = idx;
+    else if (key === 'canale') colIdx.canale = idx;
+    else if (key === 'saldo' || key === 'saldo disponibile') colIdx.saldo = idx;
+  });
+
+  if (colIdx.importo === -1 || colIdx.causale === -1) {
+    throw new Error('Colonne essenziali Webank mancanti (Importo o Causale / Descrizione).');
+  }
+
+  let cancelledSkipped = 0;
+  const dataRows = [];
+  for (let i = headerIdx + 1; i < matrix.length; i++) {
+    const row = matrix[i];
+    if (!row || row.every((c) => String(c === null || c === undefined ? '' : c).trim() === '')) {
+      continue;
+    }
+    const rawDate = colIdx.dataContabile !== -1 ? row[colIdx.dataContabile] : row[colIdx.dataValuta];
+    const parsedDate = parseDateFlexible(rawDate) || (colIdx.dataValuta !== -1 ? parseDateFlexible(row[colIdx.dataValuta]) : null);
+    if (!parsedDate) continue;
+
+    const stato = colIdx.stato !== -1 ? String(row[colIdx.stato] || '').trim() : '';
+    if (stato && /annullat|stornat|rifiutat|non\s*cont|prenotat|sospes/i.test(stato)) {
+      cancelledSkipped++;
+      continue;
+    }
+    dataRows.push({ row: row, parsedDate: parsedDate, stato: stato });
+  }
+
+  if (dataRows.length >= 2 && dataRows[0].parsedDate.isoDate > dataRows[dataRows.length - 1].parsedDate.isoDate) {
+    dataRows.reverse();
+  }
+
+  const transactions = [];
+  const occCount = {};
+  const selfInRe = /(bon\.?\s*da|bonifico\s+da|giroconto|trasferiment[oi]\s+tra\s+conti)/i;
+  const selfInHintRe = /\bbbva\b|giroconto|trasferiment[oi]\s+tra\s+conti/i;
+  const interestRe = /interessi|competenze|cashback|bonus/i;
+  const salaryRe = /stipendio|emolumenti/i;
+  const refundRe = /rimborso|storno|reso|refund/i;
+  const atmRe = /prelievo|\batm\b/i;
+  const pacRe = /trade\s*republic|\betf\b|\bpac\b|lump\s*sum|investiment/i;
+
+  dataRows.forEach(({ row, parsedDate }) => {
+    const causale = String(row[colIdx.causale] || '').trim().replace(/\s+/g, ' ');
+    const causaleSafe = sanitizeChatText(causale);
+    const descReadable = causaleSafe.replace(/\s*NR\.\s*BONIFICO\s*SEPA:[\s\S]*$/i, '').trim() || causaleSafe;
+    const importo = round2(parseNumberEU(row[colIdx.importo]));
+    const hasSaldo = colIdx.saldo !== -1 && String(row[colIdx.saldo] === null || row[colIdx.saldo] === undefined ? '' : row[colIdx.saldo]).trim() !== '';
+    const saldo = hasSaldo ? round2(parseNumberEU(row[colIdx.saldo])) : null;
+
+    const occKey = [parsedDate.isoDate, Math.round(importo * 100), normalizeDesc(causale)].join('|');
+    const occIdx = occCount[occKey] || 0;
+    occCount[occKey] = occIdx + 1;
+
+    const hashInput = [
+      'Webank',
+      parsedDate.isoDate,
+      Math.round(importo * 100),
+      normalizeDesc(causale),
+      occIdx,
+    ].join('|');
+
+    const tx = {
+      ID_Hash: sha256Hex(hashInput),
+      Data: parsedDate.isoDate,
+      Timestamp: parsedDate.timestamp,
+      Conto: 'Webank',
+      Tipo: importo >= 0 ? 'Entrata' : 'Uscita',
+      Conto_Destinazione: '',
+      Descrizione: descReadable,
+      Dettaglio_Raw: causaleSafe,
+      Importo_Lordo: importo,
+      Costo: 0,
+      Importo_Netto: importo,
+      Saldo_Dopo: saldo,
+      Categoria: importo >= 0 ? 'Rimborsi' : 'Altro',
+      Fonte_Categoria: 'Da_Categorizzare',
+      Flag_Verifica: '',
+    };
+
+    if (importo > 0) {
+      const selfNameHit = scriptCfg && scriptCfg.USER_NAME_MATCH && matchesAnyName(causale, scriptCfg.USER_NAME_MATCH);
+      if (selfInRe.test(causale) && (selfNameHit || selfInHintRe.test(causale))) {
+        tx.Tipo = 'Giroconto_In';
+        tx.Conto_Destinazione = 'Webank';
+        tx.Categoria = 'Giroconto Webank';
+        tx.Fonte_Categoria = 'Regola_Webank';
+        tx.Flag_Verifica = '';
+      } else if (interestRe.test(causale)) {
+        tx.Tipo = 'Entrata';
+        tx.Categoria = 'Extra (Interessi/Cashback)';
+        tx.Fonte_Categoria = 'Regola_Webank';
+      } else if (salaryRe.test(causale)) {
+        tx.Tipo = 'Entrata';
+        tx.Categoria = 'Stipendio Base';
+        tx.Fonte_Categoria = 'Regola_Webank';
+      } else if (refundRe.test(causale)) {
+        tx.Tipo = 'Entrata_Rimborso';
+        tx.Categoria = 'Rimborsi';
+        tx.Fonte_Categoria = 'Regola_Webank';
+      } else {
+        tx.Tipo = 'Entrata';
+        tx.Categoria = 'Rimborsi';
+        tx.Fonte_Categoria = 'Regola_Webank';
+        if (importo >= 200) tx.Flag_Verifica = 'Verifica';
+      }
+    } else if (importo < 0) {
+      const selfNameHit = scriptCfg && scriptCfg.USER_NAME_MATCH && matchesAnyName(causale, scriptCfg.USER_NAME_MATCH);
+      if (atmRe.test(causale) && !/commiss/i.test(causale)) {
+        tx.Tipo = 'Giroconto';
+        tx.Conto_Destinazione = 'Contanti';
+        tx.Categoria = 'Prelievo Contanti';
+        tx.Fonte_Categoria = 'Regola_Webank';
+      } else if (/revolut/i.test(causale)) {
+        tx.Tipo = 'Giroconto';
+        tx.Conto_Destinazione = 'Revolut';
+        tx.Categoria = 'Giroconto Revolut';
+        tx.Fonte_Categoria = 'Regola_Webank';
+      } else if (pacRe.test(causale)) {
+        tx.Tipo = 'Giroconto';
+        tx.Conto_Destinazione = 'PAC';
+        tx.Categoria = 'Versamento PAC';
+        tx.Fonte_Categoria = 'Regola_Webank';
+      } else if (/\bbbva\b/i.test(causale) || (selfNameHit && /giroconto|trasferiment[oi]\s+tra\s+conti/i.test(causale))) {
+        tx.Tipo = 'Giroconto';
+        tx.Conto_Destinazione = 'BBVA';
+        tx.Categoria = 'Giroconto BBVA';
+        tx.Fonte_Categoria = 'Regola_Webank';
+      } else if (scriptCfg && scriptCfg.RENT_MATCH && matchesAnyName(causale, scriptCfg.RENT_MATCH)) {
+        tx.Tipo = 'Uscita';
+        tx.Categoria = 'Casa';
+        tx.Fonte_Categoria = 'Regola_Affitto';
+      } else {
+        const rule = findRuleMatch(causale, rules);
+        if (rule) {
+          applyRuleOverride(tx, rule);
+        }
+      }
+    }
+
+    transactions.push(tx);
+  });
+
+  return {
+    transactions: transactions,
+    cancelledSkipped: cancelledSkipped,
+    totalRows: dataRows.length + cancelledSkipped,
   };
 }
 
@@ -1539,6 +1787,14 @@ function collectCandidateFiles(rootFolder) {
       const isCsv = /\.csv$/i.test(lower) || mime === 'text/csv';
 
       if (
+        isExcel && (
+          hint.indexOf('webank') !== -1 ||
+          lower.indexOf('webank') !== -1 ||
+          lower.indexOf('movimenticonto') !== -1
+        )
+      ) {
+        candidates.push({ file: f, kind: 'Webank', name: name });
+      } else if (
         isCsv && (
           hint.indexOf('trade') !== -1 ||
           hint.indexOf('republic') !== -1 ||
@@ -1640,14 +1896,29 @@ function handleSyncDrive() {
   const existing = readTransactions(ss);
   const existingHashes = {};
   const existingBalanceKeys = {};
+  const existingBbvaDateAmtCounts = {};
+  const existingBbvaNoSaldoRows = {};
+
   function balanceDedupKey(t) {
     if (t.Conto !== 'BBVA' || t.Saldo_Dopo === null || t.Saldo_Dopo === undefined) return '';
     return [t.Conto, t.Data, Math.round(t.Importo_Netto * 100), Math.round(t.Saldo_Dopo * 100)].join('|');
+  }
+  function bbvaDateAmtKey(t) {
+    if (t.Conto !== 'BBVA') return '';
+    return [t.Data, Math.round(t.Importo_Netto * 100)].join('|');
   }
   existing.forEach((t) => {
     existingHashes[t.ID_Hash] = true;
     const bk = balanceDedupKey(t);
     if (bk) existingBalanceKeys[bk] = true;
+    const da = bbvaDateAmtKey(t);
+    if (da) {
+      existingBbvaDateAmtCounts[da] = (existingBbvaDateAmtCounts[da] || 0) + 1;
+      if (t.Saldo_Dopo === null || t.Saldo_Dopo === undefined) {
+        if (!existingBbvaNoSaldoRows[da]) existingBbvaNoSaldoRows[da] = [];
+        existingBbvaNoSaldoRows[da].push({ _row: t._row, tx: t });
+      }
+    }
   });
 
   const candidates = collectCandidateFiles(rootFolder);
@@ -1666,6 +1937,7 @@ function handleSyncDrive() {
   };
 
   const newRows = [];
+  const saldoBackfills = [];
 
   for (let i = 0; i < candidates.length; i++) {
     const item = candidates[i];
@@ -1674,6 +1946,9 @@ function handleSyncDrive() {
       if (item.kind === 'BBVA') {
         const matrix = readXlsxAsMatrix(item.file);
         parsed = parseBbvaMatrix(matrix, rules, cfg);
+      } else if (item.kind === 'Webank') {
+        const matrix = readXlsxAsMatrix(item.file);
+        parsed = parseWebankMatrix(matrix, rules, cfg);
       } else if (item.kind === 'TradeRepublic') {
         const csvText = item.file.getBlob().getDataAsString('UTF-8');
         parsed = parseTradeRepublicCsv(csvText);
@@ -1684,23 +1959,46 @@ function handleSyncDrive() {
 
       stats.cancelledSkipped += (parsed.cancelledSkipped || 0);
       stats.trNonDepositSkipped += (parsed.nonDepositSkipped || 0);
+
+      const fileDateAmtSeen = {};
+      const acceptedBbvaCounts = {};
+
       parsed.transactions.forEach((tx) => {
         const bk = balanceDedupKey(tx);
+        const da = bbvaDateAmtKey(tx);
+        if (da) fileDateAmtSeen[da] = (fileDateAmtSeen[da] || 0) + 1;
+
         if (existingHashes[tx.ID_Hash] || (bk && existingBalanceKeys[bk])) {
           stats.duplicatesSkipped++;
           return;
         }
+        // Deduplica cross-formato BBVA (Formato A con saldo vs Formato B senza saldo)
+        if (da && fileDateAmtSeen[da] <= (existingBbvaDateAmtCounts[da] || 0)) {
+          if (tx.Saldo_Dopo !== null && tx.Saldo_Dopo !== undefined && existingBbvaNoSaldoRows[da] && existingBbvaNoSaldoRows[da].length > 0) {
+            const target = existingBbvaNoSaldoRows[da].shift();
+            saldoBackfills.push({ row: target._row, saldo: tx.Saldo_Dopo });
+          }
+          stats.duplicatesSkipped++;
+          return;
+        }
+
         existingHashes[tx.ID_Hash] = true;
         if (bk) existingBalanceKeys[bk] = true;
+        if (da) acceptedBbvaCounts[da] = (acceptedBbvaCounts[da] || 0) + 1;
         if (
           tx.Fonte_Categoria === 'Regola' ||
           tx.Fonte_Categoria === 'Regola_BBVA' ||
+          tx.Fonte_Categoria === 'Regola_Webank' ||
           tx.Fonte_Categoria === 'Regola_Revolut' ||
           tx.Fonte_Categoria === 'Regola_TR'
         ) {
           stats.categorizedByRules++;
         }
         newRows.push(tx);
+      });
+
+      Object.keys(acceptedBbvaCounts).forEach((da) => {
+        existingBbvaDateAmtCounts[da] = (existingBbvaDateAmtCounts[da] || 0) + acceptedBbvaCounts[da];
       });
 
       item.file.moveTo(archivioFolder);
@@ -1713,6 +2011,12 @@ function handleSyncDrive() {
 
   // Salva subito i nuovi movimenti per evitare perdite anche se AI va vicina al timeout
   const txSheet = ss.getSheetByName(SHEET_NAMES.TX);
+  // Applica eventuali backfill Saldo_Dopo da file Formato A su righe Formato B
+  if (saldoBackfills.length > 0 && txSheet) {
+    saldoBackfills.forEach((bf) => {
+      txSheet.getRange(bf.row, 12).setValue(bf.saldo);
+    });
+  }
   // Persisti eventuali righe Revolut Partner / Giroconto_In auto-guarite sullo storico
   try {
     const rawExisting = readTransactionsRaw(ss);
@@ -1750,6 +2054,45 @@ function handleSyncDrive() {
     txSheet.getRange(txSheet.getLastRow() + 1, 1, values.length, HEADERS.TX.length).setValues(values);
     stats.imported = newRows.length;
   }
+
+  // Riconciliazione incrociata giroconti BBVA -> Webank (auto-guarigione se uno dei due era arrivato prima)
+  try {
+    const rawAfter = readTransactionsRaw(ss);
+    const webankInList = rawAfter.filter((t) => t.Conto === 'Webank' && t.Tipo === 'Giroconto_In' && t.Importo_Netto > 0);
+    if (webankInList.length > 0 && txSheet.getLastRow() >= 2) {
+      const usedBbva = {};
+      let webankHealed = 0;
+      webankInList.forEach((wt) => {
+        const wAmt = Math.abs(wt.Importo_Netto);
+        const wMs = parseIsoToUtcMs(wt.Data);
+        const match = rawAfter.find((bt) => {
+          if (usedBbva[bt.ID_Hash]) return false;
+          if (bt.Conto !== 'BBVA' || bt.Importo_Netto >= 0) return false;
+          if (bt.Tipo !== 'Uscita' || bt.Fonte_Categoria === 'Manuale') return false;
+          if (!/bonifico\s+eseguito/i.test(bt.Descrizione)) return false;
+          if (Math.abs(Math.abs(bt.Importo_Netto) - wAmt) > 0.01) return false;
+          const dDiff = Math.abs(parseIsoToUtcMs(bt.Data) - wMs) / 86400000;
+          return dDiff <= 2;
+        });
+        if (match) {
+          usedBbva[match.ID_Hash] = true;
+          match.Tipo = 'Giroconto';
+          match.Conto_Destinazione = 'Webank';
+          match.Categoria = 'Giroconto Webank';
+          match.Fonte_Categoria = 'Regola_BBVA';
+          match.Flag_Verifica = '';
+          webankHealed++;
+        }
+      });
+      if (webankHealed > 0) {
+        const col56w = rawAfter.map((tx) => [tx.Tipo, tx.Conto_Destinazione || '']);
+        const col1315w = rawAfter.map((tx) => [tx.Categoria, tx.Fonte_Categoria, tx.Flag_Verifica || '']);
+        txSheet.getRange(2, 5, col56w.length, 2).setValues(col56w);
+        txSheet.getRange(2, 13, col1315w.length, 3).setValues(col1315w);
+        stats.webankTransfersHealed = webankHealed;
+      }
+    }
+  } catch (_) {}
 
   // Categorizzazione Livello 2 (Gemini batch a chunk)
   if (cfg.GEMINI_API_KEY && (Date.now() - startMs) < MAX_EXEC_MS - 30000) {
@@ -2191,8 +2534,9 @@ function generateAndSaveWeeklyReport(ss, cfg) {
   const summaryInput = {
     data_riferimento: refDate,
     periodo_settimana: `${periodFrom} -> ${refDate}`,
-    vista: '50% personale (Revolut dimezzato, BBVA e Contanti al 100%)',
+    vista: '50% personale (Revolut dimezzato, BBVA, Webank e Contanti al 100%)',
     patrimonio_netto_eur: analytics.silosBase.netWorth50,
+    webank_saldo_eur: analytics.silosBase.webank,
     pac_versato_eur: analytics.silosBase.pac,
     savings_rate_pct: view.kpis.savingsRate,
     runway_mesi: view.kpis.runwayMonths,
@@ -2310,8 +2654,9 @@ function generateAndSaveMonthlyReport(ss, cfg, targetMonth) {
   const summaryInput = {
     mese_riferimento: ym || `${periodFrom} -> ${periodTo}`,
     periodo: `${periodFrom} -> ${periodTo}`,
-    vista: '50% personale (Revolut dimezzato, BBVA e Contanti al 100%)',
+    vista: '50% personale (Revolut dimezzato, BBVA, Webank e Contanti al 100%)',
     patrimonio_netto_eur: analytics.silosBase.netWorth50,
+    webank_saldo_eur: analytics.silosBase.webank,
     pac_versato_totale_eur: analytics.silosBase.pac,
     pac_versato_mese_eur: monthPac,
     entrate_mese_eur: monthIncome,
@@ -2713,6 +3058,12 @@ function applyCategoryChange(tx, cat) {
   } else if (cat === 'Giroconto Revolut') {
     tx.Tipo = tx.Conto === 'Revolut' && tx.Importo_Netto > 0 ? 'Giroconto_In' : 'Giroconto';
     tx.Conto_Destinazione = 'Revolut';
+  } else if (cat === 'Giroconto Webank') {
+    tx.Tipo = tx.Conto === 'Webank' && tx.Importo_Netto > 0 ? 'Giroconto_In' : 'Giroconto';
+    tx.Conto_Destinazione = 'Webank';
+  } else if (cat === 'Giroconto BBVA') {
+    tx.Tipo = tx.Conto === 'BBVA' && tx.Importo_Netto > 0 ? 'Giroconto_In' : 'Giroconto';
+    tx.Conto_Destinazione = 'BBVA';
   } else if (cat === 'Prelievo Contanti') {
     tx.Tipo = 'Giroconto';
     tx.Conto_Destinazione = 'Contanti';
@@ -2810,12 +3161,19 @@ function handleUpdateTransaction(payload) {
     // Verifica validità regex
     new RegExp(rawPattern, 'i');
     const ruleId = 'M_' + Date.now();
-    const tipoOverride = (newCat === 'Versamento PAC' || newCat === 'Giroconto Revolut' || newCat === 'Prelievo Contanti')
-      ? 'Giroconto'
-      : '';
+    const isInternalCat = (
+      newCat === 'Versamento PAC' ||
+      newCat === 'Giroconto Revolut' ||
+      newCat === 'Giroconto Webank' ||
+      newCat === 'Giroconto BBVA' ||
+      newCat === 'Prelievo Contanti'
+    );
+    const tipoOverride = isInternalCat ? 'Giroconto' : '';
     const destOverride = newCat === 'Versamento PAC' ? 'PAC'
       : (newCat === 'Giroconto Revolut' ? 'Revolut'
-      : (newCat === 'Prelievo Contanti' ? 'Contanti' : ''));
+      : (newCat === 'Giroconto Webank' ? 'Webank'
+      : (newCat === 'Giroconto BBVA' ? 'BBVA'
+      : (newCat === 'Prelievo Contanti' ? 'Contanti' : ''))));
 
     ss.getSheetByName(SHEET_NAMES.RULES).appendRow([
       ruleId, rawPattern, newCat, tipoOverride, destOverride, 'Manuale',
@@ -2956,7 +3314,7 @@ function reconcileFutureExpenses(ss, opts) {
   ensureFutureHeaders(sheet);
   const futureList = readFutureExpenses(ss);
   const allTx = readTransactions(ss);
-  const bankTx = allTx.filter((t) => t.Conto === 'BBVA' || t.Conto === 'Revolut');
+  const bankTx = allTx.filter((t) => t.Conto === 'BBVA' || t.Conto === 'Webank' || t.Conto === 'Revolut');
   if (bankTx.length === 0 || futureList.length === 0) {
     return { verifiedCount: 0, removedCount: 0, missedManualCount: 0 };
   }
@@ -3507,7 +3865,9 @@ function handleGetAccountDetail(payload) {
     }
   }
 
+  const webankInit = round2(parseNumberEU(configMap.webank_iniziale || 0));
   const bbvaTxAll = sortedAll.filter((t) => t.Conto === 'BBVA');
+  const webankTxAll = sortedAll.filter((t) => t.Conto === 'Webank');
   const revTxAll = sortedAll.filter((t) => t.Conto === 'Revolut');
   const cashEvents = [];
   sortedAll.forEach((t) => {
@@ -3519,6 +3879,7 @@ function handleGetAccountDetail(payload) {
   });
 
   const bbvaDaily = computeAccountDailySeries(bbvaTxAll, startIso, endIso, false, 0);
+  const webankDaily = computeAccountDailySeries(webankTxAll, startIso, endIso, false, webankInit);
   const revDaily = computeAccountDailySeries(revTxAll, startIso, endIso, false, 0);
   const cashDaily = computeAccountDailySeries(cashEvents, startIso, endIso, true, cashInit);
 
@@ -3531,6 +3892,16 @@ function handleGetAccountDetail(payload) {
         const iso = msToIsoUtc(ms);
         if (bbvaDaily.dailyMap[iso] !== undefined) {
           balanceSeriesRaw.push({ date: iso, value: round2(bbvaDaily.dailyMap[iso]) });
+        }
+      }
+    }
+  } else if (account === 'Webank') {
+    avgBalance = webankDaily.avgBalance;
+    if (!isNaN(sMs) && !isNaN(eMs)) {
+      for (let ms = sMs; ms <= eMs; ms += 86400000) {
+        const iso = msToIsoUtc(ms);
+        if (webankDaily.dailyMap[iso] !== undefined) {
+          balanceSeriesRaw.push({ date: iso, value: round2(webankDaily.dailyMap[iso]) });
         }
       }
     }
@@ -3560,9 +3931,14 @@ function handleGetAccountDetail(payload) {
     if (!isNaN(sMs) && !isNaN(eMs)) {
       for (let ms = sMs; ms <= eMs; ms += 86400000) {
         const iso = msToIsoUtc(ms);
-        if (bbvaDaily.dailyMap[iso] === undefined && revDaily.dailyMap[iso] === undefined) continue;
+        if (
+          bbvaDaily.dailyMap[iso] === undefined
+          && webankDaily.dailyMap[iso] === undefined
+          && revDaily.dailyMap[iso] === undefined
+        ) continue;
         const val = round2(
           (bbvaDaily.dailyMap[iso] || 0)
+          + (webankDaily.dailyMap[iso] || 0)
           + ((revDaily.dailyMap[iso] || 0) * revFactor)
           + (cashDaily.dailyMap[iso] !== undefined ? cashDaily.dailyMap[iso] : cashInit)
         );
@@ -3589,6 +3965,7 @@ function handleGetAccountDetail(payload) {
 
   const perAccountNet = {
     BBVA: { gross: 0, refunds: 0, net: 0, count: 0 },
+    Webank: { gross: 0, refunds: 0, net: 0, count: 0 },
     Revolut: { gross: 0, refunds: 0, net: 0, count: 0 },
     Contanti: { gross: 0, refunds: 0, net: 0, count: 0 },
   };
@@ -3697,7 +4074,7 @@ function handleGetAccountDetail(payload) {
     });
   });
 
-  ['BBVA', 'Revolut', 'Contanti'].forEach((k) => {
+  ['BBVA', 'Webank', 'Revolut', 'Contanti'].forEach((k) => {
     perAccountNet[k].net = round2(Math.max(0, perAccountNet[k].gross - perAccountNet[k].refunds));
   });
 
@@ -3757,6 +4134,7 @@ function buildAiChatContext(allTx, analytics, shareMode, userMessage) {
     if (!yearlyByAccount[yr]) {
       yearlyByAccount[yr] = {
         BBVA: { gross: 0, refunds: 0, net: 0 },
+        Webank: { gross: 0, refunds: 0, net: 0 },
         Revolut: { gross: 0, refunds: 0, net: 0 },
         Contanti: { gross: 0, refunds: 0, net: 0 },
       };
@@ -3780,7 +4158,7 @@ function buildAiChatContext(allTx, analytics, shareMode, userMessage) {
     }
   });
   Object.keys(yearlyByAccount).forEach((yr) => {
-    ['BBVA', 'Revolut', 'Contanti'].forEach((acc) => {
+    ['BBVA', 'Webank', 'Revolut', 'Contanti'].forEach((acc) => {
       const o = yearlyByAccount[yr][acc];
       o.net = round2(Math.max(0, o.gross - o.refunds));
     });
@@ -3831,13 +4209,13 @@ function buildAiChatContext(allTx, analytics, shareMode, userMessage) {
       startDate: v.startDate,
       endDate: v.endDate,
       kpis: v.kpis,
-      flows: { toRevolut: v.flows.toRevolut, toPac: v.flows.toPac, toCash: v.flows.toCash, bbvaDirectOut: v.flows.bbvaDirectOut },
+      flows: { toRevolut: v.flows.toRevolut, toWebank: v.flows.toWebank || 0, toPac: v.flows.toPac, toCash: v.flows.toCash, bbvaDirectOut: v.flows.bbvaDirectOut },
       categories: v.categories.slice(0, 12),
     };
   });
 
   return {
-    vista_attiva: mode === '50' ? '50% personale (Revolut dimezzato, BBVA/Contanti 100%)' : '100% Coppia (Revolut intero)',
+    vista_attiva: mode === '50' ? '50% personale (Revolut dimezzato, BBVA/Webank/Contanti 100%)' : '100% Coppia (Revolut intero)',
     data_aggiornamento: analytics.meta.lastDate,
     totale_movimenti: analytics.meta.totalTransactions,
     silos_attuali: analytics.silosBase,
@@ -3873,6 +4251,7 @@ function handleRequeueAltroForSearch() {
     Manuale: true,
     Regola: true,
     Regola_BBVA: true,
+    Regola_Webank: true,
     Regola_Revolut: true,
     Regola_Affitto: true,
     Regola_TR: true,
@@ -3915,7 +4294,7 @@ const AI_CHAT_TOOL_DECLARATIONS = [
       properties: {
         startDate: { type: 'STRING', description: 'Data inizio YYYY-MM-DD (opzionale)' },
         endDate: { type: 'STRING', description: 'Data fine YYYY-MM-DD (opzionale)' },
-        account: { type: 'STRING', description: 'BBVA, Revolut, Contanti o all (opzionale)' },
+        account: { type: 'STRING', description: 'BBVA, Webank, Revolut, Contanti o all (opzionale)' },
         category: { type: 'STRING', description: 'Nome categoria esatto o parziale (opzionale)' },
         type: { type: 'STRING', description: 'Uscita, Entrata, Entrata_Partner, Giroconto, Rimborso o all' },
         search: { type: 'STRING', description: 'Testo libero su descrizione/categoria (opzionale)' },
@@ -3935,7 +4314,7 @@ const AI_CHAT_TOOL_DECLARATIONS = [
         groupBy: { type: 'STRING', description: 'category | month | merchant | account | year' },
         startDate: { type: 'STRING', description: 'Data inizio YYYY-MM-DD (opzionale)' },
         endDate: { type: 'STRING', description: 'Data fine YYYY-MM-DD (opzionale)' },
-        account: { type: 'STRING', description: 'BBVA, Revolut, Contanti o all' },
+        account: { type: 'STRING', description: 'BBVA, Webank, Revolut, Contanti o all' },
         category: { type: 'STRING', description: 'Filtro categoria (opzionale)' },
         type: { type: 'STRING', description: 'Uscita (default), Entrata, Entrata_Partner o all' },
         search: { type: 'STRING', description: 'Filtro testo su descrizione (opzionale)' },
@@ -3946,7 +4325,7 @@ const AI_CHAT_TOOL_DECLARATIONS = [
   },
   {
     name: 'get_cashflow_summary',
-    description: 'Restituisce riepilogo entrate, uscite nette (depurate dai rimborsi verificati), giroconti verso Revolut/PAC/Contanti e risparmio netto per un intervallo di date.',
+    description: 'Restituisce riepilogo entrate, uscite nette (depurate dai rimborsi verificati), giroconti verso Revolut/Webank/PAC/Contanti e risparmio netto per un intervallo di date.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -4113,6 +4492,7 @@ function executeAiChatTool(name, args, ctx) {
     let expenses = 0;
     let unverifiedRefunds = 0;
     let toRevolut = 0;
+    let toWebank = 0;
     let toPac = 0;
     let toCash = 0;
     allTx.forEach((t) => {
@@ -4135,6 +4515,7 @@ function executeAiChatTool(name, args, ctx) {
         income = round2(income + Math.abs(t.Importo_Netto) * (t.Conto === 'Revolut' ? revFactor : 1.0));
       } else if (t.Tipo === 'Giroconto') {
         if (t.Conto === 'BBVA' && t.Conto_Destinazione === 'Revolut') toRevolut = round2(toRevolut + Math.abs(t.Importo_Netto));
+        else if (t.Conto === 'BBVA' && t.Conto_Destinazione === 'Webank') toWebank = round2(toWebank + Math.abs(t.Importo_Netto));
         else if (t.Conto_Destinazione === 'PAC' && t.Conto === 'BBVA') toPac = round2(toPac + Math.abs(t.Importo_Netto));
         else if (t.Conto_Destinazione === 'Contanti') toCash = round2(toCash + Math.abs(t.Importo_Lordo));
       }
@@ -4150,7 +4531,7 @@ function executeAiChatTool(name, args, ctx) {
       rimborsi_non_verificati_detratti_eur: unverifiedRefunds,
       risparmio_netto_eur: round2(income - netExpenses),
       savings_rate_pct: income > 0 ? round2(((income - netExpenses) / income) * 100) : 0,
-      giroconti: { bbva_a_revolut: toRevolut, bbva_a_pac: toPac, prelievi_contanti: toCash },
+      giroconti: { bbva_a_revolut: toRevolut, bbva_a_webank: toWebank, bbva_a_pac: toPac, prelievi_contanti: toCash },
     };
   }
 
@@ -4201,6 +4582,7 @@ function handleAiChat(payload) {
     periodo_storico: { da: analytics.meta.earliestDate, a: analytics.meta.lastDate, movimenti: analytics.meta.totalTransactions },
     silos_attuali: {
       bbva: analytics.silosBase.bbva,
+      webank: analytics.silosBase.webank,
       revolut: shareMode === '50' ? analytics.silosBase.revolut50 : analytics.silosBase.revolut100,
       pac_versato: analytics.silosBase.pacContributed,
       pac_valore_attivo: analytics.silosBase.pac,
@@ -4214,8 +4596,8 @@ function handleAiChat(payload) {
 
   const systemInstruction = [
     'Sei l’assistente finanziario personale integrato nella PWA "Finanze Silos".',
-    'Architettura: 4 silos — BBVA (conto personale hub), Revolut (cointestato 50/50), PAC/Trade Republic (capitale versato, rendimento manuale opzionale), Contanti.',
-    'Regole contabili: giroconti BBVA→Revolut, BBVA→PAC e prelievi ATM NON sono spese. I rimborsi verificati sono già esclusi sia dalle spese sia dalle entrate.',
+    'Architettura: 5 silos — BBVA (conto personale hub), Webank (terzo conto personale), Revolut (cointestato 50/50), PAC/Trade Republic (capitale versato, rendimento manuale opzionale), Contanti.',
+    'Regole contabili: giroconti BBVA→Revolut, BBVA→Webank, Webank→BBVA, BBVA→PAC e prelievi ATM NON sono spese. I rimborsi verificati sono già esclusi sia dalle spese sia dalle entrate.',
     'Hai accesso a strumenti (tool/function calling) che interrogano TUTTO lo storico reale in tempo reale: usali sempre quando ti servono totali esatti, confronti fra mesi/anni, spese per categoria/esercente, movimenti specifici, budget mese corrente o bilancio coppia.',
     'Rispondi sempre in italiano, in modo chiaro, sintetico, pratico e con importi precisi in EUR. Non includere mai IBAN o chiavi.',
     'STATO ATTUALE SINTETICO:',
@@ -4325,7 +4707,9 @@ function handleSaveConfig(payload) {
   const allowed = [
     'pac_capitale_iniziale',
     'contanti_iniziali',
+    'webank_iniziale',
     'override_saldo_bbva',
+    'override_saldo_webank',
     'override_saldo_revolut',
     'pac_mensile_prospetto',
     'stipendio_prospetto',
@@ -4372,12 +4756,19 @@ function handleSaveRule(payload) {
     throw new Error('Pattern regex non valido: ' + (err && err.message ? err.message : String(err)));
   }
 
-  const tipoOverride = (categoria === 'Versamento PAC' || categoria === 'Giroconto Revolut' || categoria === 'Prelievo Contanti')
-    ? 'Giroconto'
-    : '';
+  const isInternalCat = (
+    categoria === 'Versamento PAC' ||
+    categoria === 'Giroconto Revolut' ||
+    categoria === 'Giroconto Webank' ||
+    categoria === 'Giroconto BBVA' ||
+    categoria === 'Prelievo Contanti'
+  );
+  const tipoOverride = isInternalCat ? 'Giroconto' : '';
   const destOverride = categoria === 'Versamento PAC' ? 'PAC'
     : (categoria === 'Giroconto Revolut' ? 'Revolut'
-    : (categoria === 'Prelievo Contanti' ? 'Contanti' : ''));
+    : (categoria === 'Giroconto Webank' ? 'Webank'
+    : (categoria === 'Giroconto BBVA' ? 'BBVA'
+    : (categoria === 'Prelievo Contanti' ? 'Contanti' : ''))));
 
   const rules = readRules(ss);
   const existing = id ? rules.find((r) => r.id === id) : null;
@@ -4479,17 +4870,17 @@ function computeSalarySplit(allTx) {
   return { baseMonthly: baseMonthly, extraByHash: extraByHash, totalBaseByHash: totalBaseByHash };
 }
 
-function computeAccountDailySeries(accountTx, startIso, endIso, isCumulativeCash, cashInitial) {
+function computeAccountDailySeries(accountTx, startIso, endIso, isCumulativeCash, initialBal) {
   const endMs = parseIsoToUtcMs(endIso);
   const startMs = parseIsoToUtcMs(startIso);
+  const initNum = round2(initialBal || 0);
   if (isNaN(startMs) || isNaN(endMs) || startMs > endMs) {
-    return { avgBalance: isCumulativeCash ? round2(cashInitial) : 0, dailyMap: {}, endBalance: isCumulativeCash ? round2(cashInitial) : 0 };
+    return { avgBalance: isCumulativeCash || initNum !== 0 ? initNum : 0, dailyMap: {}, endBalance: isCumulativeCash || initNum !== 0 ? initNum : 0 };
   }
 
   const sorted = accountTx.slice().sort((a, b) => a.Timestamp.localeCompare(b.Timestamp));
   let ptr = 0;
-  let currentBal = isCumulativeCash ? round2(cashInitial) : null;
-  let firstActiveIso = isCumulativeCash ? startIso : null;
+  let currentBal = (isCumulativeCash || initNum !== 0) ? initNum : null;
 
   // Avanza prima di startIso per trovare il saldo iniziale al giorno startIso - 1
   while (ptr < sorted.length && sorted[ptr].Data < startIso) {
@@ -4498,7 +4889,8 @@ function computeAccountDailySeries(accountTx, startIso, endIso, isCumulativeCash
       currentBal = round2(currentBal + t._cashDelta);
     } else if (t.Saldo_Dopo !== null && t.Saldo_Dopo !== undefined) {
       currentBal = t.Saldo_Dopo;
-      firstActiveIso = startIso;
+    } else {
+      currentBal = round2((currentBal === null ? initNum : currentBal) + (Number(t.Importo_Netto) || 0));
     }
     ptr++;
   }
@@ -4515,7 +4907,8 @@ function computeAccountDailySeries(accountTx, startIso, endIso, isCumulativeCash
         currentBal = round2(currentBal + t._cashDelta);
       } else if (t.Saldo_Dopo !== null && t.Saldo_Dopo !== undefined) {
         currentBal = t.Saldo_Dopo;
-        if (!firstActiveIso) firstActiveIso = iso;
+      } else {
+        currentBal = round2((currentBal === null ? initNum : currentBal) + (Number(t.Importo_Netto) || 0));
       }
       ptr++;
     }
@@ -5070,22 +5463,25 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
   };
 }
 
-function computeNetWorthHistory(sortedAll, pacCanonicalEvents, cashEvents, silosBase, pacInit, cashInit, earliestDate, lastDate) {
+function computeNetWorthHistory(sortedAll, pacCanonicalEvents, cashEvents, silosBase, pacInit, cashInit, earliestDate, lastDate, webankInit) {
   const startYm = String(earliestDate || todayIso()).slice(0, 7);
   const endYm = String(lastDate || todayIso()).slice(0, 7);
   if (!/^\d{4}-\d{2}$/.test(startYm) || !/^\d{4}-\d{2}$/.test(endYm)) return [];
 
-  const bbvaByDay = sortedAll.filter((t) => t.Conto === 'BBVA' && t.Saldo_Dopo !== null);
-  const revByDay = sortedAll.filter((t) => t.Conto === 'Revolut' && t.Saldo_Dopo !== null);
+  const bbvaAll = sortedAll.filter((t) => t.Conto === 'BBVA');
+  const webankAll = sortedAll.filter((t) => t.Conto === 'Webank');
+  const revByDay = sortedAll.filter((t) => t.Conto === 'Revolut' && t.Saldo_Dopo !== null && t.Saldo_Dopo !== undefined);
   const cashSorted = (cashEvents || []).slice().sort((a, b) => String(a.Data).localeCompare(String(b.Data)));
   const pacSorted = (pacCanonicalEvents || []).slice().sort((a, b) => String(a.Data).localeCompare(String(b.Data)));
 
   const history = [];
   let bbvaIdx = 0;
+  let webankIdx = 0;
   let revIdx = 0;
   let cashIdx = 0;
   let pacIdx = 0;
   let lastBbva = 0;
+  let lastWebank = round2(webankInit || 0);
   let lastRev = 0;
   let cumCash = round2(cashInit || 0);
   let cumPac = round2(pacInit || 0);
@@ -5096,9 +5492,17 @@ function computeNetWorthHistory(sortedAll, pacCanonicalEvents, cashEvents, silos
     const isLast = curYm === endYm;
     const cutoff = isLast ? lastDate : lastDayOfMonthIso(curYm);
 
-    while (bbvaIdx < bbvaByDay.length && bbvaByDay[bbvaIdx].Data <= cutoff) {
-      lastBbva = bbvaByDay[bbvaIdx].Saldo_Dopo;
+    while (bbvaIdx < bbvaAll.length && bbvaAll[bbvaIdx].Data <= cutoff) {
+      const tb = bbvaAll[bbvaIdx];
+      if (tb.Saldo_Dopo !== null && tb.Saldo_Dopo !== undefined) lastBbva = tb.Saldo_Dopo;
+      else lastBbva = round2(lastBbva + (Number(tb.Importo_Netto) || 0));
       bbvaIdx++;
+    }
+    while (webankIdx < webankAll.length && webankAll[webankIdx].Data <= cutoff) {
+      const tw = webankAll[webankIdx];
+      if (tw.Saldo_Dopo !== null && tw.Saldo_Dopo !== undefined) lastWebank = tw.Saldo_Dopo;
+      else lastWebank = round2(lastWebank + (Number(tw.Importo_Netto) || 0));
+      webankIdx++;
     }
     while (revIdx < revByDay.length && revByDay[revIdx].Data <= cutoff) {
       lastRev = revByDay[revIdx].Saldo_Dopo;
@@ -5114,16 +5518,18 @@ function computeNetWorthHistory(sortedAll, pacCanonicalEvents, cashEvents, silos
     }
 
     const bbva = isLast ? silosBase.bbva : round2(lastBbva);
+    const webank = isLast ? (silosBase.webank || 0) : round2(lastWebank);
     const rev100 = isLast ? silosBase.revolut100 : round2(lastRev);
     const cash = isLast ? silosBase.contanti : round2(cumCash);
     const pac = isLast ? silosBase.pac : round2(cumPac);
-    const liquidity50 = round2(bbva + rev100 * 0.5 + cash);
-    const liquidity100 = round2(bbva + rev100 + cash);
+    const liquidity50 = round2(bbva + webank + rev100 * 0.5 + cash);
+    const liquidity100 = round2(bbva + webank + rev100 + cash);
 
     history.push({
       month: curYm,
       date: cutoff,
       bbva: bbva,
+      webank: webank,
       rev100: rev100,
       cash: cash,
       pac: pac,
@@ -5490,8 +5896,12 @@ function computeCurrentMonthCoupleBalance(sortedAll, lastDate) {
 function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rules, lastSyncStats) {
   const pacInit = round2(parseNumberEU(configMap.pac_capitale_iniziale || 0));
   const cashInit = round2(parseNumberEU(configMap.contanti_iniziali || 0));
+  const webankInit = round2(parseNumberEU(configMap.webank_iniziale || 0));
   const overrideBbva = configMap.override_saldo_bbva !== '' && configMap.override_saldo_bbva !== undefined
     ? round2(parseNumberEU(configMap.override_saldo_bbva))
+    : null;
+  const overrideWebank = configMap.override_saldo_webank !== '' && configMap.override_saldo_webank !== undefined
+    ? round2(parseNumberEU(configMap.override_saldo_webank))
     : null;
   const overrideRev = configMap.override_saldo_revolut !== '' && configMap.override_saldo_revolut !== undefined
     ? round2(parseNumberEU(configMap.override_saldo_revolut))
@@ -5509,16 +5919,24 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
   const pacContribTotal = round2(pacCanonical.canonicalEvents.reduce((s, e) => s + e.amount, 0));
   const recurringInfo = detectRecurringPatterns(sortedAll);
 
-  // Saldi attuali dei 4 silos
+  // Saldi attuali dei 5 silos (BBVA/Webank con continuazione delta quando manca Saldo_Dopo)
   let bbvaTip = 0;
+  let webankTip = round2(webankInit);
   let revTip = 0;
   const cashEvents = [];
   const yearsMap = {};
 
   sortedAll.forEach((t) => {
     if (t.Data && /^\d{4}/.test(t.Data)) yearsMap[t.Data.slice(0, 4)] = true;
-    if (t.Conto === 'BBVA' && t.Saldo_Dopo !== null) bbvaTip = t.Saldo_Dopo;
-    if (t.Conto === 'Revolut' && t.Saldo_Dopo !== null) revTip = t.Saldo_Dopo;
+    if (t.Conto === 'BBVA') {
+      if (t.Saldo_Dopo !== null && t.Saldo_Dopo !== undefined) bbvaTip = t.Saldo_Dopo;
+      else bbvaTip = round2(bbvaTip + (Number(t.Importo_Netto) || 0));
+    }
+    if (t.Conto === 'Webank') {
+      if (t.Saldo_Dopo !== null && t.Saldo_Dopo !== undefined) webankTip = t.Saldo_Dopo;
+      else webankTip = round2(webankTip + (Number(t.Importo_Netto) || 0));
+    }
+    if (t.Conto === 'Revolut' && t.Saldo_Dopo !== null && t.Saldo_Dopo !== undefined) revTip = t.Saldo_Dopo;
     if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'Contanti') {
       // L'importo prelevato fisicamente in banconote è Importo_Lordo (al lordo di eventuali commissioni ATM)
       cashEvents.push({ Data: t.Data, Timestamp: t.Timestamp, _cashDelta: Math.abs(t.Importo_Lordo) });
@@ -5532,6 +5950,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
 
   const availableYears = Object.keys(yearsMap).sort().reverse();
   const bbvaBalance = overrideBbva !== null ? overrideBbva : round2(bbvaTip);
+  const webankBalance = overrideWebank !== null ? overrideWebank : round2(webankTip);
   const revFullBalance = overrideRev !== null ? overrideRev : round2(revTip);
   const pacContributed = round2(pacInit + pacContribTotal);
   const pacMarketValue = round2(pacContributed * (1 + savedCurrentReturnPct / 100));
@@ -5541,6 +5960,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
 
   const silosBase = {
     bbva: bbvaBalance,
+    webank: webankBalance,
     revolut100: revFullBalance,
     revolut50: round2(revFullBalance * 0.5),
     pac: pacBalance,
@@ -5550,14 +5970,15 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     pacUseCurrentReturn: pacUseCurrentReturn,
     pacCurrentReturnPct: savedCurrentReturnPct,
     contanti: cashBalance,
-    netWorth50: round2(bbvaBalance + revFullBalance * 0.5 + pacBalance + cashBalance),
-    netWorth100: round2(bbvaBalance + revFullBalance + pacBalance + cashBalance),
-    liquidity50: round2(bbvaBalance + revFullBalance * 0.5 + cashBalance),
-    liquidity100: round2(bbvaBalance + revFullBalance + cashBalance),
+    netWorth50: round2(bbvaBalance + webankBalance + revFullBalance * 0.5 + pacBalance + cashBalance),
+    netWorth100: round2(bbvaBalance + webankBalance + revFullBalance + pacBalance + cashBalance),
+    liquidity50: round2(bbvaBalance + webankBalance + revFullBalance * 0.5 + cashBalance),
+    liquidity100: round2(bbvaBalance + webankBalance + revFullBalance + cashBalance),
   };
 
   const salaryInfo = computeSalarySplit(sortedAll);
   const bbvaTxAll = sortedAll.filter((t) => t.Conto === 'BBVA');
+  const webankTxAll = sortedAll.filter((t) => t.Conto === 'Webank');
   const revTxAll = sortedAll.filter((t) => t.Conto === 'Revolut');
   const latestYear = lastDate.slice(0, 4);
 
@@ -5614,6 +6035,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
 
     // Serie giornaliere per saldo medio ponderato
     const bbvaDaily = computeAccountDailySeries(bbvaTxAll, startIso, lastDate, false, 0);
+    const webankDaily = computeAccountDailySeries(webankTxAll, startIso, lastDate, false, webankInit);
     const revDaily = computeAccountDailySeries(revTxAll, startIso, lastDate, false, 0);
     const cashDaily = computeAccountDailySeries(cashEvents, startIso, lastDate, true, cashInit);
 
@@ -5624,12 +6046,15 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     const eMs = parseIsoToUtcMs(lastDate);
     for (let ms = sMs; ms <= eMs; ms += 86400000) {
       const iso = msToIsoUtc(ms);
-      const hasAny = (bbvaDaily.dailyMap[iso] !== undefined) || (revDaily.dailyMap[iso] !== undefined);
+      const hasAny = (bbvaDaily.dailyMap[iso] !== undefined)
+        || (webankDaily.dailyMap[iso] !== undefined)
+        || (revDaily.dailyMap[iso] !== undefined);
       if (!hasAny) continue;
       const bVal = bbvaDaily.dailyMap[iso] !== undefined ? bbvaDaily.dailyMap[iso] : 0;
+      const wVal = webankDaily.dailyMap[iso] !== undefined ? webankDaily.dailyMap[iso] : 0;
       const rVal = revDaily.dailyMap[iso] !== undefined ? revDaily.dailyMap[iso] * revFactor : 0;
       const cVal = cashDaily.dailyMap[iso] !== undefined ? cashDaily.dailyMap[iso] : cashInit;
-      sumCombined += (bVal + rVal + cVal);
+      sumCombined += (bVal + wVal + rVal + cVal);
       daysCombined++;
     }
     const avgAll = daysCombined > 0 ? round2(sumCombined / daysCombined) : 0;
@@ -5642,6 +6067,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     let totalBaseIncome = 0;
     let totalExtraPeriod = 0;
     let flowToRevolut = 0;
+    let flowToWebank = 0;
     let flowToPac = 0;
     let bbvaToPac = 0;
     let flowToCash = 0;
@@ -5658,7 +6084,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
 
     function ensureMonth(ym) {
       if (!monthlyFlows[ym]) {
-        monthlyFlows[ym] = { month: ym, toRevolut: 0, toPac: 0, toCash: 0, expenses: 0, income: 0 };
+        monthlyFlows[ym] = { month: ym, toRevolut: 0, toWebank: 0, toPac: 0, toCash: 0, expenses: 0, income: 0 };
       }
       return monthlyFlows[ym];
     }
@@ -5674,6 +6100,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     const accountStats = {
       all: { avgBalance: avgAll, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
       BBVA: { avgBalance: bbvaDaily.avgBalance, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
+      Webank: { avgBalance: webankDaily.avgBalance, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
       Revolut: { avgBalance: round2(revDaily.avgBalance * revFactor), expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
       Contanti: { avgBalance: cashDaily.avgBalance, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
     };
@@ -5692,6 +6119,9 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
         if (t.Conto === 'BBVA' && t.Conto_Destinazione === 'Revolut') {
           flowToRevolut = round2(flowToRevolut + absAmt);
           m.toRevolut = round2(m.toRevolut + absAmt);
+        } else if (t.Conto === 'BBVA' && t.Conto_Destinazione === 'Webank') {
+          flowToWebank = round2(flowToWebank + absAmt);
+          m.toWebank = round2(m.toWebank + absAmt);
         } else if (t.Conto_Destinazione === 'PAC') {
           if (t.Conto === 'BBVA') bbvaToPac = round2(bbvaToPac + absAmt);
         } else if (t.Conto_Destinazione === 'Contanti') {
@@ -5824,7 +6254,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     }
 
     const categoriesSorted = formatCats(catMap, totalExpenses);
-    ['all', 'BBVA', 'Revolut', 'Contanti'].forEach((k) => {
+    ['all', 'BBVA', 'Webank', 'Revolut', 'Contanti'].forEach((k) => {
       accountStats[k].netExpenses = round2(Math.max(0, accountStats[k].expenses - accountStats[k].refunds));
       accountStats[k].categories = formatCats(accountStats[k].categories, accountStats[k].expenses);
       accountStats[k].topExpenses.sort((a, b) => b.amount - a.amount);
@@ -5840,10 +6270,11 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
         .filter((t) => t.Conto === 'BBVA' && t.Tipo === 'Entrata')
         .reduce((s, t) => s + Math.max(0, t.Importo_Netto), 0)
     );
-    const bbvaOutTotal = round2(flowToRevolut + bbvaToPac + flowToCash + bbvaDirectOut);
+    const bbvaOutTotal = round2(flowToRevolut + flowToWebank + bbvaToPac + flowToCash + bbvaDirectOut);
     const bbvaRetained = round2(Math.max(0, bbvaInTotal - bbvaOutTotal));
     const sankeyLinks = [];
     if (flowToRevolut > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Revolut', value: flowToRevolut });
+    if (flowToWebank > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Webank', value: flowToWebank });
     if (bbvaToPac > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'PAC (Versato)', value: bbvaToPac });
     if (flowToCash > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Contanti', value: flowToCash });
     if (bbvaDirectOut > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Spese dirette BBVA', value: bbvaDirectOut });
@@ -5915,7 +6346,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     });
 
     const revBal = round2(silosBase.revolut100 * revFactor);
-    const netWorth = round2(silosBase.bbva + revBal + silosBase.pac + silosBase.contanti);
+    const netWorth = round2(silosBase.bbva + silosBase.webank + revBal + silosBase.pac + silosBase.contanti);
 
     const userTotalCouple = userRevolutIn > 0 ? userRevolutIn : flowToRevolut;
     const partnerTotalCouple = partnerRevolutIn;
@@ -5944,6 +6375,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       monthsSpan: round2(monthsSpan),
       silos: {
         bbva: silosBase.bbva,
+        webank: silosBase.webank,
         revolut: revBal,
         pac: silosBase.pac,
         contanti: silosBase.contanti,
@@ -5973,6 +6405,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       },
       flows: {
         toRevolut: flowToRevolut,
+        toWebank: flowToWebank,
         toPac: flowToPac,
         bbvaToPac: bbvaToPac,
         toCash: flowToCash,
@@ -6096,7 +6529,8 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     pacInit,
     cashInit,
     earliestDate,
-    lastDate
+    lastDate,
+    webankInit
   );
   const annualPatterns = recurringInfo.patterns
     .filter((p) => p.ricorrenza === 'annuale')
@@ -6188,7 +6622,9 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     config: {
       pac_capitale_iniziale: pacInit,
       contanti_iniziali: cashInit,
+      webank_iniziale: webankInit,
       override_saldo_bbva: configMap.override_saldo_bbva || '',
+      override_saldo_webank: configMap.override_saldo_webank || '',
       override_saldo_revolut: configMap.override_saldo_revolut || '',
       pac_mensile_prospetto: savedPacMonthly,
       stipendio_prospetto: savedSalaryOverride === null ? '' : savedSalaryOverride,

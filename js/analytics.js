@@ -469,16 +469,17 @@ function computeSalarySplit(allTx) {
   return { baseMonthly, extraByHash, totalBaseByHash };
 }
 
-function computeAccountDailySeries(accountTx, startIso, endIso, isCumulativeCash, cashInitial) {
+function computeAccountDailySeries(accountTx, startIso, endIso, isCumulativeCash, initialBal) {
   const endMs = parseIsoToUtcMs(endIso);
   const startMs = parseIsoToUtcMs(startIso);
+  const initNum = round2(initialBal || 0);
   if (Number.isNaN(startMs) || Number.isNaN(endMs) || startMs > endMs) {
-    return { avgBalance: isCumulativeCash ? round2(cashInitial) : 0, dailyMap: {} };
+    return { avgBalance: isCumulativeCash || initNum !== 0 ? initNum : 0, dailyMap: {} };
   }
 
   const sorted = accountTx.slice().sort((a, b) => String(a.Timestamp || a.Data).localeCompare(String(b.Timestamp || b.Data)));
   let ptr = 0;
-  let currentBal = isCumulativeCash ? round2(cashInitial) : null;
+  let currentBal = (isCumulativeCash || initNum !== 0) ? initNum : null;
 
   while (ptr < sorted.length && sorted[ptr].Data < startIso) {
     const t = sorted[ptr];
@@ -486,6 +487,8 @@ function computeAccountDailySeries(accountTx, startIso, endIso, isCumulativeCash
       currentBal = round2(currentBal + t._cashDelta);
     } else if (t.Saldo_Dopo !== null && t.Saldo_Dopo !== undefined) {
       currentBal = t.Saldo_Dopo;
+    } else {
+      currentBal = round2((currentBal === null ? initNum : currentBal) + (Number(t.Importo_Netto) || 0));
     }
     ptr++;
   }
@@ -502,6 +505,8 @@ function computeAccountDailySeries(accountTx, startIso, endIso, isCumulativeCash
         currentBal = round2(currentBal + t._cashDelta);
       } else if (t.Saldo_Dopo !== null && t.Saldo_Dopo !== undefined) {
         currentBal = t.Saldo_Dopo;
+      } else {
+        currentBal = round2((currentBal === null ? initNum : currentBal) + (Number(t.Importo_Netto) || 0));
       }
       ptr++;
     }
@@ -1068,22 +1073,25 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
   };
 }
 
-function computeNetWorthHistory(sortedAll, pacCanonicalEvents, cashEvents, silosBase, pacInit, cashInit, earliestDate, lastDate) {
+function computeNetWorthHistory(sortedAll, pacCanonicalEvents, cashEvents, silosBase, pacInit, cashInit, earliestDate, lastDate, webankInit) {
   const startYm = String(earliestDate || todayIso()).slice(0, 7);
   const endYm = String(lastDate || todayIso()).slice(0, 7);
   if (!/^\d{4}-\d{2}$/.test(startYm) || !/^\d{4}-\d{2}$/.test(endYm)) return [];
 
-  const bbvaByDay = sortedAll.filter((t) => t.Conto === 'BBVA' && t.Saldo_Dopo !== null && t.Saldo_Dopo !== undefined);
+  const bbvaAll = sortedAll.filter((t) => t.Conto === 'BBVA');
+  const webankAll = sortedAll.filter((t) => t.Conto === 'Webank');
   const revByDay = sortedAll.filter((t) => t.Conto === 'Revolut' && t.Saldo_Dopo !== null && t.Saldo_Dopo !== undefined);
   const cashSorted = (cashEvents || []).slice().sort((a, b) => String(a.Data).localeCompare(String(b.Data)));
   const pacSorted = (pacCanonicalEvents || []).slice().sort((a, b) => String(a.Data).localeCompare(String(b.Data)));
 
   const history = [];
   let bbvaIdx = 0;
+  let webankIdx = 0;
   let revIdx = 0;
   let cashIdx = 0;
   let pacIdx = 0;
   let lastBbva = 0;
+  let lastWebank = round2(webankInit || 0);
   let lastRev = 0;
   let cumCash = round2(cashInit || 0);
   let cumPac = round2(pacInit || 0);
@@ -1094,9 +1102,17 @@ function computeNetWorthHistory(sortedAll, pacCanonicalEvents, cashEvents, silos
     const isLast = curYm === endYm;
     const cutoff = isLast ? lastDate : lastDayOfMonthIso(curYm);
 
-    while (bbvaIdx < bbvaByDay.length && bbvaByDay[bbvaIdx].Data <= cutoff) {
-      lastBbva = bbvaByDay[bbvaIdx].Saldo_Dopo;
+    while (bbvaIdx < bbvaAll.length && bbvaAll[bbvaIdx].Data <= cutoff) {
+      const tb = bbvaAll[bbvaIdx];
+      if (tb.Saldo_Dopo !== null && tb.Saldo_Dopo !== undefined) lastBbva = tb.Saldo_Dopo;
+      else lastBbva = round2(lastBbva + (Number(tb.Importo_Netto) || 0));
       bbvaIdx++;
+    }
+    while (webankIdx < webankAll.length && webankAll[webankIdx].Data <= cutoff) {
+      const tw = webankAll[webankIdx];
+      if (tw.Saldo_Dopo !== null && tw.Saldo_Dopo !== undefined) lastWebank = tw.Saldo_Dopo;
+      else lastWebank = round2(lastWebank + (Number(tw.Importo_Netto) || 0));
+      webankIdx++;
     }
     while (revIdx < revByDay.length && revByDay[revIdx].Data <= cutoff) {
       lastRev = revByDay[revIdx].Saldo_Dopo;
@@ -1112,16 +1128,18 @@ function computeNetWorthHistory(sortedAll, pacCanonicalEvents, cashEvents, silos
     }
 
     const bbva = isLast ? silosBase.bbva : round2(lastBbva);
+    const webank = isLast ? (silosBase.webank || 0) : round2(lastWebank);
     const rev100 = isLast ? silosBase.revolut100 : round2(lastRev);
     const cash = isLast ? silosBase.contanti : round2(cumCash);
     const pac = isLast ? silosBase.pac : round2(cumPac);
-    const liquidity50 = round2(bbva + rev100 * 0.5 + cash);
-    const liquidity100 = round2(bbva + rev100 + cash);
+    const liquidity50 = round2(bbva + webank + rev100 * 0.5 + cash);
+    const liquidity100 = round2(bbva + webank + rev100 + cash);
 
     history.push({
       month: curYm,
       date: cutoff,
       bbva,
+      webank,
       rev100,
       cash,
       pac,
@@ -1156,8 +1174,12 @@ export function computeDashboardFromState(state, mode = 'demo') {
 
   const pacInit = round2(Number(configMap.pac_capitale_iniziale || 0));
   const cashInit = round2(Number(configMap.contanti_iniziali || 0));
+  const webankInit = round2(Number(configMap.webank_iniziale || 0));
   const overrideBbva = configMap.override_saldo_bbva !== '' && configMap.override_saldo_bbva !== undefined
     ? round2(Number(configMap.override_saldo_bbva))
+    : null;
+  const overrideWebank = configMap.override_saldo_webank !== '' && configMap.override_saldo_webank !== undefined
+    ? round2(Number(configMap.override_saldo_webank))
     : null;
   const overrideRev = configMap.override_saldo_revolut !== '' && configMap.override_saldo_revolut !== undefined
     ? round2(Number(configMap.override_saldo_revolut))
@@ -1175,13 +1197,21 @@ export function computeDashboardFromState(state, mode = 'demo') {
   const recurringInfo = detectRecurringPatterns(sortedAll);
 
   let bbvaTip = 0;
+  let webankTip = round2(webankInit);
   let revTip = 0;
   const cashEvents = [];
   const yearsSet = new Set();
 
   sortedAll.forEach((t) => {
     if (t.Data && /^\d{4}/.test(t.Data)) yearsSet.add(t.Data.slice(0, 4));
-    if (t.Conto === 'BBVA' && t.Saldo_Dopo !== null && t.Saldo_Dopo !== undefined) bbvaTip = t.Saldo_Dopo;
+    if (t.Conto === 'BBVA') {
+      if (t.Saldo_Dopo !== null && t.Saldo_Dopo !== undefined) bbvaTip = t.Saldo_Dopo;
+      else bbvaTip = round2(bbvaTip + (Number(t.Importo_Netto) || 0));
+    }
+    if (t.Conto === 'Webank') {
+      if (t.Saldo_Dopo !== null && t.Saldo_Dopo !== undefined) webankTip = t.Saldo_Dopo;
+      else webankTip = round2(webankTip + (Number(t.Importo_Netto) || 0));
+    }
     if (t.Conto === 'Revolut' && t.Saldo_Dopo !== null && t.Saldo_Dopo !== undefined) revTip = t.Saldo_Dopo;
     if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'Contanti') {
       cashEvents.push({ Data: t.Data, Timestamp: t.Timestamp, _cashDelta: Math.abs(t.Importo_Lordo) });
@@ -1192,6 +1222,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
 
   const availableYears = Array.from(yearsSet).sort().reverse();
   const bbvaBalance = overrideBbva !== null && Number.isFinite(overrideBbva) ? overrideBbva : round2(bbvaTip);
+  const webankBalance = overrideWebank !== null && Number.isFinite(overrideWebank) ? overrideWebank : round2(webankTip);
   const revFullBalance = overrideRev !== null && Number.isFinite(overrideRev) ? overrideRev : round2(revTip);
   const pacContributed = round2(pacInit + pacContribTotal);
   const pacCurrentReturnPct = round2(Number(configMap.pac_rendimento_attuale_pct || 0));
@@ -1203,6 +1234,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
 
   const silosBase = {
     bbva: bbvaBalance,
+    webank: webankBalance,
     revolut100: revFullBalance,
     revolut50: round2(revFullBalance * 0.5),
     pac: pacBalance,
@@ -1212,14 +1244,15 @@ export function computeDashboardFromState(state, mode = 'demo') {
     pacUseCurrentReturn,
     pacCurrentReturnPct: Number.isFinite(pacCurrentReturnPct) ? pacCurrentReturnPct : 0,
     contanti: cashBalance,
-    netWorth50: round2(bbvaBalance + revFullBalance * 0.5 + pacBalance + cashBalance),
-    netWorth100: round2(bbvaBalance + revFullBalance + pacBalance + cashBalance),
-    liquidity50: round2(bbvaBalance + revFullBalance * 0.5 + cashBalance),
-    liquidity100: round2(bbvaBalance + revFullBalance + cashBalance),
+    netWorth50: round2(bbvaBalance + webankBalance + revFullBalance * 0.5 + pacBalance + cashBalance),
+    netWorth100: round2(bbvaBalance + webankBalance + revFullBalance + pacBalance + cashBalance),
+    liquidity50: round2(bbvaBalance + webankBalance + revFullBalance * 0.5 + cashBalance),
+    liquidity100: round2(bbvaBalance + webankBalance + revFullBalance + cashBalance),
   };
 
   const salaryInfo = computeSalarySplit(sortedAll);
   const bbvaTxAll = sortedAll.filter((t) => t.Conto === 'BBVA');
+  const webankTxAll = sortedAll.filter((t) => t.Conto === 'Webank');
   const revTxAll = sortedAll.filter((t) => t.Conto === 'Revolut');
   const latestYear = lastDate.slice(0, 4);
 
@@ -1277,6 +1310,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
     const monthsSpan = Math.max(1, daysSpan / 30.4375);
 
     const bbvaDaily = computeAccountDailySeries(bbvaTxAll, startIso, lastDate, false, 0);
+    const webankDaily = computeAccountDailySeries(webankTxAll, startIso, lastDate, false, webankInit);
     const revDaily = computeAccountDailySeries(revTxAll, startIso, lastDate, false, 0);
     const cashDaily = computeAccountDailySeries(cashEvents, startIso, lastDate, true, cashInit);
 
@@ -1284,8 +1318,13 @@ export function computeDashboardFromState(state, mode = 'demo') {
     let daysCombined = 0;
     for (let ms = parseIsoToUtcMs(startIso); ms <= parseIsoToUtcMs(lastDate); ms += 86400000) {
       const iso = msToIsoUtc(ms);
-      if (bbvaDaily.dailyMap[iso] === undefined && revDaily.dailyMap[iso] === undefined) continue;
+      if (
+        bbvaDaily.dailyMap[iso] === undefined
+        && webankDaily.dailyMap[iso] === undefined
+        && revDaily.dailyMap[iso] === undefined
+      ) continue;
       sumCombined += (bbvaDaily.dailyMap[iso] || 0)
+        + (webankDaily.dailyMap[iso] || 0)
         + ((revDaily.dailyMap[iso] || 0) * revFactor)
         + (cashDaily.dailyMap[iso] !== undefined ? cashDaily.dailyMap[iso] : cashInit);
       daysCombined++;
@@ -1299,6 +1338,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
     let totalBaseIncome = 0;
     let totalExtraPeriod = 0;
     let flowToRevolut = 0;
+    let flowToWebank = 0;
     let flowToPac = 0;
     let bbvaToPac = 0;
     let flowToCash = 0;
@@ -1313,7 +1353,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
     const monthlyFlows = {};
     const ensureMonth = (ym) => {
       if (!monthlyFlows[ym]) {
-        monthlyFlows[ym] = { month: ym, toRevolut: 0, toPac: 0, toCash: 0, expenses: 0, income: 0 };
+        monthlyFlows[ym] = { month: ym, toRevolut: 0, toWebank: 0, toPac: 0, toCash: 0, expenses: 0, income: 0 };
       }
       return monthlyFlows[ym];
     };
@@ -1328,6 +1368,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
     const accountStats = {
       all: { avgBalance: daysCombined > 0 ? round2(sumCombined / daysCombined) : 0, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
       BBVA: { avgBalance: bbvaDaily.avgBalance, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
+      Webank: { avgBalance: webankDaily.avgBalance, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
       Revolut: { avgBalance: round2(revDaily.avgBalance * revFactor), expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
       Contanti: { avgBalance: cashDaily.avgBalance, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
     };
@@ -1343,6 +1384,9 @@ export function computeDashboardFromState(state, mode = 'demo') {
         if (t.Conto === 'BBVA' && t.Conto_Destinazione === 'Revolut') {
           flowToRevolut = round2(flowToRevolut + absAmt);
           m.toRevolut = round2(m.toRevolut + absAmt);
+        } else if (t.Conto === 'BBVA' && t.Conto_Destinazione === 'Webank') {
+          flowToWebank = round2(flowToWebank + absAmt);
+          m.toWebank = round2(m.toWebank + absAmt);
         } else if (t.Conto_Destinazione === 'PAC') {
           if (t.Conto === 'BBVA') bbvaToPac = round2(bbvaToPac + absAmt);
         } else if (t.Conto_Destinazione === 'Contanti') {
@@ -1473,7 +1517,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
         .sort((a, b) => b.amount - a.amount);
 
     const categoriesSorted = formatCats(catMap, totalExpenses);
-    ['all', 'BBVA', 'Revolut', 'Contanti'].forEach((k) => {
+    ['all', 'BBVA', 'Webank', 'Revolut', 'Contanti'].forEach((k) => {
       accountStats[k].netExpenses = round2(Math.max(0, accountStats[k].expenses - accountStats[k].refunds));
       accountStats[k].categories = formatCats(accountStats[k].categories, accountStats[k].expenses);
       accountStats[k].topExpenses.sort((a, b) => b.amount - a.amount);
@@ -1485,9 +1529,10 @@ export function computeDashboardFromState(state, mode = 'demo') {
         .filter((t) => t.Conto === 'BBVA' && t.Tipo === 'Entrata')
         .reduce((s, t) => s + Math.max(0, t.Importo_Netto), 0)
     );
-    const bbvaRetained = round2(Math.max(0, bbvaInTotal - flowToRevolut - bbvaToPac - flowToCash - bbvaDirectOut));
+    const bbvaRetained = round2(Math.max(0, bbvaInTotal - flowToRevolut - flowToWebank - bbvaToPac - flowToCash - bbvaDirectOut));
     const sankeyLinks = [];
     if (flowToRevolut > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Revolut', value: flowToRevolut });
+    if (flowToWebank > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Webank', value: flowToWebank });
     if (bbvaToPac > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'PAC (Versato)', value: bbvaToPac });
     if (flowToCash > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Contanti', value: flowToCash });
     if (bbvaDirectOut > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Spese dirette BBVA', value: bbvaDirectOut });
@@ -1554,7 +1599,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
     });
 
     const revBal = round2(silosBase.revolut100 * revFactor);
-    const netWorth = round2(silosBase.bbva + revBal + silosBase.pac + silosBase.contanti);
+    const netWorth = round2(silosBase.bbva + silosBase.webank + revBal + silosBase.pac + silosBase.contanti);
 
     const userTotalCouple = userRevolutIn > 0 ? userRevolutIn : flowToRevolut;
     const partnerTotalCouple = partnerRevolutIn;
@@ -1583,6 +1628,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
       monthsSpan: round2(monthsSpan),
       silos: {
         bbva: silosBase.bbva,
+        webank: silosBase.webank,
         revolut: revBal,
         pac: silosBase.pac,
         contanti: silosBase.contanti,
@@ -1612,6 +1658,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
       },
       flows: {
         toRevolut: flowToRevolut,
+        toWebank: flowToWebank,
         toPac: flowToPac,
         bbvaToPac,
         toCash: flowToCash,
@@ -1736,7 +1783,8 @@ export function computeDashboardFromState(state, mode = 'demo') {
     pacInit,
     cashInit,
     earliestDate,
-    lastDate
+    lastDate,
+    webankInit
   );
   const annualPatterns = recurringInfo.patterns
     .filter((p) => p.ricorrenza === 'annuale')
@@ -1837,7 +1885,9 @@ export function computeDashboardFromState(state, mode = 'demo') {
     config: {
       pac_capitale_iniziale: pacInit,
       contanti_iniziali: cashInit,
+      webank_iniziale: webankInit,
       override_saldo_bbva: configMap.override_saldo_bbva || '',
+      override_saldo_webank: configMap.override_saldo_webank || '',
       override_saldo_revolut: configMap.override_saldo_revolut || '',
       pac_mensile_prospetto: Number.isFinite(savedPacMonthly) ? savedPacMonthly : 200,
       stipendio_prospetto: (savedSalaryOverride !== null && Number.isFinite(savedSalaryOverride)) ? savedSalaryOverride : '',
@@ -1930,7 +1980,9 @@ export function computeAccountDetail(state, { startDate, endDate, account = 'all
     }
   }
 
+  const webankInit = round2(Number(configMap.webank_iniziale || 0));
   const bbvaTxAll = sortedAll.filter((t) => t.Conto === 'BBVA');
+  const webankTxAll = sortedAll.filter((t) => t.Conto === 'Webank');
   const revTxAll = sortedAll.filter((t) => t.Conto === 'Revolut');
   const cashEvents = [];
   sortedAll.forEach((t) => {
@@ -1942,6 +1994,7 @@ export function computeAccountDetail(state, { startDate, endDate, account = 'all
   });
 
   const bbvaDaily = computeAccountDailySeries(bbvaTxAll, startIso, endIso, false, 0);
+  const webankDaily = computeAccountDailySeries(webankTxAll, startIso, endIso, false, webankInit);
   const revDaily = computeAccountDailySeries(revTxAll, startIso, endIso, false, 0);
   const cashDaily = computeAccountDailySeries(cashEvents, startIso, endIso, true, cashInit);
 
@@ -1954,6 +2007,16 @@ export function computeAccountDetail(state, { startDate, endDate, account = 'all
         const iso = msToIsoUtc(ms);
         if (bbvaDaily.dailyMap[iso] !== undefined) {
           balanceSeriesRaw.push({ date: iso, value: round2(bbvaDaily.dailyMap[iso]) });
+        }
+      }
+    }
+  } else if (account === 'Webank') {
+    avgBalance = webankDaily.avgBalance;
+    if (!Number.isNaN(sMs) && !Number.isNaN(eMs)) {
+      for (let ms = sMs; ms <= eMs; ms += 86400000) {
+        const iso = msToIsoUtc(ms);
+        if (webankDaily.dailyMap[iso] !== undefined) {
+          balanceSeriesRaw.push({ date: iso, value: round2(webankDaily.dailyMap[iso]) });
         }
       }
     }
@@ -1983,9 +2046,14 @@ export function computeAccountDetail(state, { startDate, endDate, account = 'all
     if (!Number.isNaN(sMs) && !Number.isNaN(eMs)) {
       for (let ms = sMs; ms <= eMs; ms += 86400000) {
         const iso = msToIsoUtc(ms);
-        if (bbvaDaily.dailyMap[iso] === undefined && revDaily.dailyMap[iso] === undefined) continue;
+        if (
+          bbvaDaily.dailyMap[iso] === undefined
+          && webankDaily.dailyMap[iso] === undefined
+          && revDaily.dailyMap[iso] === undefined
+        ) continue;
         const val = round2(
           (bbvaDaily.dailyMap[iso] || 0)
+          + (webankDaily.dailyMap[iso] || 0)
           + ((revDaily.dailyMap[iso] || 0) * revFactor)
           + (cashDaily.dailyMap[iso] !== undefined ? cashDaily.dailyMap[iso] : cashInit)
         );
@@ -2012,6 +2080,7 @@ export function computeAccountDetail(state, { startDate, endDate, account = 'all
 
   const perAccountNet = {
     BBVA: { gross: 0, refunds: 0, net: 0, count: 0 },
+    Webank: { gross: 0, refunds: 0, net: 0, count: 0 },
     Revolut: { gross: 0, refunds: 0, net: 0, count: 0 },
     Contanti: { gross: 0, refunds: 0, net: 0, count: 0 },
   };
@@ -2120,7 +2189,7 @@ export function computeAccountDetail(state, { startDate, endDate, account = 'all
     });
   });
 
-  ['BBVA', 'Revolut', 'Contanti'].forEach((k) => {
+  ['BBVA', 'Webank', 'Revolut', 'Contanti'].forEach((k) => {
     perAccountNet[k].net = round2(Math.max(0, perAccountNet[k].gross - perAccountNet[k].refunds));
   });
 

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="description" content="Progressive Web App personale mobile-first per tracciare i 4 silos finanziari (BBVA, Revolut cointestato, PAC solo capitale versato, Contanti) con Google Drive e Gemini AI." />
+  <meta name="description" content="Progressive Web App personale mobile-first per tracciare i 5 silos finanziari (BBVA, Webank, Revolut cointestato, PAC solo capitale versato, Contanti) con Google Drive e Gemini AI." />
   <meta name="theme-color" id="themeColorMeta" content="#090c10" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -104,7 +104,7 @@
       <div class="card">
         <div class="silos-hero-top">
           <div>
-            <div class="hero-amount-label">Totale 4 Silos</div>
+            <div class="hero-amount-label">Totale 5 Silos</div>
             <div id="silosTotalValue" class="hero-amount money">—</div>
           </div>
           <div class="segmented compact" role="group" aria-label="Selettore periodo">
@@ -268,9 +268,10 @@
         </div>
 
         <div class="detail-top-bar">
-          <div class="segmented compact" role="group" aria-label="Filtro conto">
+          <div class="segmented compact wrap-pills" role="group" aria-label="Filtro conto">
             <button type="button" class="active" data-detail-account="all">Tutti</button>
             <button type="button" data-detail-account="BBVA">BBVA</button>
+            <button type="button" data-detail-account="Webank">Webank</button>
             <button type="button" data-detail-account="Revolut">Revolut</button>
             <button type="button" data-detail-account="Contanti">Contanti</button>
           </div>

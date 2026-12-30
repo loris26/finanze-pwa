@@ -475,7 +475,7 @@ function renderIncomeSection(view) {
 
 function buildSpendingSankeyLinks(view) {
   const accDetails = (view && view.accountDetails) || {};
-  const accounts = ['BBVA', 'Revolut', 'Contanti'];
+  const accounts = ['BBVA', 'Webank', 'Revolut', 'Contanti'];
   const catTotals = {};
   accounts.forEach((acc) => {
     const cats = (accDetails[acc] && accDetails[acc].categories) || [];
@@ -555,15 +555,15 @@ function renderSilosView() {
 
   const grid = document.getElementById('silosGrid');
   if (grid) {
-    const keys = ['bbva', 'revolut', 'pac', 'contanti'];
-    const totalPos = keys.reduce((s, k) => s + Math.max(0, view.silos[k]), 0);
-    const maxVal = Math.max(1, ...keys.map((k) => Math.max(0, view.silos[k])));
+    const keys = ['bbva', 'webank', 'revolut', 'pac', 'contanti'];
+    const totalPos = keys.reduce((s, k) => s + Math.max(0, view.silos[k] || 0), 0);
+    const maxVal = Math.max(1, ...keys.map((k) => Math.max(0, view.silos[k] || 0)));
     const pacUsingRet = Boolean(dash.silosBase && dash.silosBase.pacUseCurrentReturn);
     const pacRetPct = (dash.silosBase && Number(dash.silosBase.pacCurrentReturnPct)) || 0;
 
     grid.innerHTML = keys.map((k) => {
       const meta = SILO_META[k];
-      const val = view.silos[k];
+      const val = view.silos[k] || 0;
       const pct = totalPos > 0 ? Math.max(0, (Math.max(0, val) / totalPos) * 100) : 0;
       const heightPct = val > 0 ? Math.max(8, Math.round((val / maxVal) * 92)) : 0;
       const isPac = k === 'pac';
@@ -630,6 +630,10 @@ function renderSilosView() {
         <div class="mini-stat">
           <div class="mini-stat-label"><span class="dot" style="background:var(--revolut);"></span>BBVA → Revolut</div>
           <div class="mini-stat-val">${moneySpan(view.flows.toRevolut)}</div>
+        </div>
+        <div class="mini-stat">
+          <div class="mini-stat-label"><span class="dot" style="background:var(--webank);"></span>BBVA → Webank</div>
+          <div class="mini-stat-val">${moneySpan(view.flows.toWebank || 0)}</div>
         </div>
         <div class="mini-stat">
           <div class="mini-stat-label"><span class="dot" style="background:var(--pac);"></span>BBVA → PAC</div>
@@ -822,16 +826,19 @@ function renderDetailSection() {
   const fallbackAcc = view.accountDetails[state.ui.detailAccount] || view.accountDetails.all;
   const perAcc = det ? det.perAccountNet : {
     BBVA: { gross: view.accountDetails.BBVA.expenses, refunds: view.accountDetails.BBVA.refunds || 0, net: view.accountDetails.BBVA.netExpenses || view.accountDetails.BBVA.expenses, count: view.accountDetails.BBVA.txCount },
+    Webank: view.accountDetails.Webank
+      ? { gross: view.accountDetails.Webank.expenses, refunds: view.accountDetails.Webank.refunds || 0, net: view.accountDetails.Webank.netExpenses || view.accountDetails.Webank.expenses, count: view.accountDetails.Webank.txCount }
+      : { gross: 0, refunds: 0, net: 0, count: 0 },
     Revolut: { gross: view.accountDetails.Revolut.expenses, refunds: view.accountDetails.Revolut.refunds || 0, net: view.accountDetails.Revolut.netExpenses || view.accountDetails.Revolut.expenses, count: view.accountDetails.Revolut.txCount },
     Contanti: { gross: view.accountDetails.Contanti.expenses, refunds: view.accountDetails.Contanti.refunds || 0, net: view.accountDetails.Contanti.netExpenses || view.accountDetails.Contanti.expenses, count: view.accountDetails.Contanti.txCount },
   };
 
   const strip = document.getElementById('detailPerAccountNet');
   if (strip) {
-    strip.innerHTML = ['BBVA', 'Revolut', 'Contanti'].map((acc) => {
+    strip.innerHTML = ['BBVA', 'Webank', 'Revolut', 'Contanti'].map((acc) => {
       const d = perAcc[acc] || { gross: 0, refunds: 0, net: 0, count: 0 };
       const refNote = d.refunds > 0 ? `Lordo ${formatEur(d.gross)} · Rimb. ${formatEur(d.refunds)}` : `${d.count} mov.`;
-      const colorVar = acc === 'BBVA' ? 'var(--bbva)' : (acc === 'Revolut' ? 'var(--revolut)' : 'var(--contanti)');
+      const colorVar = acc === 'BBVA' ? 'var(--bbva)' : (acc === 'Webank' ? 'var(--webank)' : (acc === 'Revolut' ? 'var(--revolut)' : 'var(--contanti)'));
       return `
         <div class="net-acc-chip">
           <span>Spese nette ${escapeHtml(acc)}</span>
@@ -1053,7 +1060,7 @@ async function loadDetailAccountData() {
   }
 }
 
-const DETAIL_ACCOUNT_HEX = { all: '#a78bfa', BBVA: '#38bdf8', Revolut: '#2dd4bf', Contanti: '#34d399' };
+const DETAIL_ACCOUNT_HEX = { all: '#a78bfa', BBVA: '#38bdf8', Webank: '#818cf8', Revolut: '#2dd4bf', Contanti: '#34d399' };
 const GRANULARITY_LABEL = { day: 'giornaliero', week: 'settimanale', month: 'mensile' };
 const GRANULARITY_UNIT = { day: 'giorno', week: 'settimana', month: 'mese' };
 
@@ -1104,7 +1111,7 @@ function renderDetailTrendChartSection(det) {
       const last = series[series.length - 1].value;
       const vals = series.map((p) => p.value);
       const delta = last - first;
-      metaTxt = `Saldo ${accLbl === 'tutti i conti' ? 'liquido (BBVA + Revolut + Contanti)' : accLbl}: ${eur(first)} → ${eur(last)} (${privacy ? '••' : formatEur(delta, { signed: true })}) · Min ${eur(Math.min(...vals))} · Max ${eur(Math.max(...vals))} · Media ponderata ${eur(avgLine)}`;
+      metaTxt = `Saldo ${accLbl === 'tutti i conti' ? 'liquido (BBVA + Webank + Revolut + Contanti)' : accLbl}: ${eur(first)} → ${eur(last)} (${privacy ? '••' : formatEur(delta, { signed: true })}) · Min ${eur(Math.min(...vals))} · Max ${eur(Math.max(...vals))} · Media ponderata ${eur(avgLine)}`;
     }
   } else {
     const isIncome = mode === 'income';

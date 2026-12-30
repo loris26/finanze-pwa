@@ -405,7 +405,7 @@ export async function reclassifyTransactions(settings, payload = {}) {
 export async function requeueAltroForSearch(settings) {
   if (settings.mode !== 'live') {
     const state = loadDemoState();
-    const protectedSrc = new Set(['Manuale', 'Regola', 'Regola_BBVA', 'Regola_Revolut', 'Regola_Affitto', 'Regola_TR']);
+    const protectedSrc = new Set(['Manuale', 'Regola', 'Regola_BBVA', 'Regola_Webank', 'Regola_Revolut', 'Regola_Affitto', 'Regola_TR']);
     let queuedForAI = 0;
     state.transactions.forEach((tx) => {
       if (tx.Tipo === 'Uscita' && tx.Importo_Netto < 0 && (tx.Categoria === 'Altro' || tx.Categoria === 'Regali & Altro') && !protectedSrc.has(tx.Fonte_Categoria)) {
@@ -501,7 +501,7 @@ function runDemoChatQueries(state, dash, mode, message) {
 
   return {
     queriesExecuted,
-    reply: `Risposta Demo (vista ${mode}%, ultimi 12 mesi):\n• Patrimonio Netto: ${v.kpis.netWorth.toFixed(0)}€ (Liquidità ${v.kpis.liquidity.toFixed(0)}€ + PAC ${dash.silosBase.pac.toFixed(0)}€)\n• Spese nette totali: ${v.kpis.netExpenses.toFixed(0)}€ (BBVA ${v.accountDetails.BBVA.netExpenses.toFixed(0)}€, Revolut ${v.accountDetails.Revolut.netExpenses.toFixed(0)}€, Contanti ${v.accountDetails.Contanti.netExpenses.toFixed(0)}€)\n• Categorie principali:\n${topCats}\n\nCollega Google Apps Script + GEMINI_API_KEY per interrogare i tuoi movimenti reali con Gemini.`,
+    reply: `Risposta Demo (vista ${mode}%, ultimi 12 mesi):\n• Patrimonio Netto: ${v.kpis.netWorth.toFixed(0)}€ (Liquidità ${v.kpis.liquidity.toFixed(0)}€ + PAC ${dash.silosBase.pac.toFixed(0)}€)\n• Spese nette totali: ${v.kpis.netExpenses.toFixed(0)}€ (BBVA ${v.accountDetails.BBVA.netExpenses.toFixed(0)}€, Webank ${v.accountDetails.Webank.netExpenses.toFixed(0)}€, Revolut ${v.accountDetails.Revolut.netExpenses.toFixed(0)}€, Contanti ${v.accountDetails.Contanti.netExpenses.toFixed(0)}€)\n• Giroconti BBVA→Webank: ${(v.flows.toWebank || 0).toFixed(0)}€\n• Categorie principali:\n${topCats}\n\nCollega Google Apps Script + GEMINI_API_KEY per interrogare i tuoi movimenti reali con Gemini.`,
   };
 }
 
@@ -650,6 +650,12 @@ export async function updateTransactionCategory(settings, payload) {
       } else if (cat === 'Giroconto Revolut') {
         tx.Tipo = tx.Conto === 'Revolut' && tx.Importo_Netto > 0 ? 'Giroconto_In' : 'Giroconto';
         tx.Conto_Destinazione = 'Revolut';
+      } else if (cat === 'Giroconto Webank') {
+        tx.Tipo = tx.Conto === 'Webank' && tx.Importo_Netto > 0 ? 'Giroconto_In' : 'Giroconto';
+        tx.Conto_Destinazione = 'Webank';
+      } else if (cat === 'Giroconto BBVA') {
+        tx.Tipo = tx.Conto === 'BBVA' && tx.Importo_Netto > 0 ? 'Giroconto_In' : 'Giroconto';
+        tx.Conto_Destinazione = 'BBVA';
       } else if (cat === 'Prelievo Contanti') {
         tx.Tipo = 'Giroconto';
         tx.Conto_Destinazione = 'Contanti';
@@ -782,7 +788,7 @@ export async function dismissPredictedExpense(settings, patternKey) {
 export async function reconcileFutureExpenses(settings, autoDeleteManual = false) {
   if (settings.mode !== 'live') {
     const state = loadDemoState();
-    const bankTx = state.transactions.filter((t) => t.Conto === 'BBVA' || t.Conto === 'Revolut');
+    const bankTx = state.transactions.filter((t) => t.Conto === 'BBVA' || t.Conto === 'Webank' || t.Conto === 'Revolut');
     const refDate = bankTx.reduce((m, t) => (t.Data > m ? t.Data : m), '');
     let verifiedCount = 0;
     let removedCount = 0;
@@ -878,7 +884,7 @@ export async function reconcileFutureExpenses(settings, autoDeleteManual = false
 export async function saveConfigValues(settings, payload) {
   if (settings.mode !== 'live') {
     const state = loadDemoState();
-    ['pac_capitale_iniziale', 'contanti_iniziali', 'override_saldo_bbva', 'override_saldo_revolut', 'pac_mensile_prospetto', 'stipendio_prospetto', 'pac_rendimento_attuale_pct', 'pac_rendimento_atteso_pct'].forEach((k) => {
+    ['pac_capitale_iniziale', 'contanti_iniziali', 'webank_iniziale', 'override_saldo_bbva', 'override_saldo_webank', 'override_saldo_revolut', 'pac_mensile_prospetto', 'stipendio_prospetto', 'pac_rendimento_attuale_pct', 'pac_rendimento_atteso_pct'].forEach((k) => {
       if (Object.prototype.hasOwnProperty.call(payload, k)) {
         state.config[k] = payload[k] === '' ? '' : String(payload[k]);
       }
@@ -903,6 +909,12 @@ function applyCategoryChangeDemo(tx, cat) {
   } else if (cat === 'Giroconto Revolut') {
     tx.Tipo = tx.Conto === 'Revolut' && tx.Importo_Netto > 0 ? 'Giroconto_In' : 'Giroconto';
     tx.Conto_Destinazione = 'Revolut';
+  } else if (cat === 'Giroconto Webank') {
+    tx.Tipo = tx.Conto === 'Webank' && tx.Importo_Netto > 0 ? 'Giroconto_In' : 'Giroconto';
+    tx.Conto_Destinazione = 'Webank';
+  } else if (cat === 'Giroconto BBVA') {
+    tx.Tipo = tx.Conto === 'BBVA' && tx.Importo_Netto > 0 ? 'Giroconto_In' : 'Giroconto';
+    tx.Conto_Destinazione = 'BBVA';
   } else if (cat === 'Prelievo Contanti') {
     tx.Tipo = 'Giroconto';
     tx.Conto_Destinazione = 'Contanti';

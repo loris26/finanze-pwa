@@ -86,6 +86,11 @@ In Apps Script vai su **Impostazioni progetto** (icona ⚙️ a sinistra) → sc
 
 ---
 
+## Novità v2.7.0
+- **5° silos `Webank` (terzo conto personale):** supporta l'importazione automatica dei file Excel Webank (`movimentiConto.xlsx` nella sottocartella `webank/`), con classificazione automatica dei giroconti `BBVA ↔ Webank` (zero doppi conteggi e riconciliazione incrociata), gestione `Regola_Webank` e inclusione in Patrimonio Netto, Liquidità, Dettaglio Conti, flussi mensili, grafici Sankey, report AI e chatbot.
+- **Doppio formato BBVA:** il parser supporta sia il formato storico (`Parola chiave` + `Disponibile`) sia il nuovo formato (`Causale` + `Beneficiario` + importi con `EUR` senza colonna `Disponibile`), con deduplicazione cross-formato, mascheramento automatico degli IBAN e continuazione incrementale del saldo dall'ultima ancora valida.
+- **UI responsiva a 5 silos:** griglia silos adattata a 5 colonne compatte anche su smartphone, card flussi e strip spese nette per conto aggiornate in layout 2×2 su schermi stretti.
+
 ## Novità v2.6.0
 
 - **Rimborsi verificati esclusi da spese ed entrate + colori semantici:** i rimborsi esatti (stesso conto, esercente simile e importo corrispondente) vengono collegati automaticamente ed esclusi sia dalle spese sia dalle entrate; quelli parziali/ambigui (incluse coppie dello stesso esercente entro ±14 giorni) compaiono in *Sync → Verifica Rimborsi* per conferma manuale. Palette semantica aggiornata in tema scuro e chiaro (corallo/rosa per le uscite, viola per i rimborsi).

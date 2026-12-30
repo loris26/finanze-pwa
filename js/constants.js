@@ -1,4 +1,4 @@
-export const REQUIRED_BACKEND_VERSION = '2.6.0';
+export const REQUIRED_BACKEND_VERSION = '2.7.0';
 export const DEFAULT_LIVE_API_URL = 'https://script.google.com/macros/s/AKfycbxskAS3IlgkSXwEAU7eGIEUhFiIVlGMqWIki0XOio03foEaqsAY9ve3VZ1qtSFJoXeNjg/exec';
 
 export const CATEGORIES_OUT = [
@@ -43,6 +43,8 @@ export const CATEGORIES_IN = [
 
 export const CATEGORIES_INTERNAL = [
   'Giroconto Revolut',
+  'Giroconto Webank',
+  'Giroconto BBVA',
   'Versamento PAC',
   'Prelievo Contanti',
 ];
@@ -73,6 +75,8 @@ export const CATEGORY_COLORS = {
   'Regali': '#f43f5e',
   'Altro': '#94a3b8',
   'Giroconto Revolut': '#2dd4bf',
+  'Giroconto Webank': '#818cf8',
+  'Giroconto BBVA': '#38bdf8',
   'Versamento PAC': '#f5c451',
   'Prelievo Contanti': '#34d399',
   'Stipendio Base': '#38bdf8',
@@ -97,6 +101,12 @@ export const SILO_META = {
     sublabel: 'Conto personale',
     color: '#38bdf8',
     bgGrad: 'linear-gradient(180deg, rgba(56,189,248,0.92) 0%, rgba(14,165,233,0.78) 100%)',
+  },
+  webank: {
+    label: 'Webank',
+    sublabel: 'Conto personale',
+    color: '#818cf8',
+    bgGrad: 'linear-gradient(180deg, rgba(129,140,248,0.92) 0%, rgba(99,102,241,0.78) 100%)',
   },
   revolut: {
     label: 'Revolut',

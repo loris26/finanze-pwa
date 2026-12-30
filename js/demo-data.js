@@ -45,7 +45,7 @@ export function createInitialDemoState() {
       Importo_Lordo: round2(obj.Importo_Lordo),
       Costo: round2(obj.Costo || 0),
       Importo_Netto: round2(obj.Importo_Netto !== undefined ? obj.Importo_Netto : obj.Importo_Lordo),
-      Saldo_Dopo: obj.Saldo_Dopo !== undefined ? round2(obj.Saldo_Dopo) : null,
+      Saldo_Dopo: (obj.Saldo_Dopo !== undefined && obj.Saldo_Dopo !== null) ? round2(obj.Saldo_Dopo) : null,
       Categoria: obj.Categoria,
       Fonte_Categoria: obj.Fonte_Categoria || 'Regola',
       Flag_Verifica: obj.Flag_Verifica || '',
@@ -445,12 +445,69 @@ export function createInitialDemoState() {
     Fonte_Categoria: 'Manuale',
   });
 
+  // Webank (5° silos, terzo conto personale): trasferimenti da BBVA e piccole spese demo
+  const wbTransfers = [
+    { Data: '2026-11-22', Time: '10:10:00', amount: 450.00, desc: 'Trasferimenti tra conti' },
+    { Data: '2026-12-10', Time: '09:40:00', amount: 550.00, desc: 'Giroconto personale' },
+  ];
+  wbTransfers.forEach((wt) => {
+    bbvaSaldo = round2(bbvaSaldo - wt.amount);
+    pushTx({
+      Data: wt.Data,
+      Time: wt.Time,
+      Conto: 'BBVA',
+      Tipo: 'Giroconto',
+      Conto_Destinazione: 'Webank',
+      Descrizione: `Bonifico eseguito — ${wt.desc}`,
+      Importo_Lordo: -wt.amount,
+      Saldo_Dopo: bbvaSaldo,
+      Categoria: 'Giroconto Webank',
+      Fonte_Categoria: 'Regola_BBVA',
+    });
+    pushTx({
+      Data: wt.Data,
+      Time: '14:20:00',
+      Conto: 'Webank',
+      Tipo: 'Giroconto_In',
+      Conto_Destinazione: 'Webank',
+      Descrizione: `BON.DA CONTO PERSONALE ${wt.desc.toUpperCase()}`,
+      Importo_Lordo: wt.amount,
+      Saldo_Dopo: null,
+      Categoria: 'Giroconto Webank',
+      Fonte_Categoria: 'Regola_Webank',
+    });
+  });
+  pushTx({
+    Data: '2026-12-11',
+    Time: '16:05:00',
+    Conto: 'Webank',
+    Tipo: 'Uscita',
+    Descrizione: 'Carta servizio demo Webank',
+    Importo_Lordo: -12.50,
+    Saldo_Dopo: null,
+    Categoria: 'Altro',
+    Fonte_Categoria: 'Regola_Webank',
+  });
+  pushTx({
+    Data: '2026-12-12',
+    Time: '18:30:00',
+    Conto: 'Webank',
+    Tipo: 'Uscita',
+    Descrizione: 'Libreria demo Webank',
+    Importo_Lordo: -18.00,
+    Saldo_Dopo: null,
+    Categoria: 'Shopping & Tech',
+    Fonte_Categoria: 'Regola_Webank',
+  });
+
   return {
     transactions: txs,
     config: {
       pac_capitale_iniziale: '0',
       contanti_iniziali: '0',
+      webank_iniziale: '0',
       override_saldo_bbva: '',
+      override_saldo_webank: '',
       override_saldo_revolut: '',
       pac_mensile_prospetto: '200',
       stipendio_prospetto: '',

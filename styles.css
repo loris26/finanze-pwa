@@ -24,6 +24,7 @@
   --text-muted: #687688;
 
   --bbva: #38bdf8;
+  --webank: #818cf8;
   --revolut: #2dd4bf;
   --pac: #f5c451;
   --contanti: #34d399;
@@ -97,6 +98,7 @@
   --text-muted: #64748b;
 
   --bbva: #0284c7;
+  --webank: #4f46e5;
   --revolut: #0d9488;
   --pac: #b45309;
   --contanti: #059669;
@@ -463,8 +465,8 @@ body.privacy-mode .money {
 
 .silos-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 9px;
 }
 
 .silo-col {
@@ -558,7 +560,7 @@ body.privacy-mode .money {
 
 .flows-summary-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   gap: 10px;
   margin-bottom: 14px;
 }
@@ -1433,7 +1435,7 @@ body.privacy-mode .money {
 
 .net-account-strip {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
   gap: 8px;
   margin-bottom: 10px;
 }
@@ -1499,17 +1501,32 @@ body.privacy-mode .money {
 
 @media (max-width: 520px) {
   .silos-grid {
-    gap: 7px;
+    gap: 5px;
   }
   .silo-vessel {
-    height: 132px;
+    height: 126px;
+    border-radius: 13px;
   }
-  .silo-val {
+  .silo-name {
     font-size: 10.5px;
   }
+  .silo-sub {
+    font-size: 8.5px;
+  }
+  .silo-pct {
+    top: 6px;
+    right: 4px;
+    padding: 1px 5px;
+    font-size: 9px;
+  }
+  .silo-val {
+    font-size: 10px;
+  }
   .flows-summary-grid,
+  .net-account-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .projection-grid,
-  .net-account-strip,
   .detail-custom-grid,
   .proj-controls-row {
     grid-template-columns: 1fr;
