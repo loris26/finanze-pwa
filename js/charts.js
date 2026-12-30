@@ -827,7 +827,7 @@ export function renderProjectionTimelineChart(el, timeline, privacyMode = false)
         </div>`;
       },
     },
-    grid: { top: 14, left: 8, right: 12, bottom: 42, containLabel: true },
+    grid: { top: 14, left: 8, right: 26, bottom: 42, containLabel: true },
     xAxis: {
       type: 'category',
       data: labels,
@@ -869,6 +869,91 @@ export function renderProjectionTimelineChart(el, timeline, privacyMode = false)
         lineStyle: { width: 2, color: '#f5c451' },
         itemStyle: { color: '#f5c451' },
         areaStyle: { color: 'rgba(245,196,81,0.30)' },
+      },
+    ],
+  }, true);
+}
+
+export function renderPacMonthlyTrendChart(el, monthlySeries, privacyMode = false) {
+  const chart = ensureInstance(el);
+  if (!chart) {
+    if (el) el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline</div>';
+    return;
+  }
+  if (!monthlySeries || monthlySeries.length === 0) {
+    chart.clear();
+    return;
+  }
+  const t = getChartTheme();
+
+  const labels = monthlySeries.map((m) => formatMonthLabel(m.month));
+  const vals = monthlySeries.map((m) => Number(m.amount) || 0);
+  const total = vals.reduce((s, v) => s + v, 0);
+  const avg = vals.length > 0 ? total / vals.length : 0;
+
+  chart.setOption({
+    backgroundColor: 'transparent',
+    animationDuration: 450,
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow' },
+      backgroundColor: t.tooltipBg,
+      borderColor: t.tooltipBorder,
+      textStyle: { color: t.tooltipText, fontFamily: 'Plus Jakarta Sans, sans-serif', fontSize: 12 },
+      formatter: (params) => {
+        const p = Array.isArray(params) ? params[0] : params;
+        if (!p) return '';
+        const valStr = privacyMode ? '•••• €' : formatEur(p.value);
+        const avgStr = privacyMode ? '•••• €' : formatEur(avg);
+        return `<strong>${p.axisValue}</strong><br/>Versato PAC: <strong>${valStr}</strong><br/><span style="opacity:0.75;">Media periodo: ${avgStr}/mese</span>`;
+      },
+    },
+    grid: { top: 28, left: 8, right: 16, bottom: 26, containLabel: true },
+    xAxis: {
+      type: 'category',
+      data: labels,
+      axisLine: { lineStyle: { color: t.axisLine } },
+      axisTick: { show: false },
+      axisLabel: { color: t.axisLabel, fontSize: 10.5, hideOverlap: true },
+    },
+    yAxis: {
+      type: 'value',
+      splitLine: { lineStyle: { color: t.splitLine } },
+      axisLabel: {
+        color: t.yAxisLabel,
+        fontSize: 10,
+        formatter: (v) => (privacyMode ? '••' : (Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${Math.round(v)}€`)),
+      },
+    },
+    series: [
+      {
+        name: 'PAC Trade Republic',
+        type: 'bar',
+        barMaxWidth: 28,
+        data: vals,
+        itemStyle: {
+          color: '#f5c451',
+          borderRadius: [6, 6, 0, 0],
+        },
+        markLine: avg > 0
+          ? {
+              silent: true,
+              symbol: 'none',
+              lineStyle: { color: '#38bdf8', width: 2, type: 'dashed' },
+              label: {
+                show: true,
+                position: 'insideStartTop',
+                formatter: () => (privacyMode ? 'Media ••' : `Media ${formatEur(avg, { compact: true })}/mese`),
+                color: '#38bdf8',
+                fontSize: 11,
+                fontWeight: 600,
+                backgroundColor: t.tooltipBg,
+                padding: [3, 7],
+                borderRadius: 6,
+              },
+              data: [{ yAxis: avg }],
+            }
+          : undefined,
       },
     ],
   }, true);

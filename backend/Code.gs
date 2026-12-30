@@ -12,7 +12,7 @@
  *   USER_CARD_LAST4, PARTNER_CARD_LAST4, USER_NAME_MATCH, PARTNER_NAME_MATCH
  */
 
-const APP_VERSION = '2.7.0';
+const APP_VERSION = '2.8.0';
 const MAX_EXEC_MS = 230000; // Margine di sicurezza rispetto al limite di 6 min di Apps Script
 const GEMINI_CHUNK_SIZE = 60;
 const GEMINI_SEARCH_CHUNK_SIZE = 20;
@@ -4719,6 +4719,8 @@ function handleSaveConfig(payload) {
     'override_saldo_revolut',
     'pac_mensile_prospetto',
     'stipendio_prospetto',
+    'altre_entrate_prospetto',
+    'spese_mensili_prospetto',
     'pac_rendimento_attuale_pct',
     'pac_rendimento_atteso_pct',
   ];
@@ -4733,6 +4735,16 @@ function handleSaveConfig(payload) {
     const bv = payload.pac_usa_rendimento_attuale;
     updates.pac_usa_rendimento_attuale = (bv === true || String(bv).toLowerCase() === 'true') ? 'true' : 'false';
   }
+  if (Object.prototype.hasOwnProperty.call(payload, 'forfait_mode')) {
+    const m = String(payload.forfait_mode || 'spread').toLowerCase();
+    updates.forfait_mode = (m === 'exclude' || m === 'raw') ? m : 'spread';
+  }
+  ['budget_mensili_custom', 'couple_transfer_month_overrides', 'forfait_tx_ids'].forEach((jk) => {
+    if (Object.prototype.hasOwnProperty.call(payload, jk)) {
+      const val = payload[jk];
+      updates[jk] = typeof val === 'string' ? val : JSON.stringify(val || {});
+    }
+  });
   setConfigValues(ss, updates);
   return { ok: true, dashboard: buildDashboardResponse(ss).dashboard };
 }
@@ -4850,9 +4862,11 @@ function median(arr) {
 }
 
 function computeSalarySplit(allTx) {
-  const salaryTx = allTx.filter((t) => t.Tipo === 'Entrata' && t.Categoria === 'Stipendio Base' && t.Importo_Netto > 0);
+  const salaryTx = allTx
+    .filter((t) => t.Tipo === 'Entrata' && t.Categoria === 'Stipendio Base' && t.Importo_Netto > 0)
+    .sort((a, b) => String(a.Data || '').localeCompare(String(b.Data || '')));
   if (salaryTx.length === 0) {
-    return { baseMonthly: 0, extraByHash: {}, totalBaseByHash: {} };
+    return { baseMonthly: 0, lastBaseSalary: 0, extraByHash: {}, totalBaseByHash: {} };
   }
   const amounts = salaryTx.map((t) => t.Importo_Netto);
   const med = median(amounts);
@@ -4861,6 +4875,15 @@ function computeSalarySplit(allTx) {
   const baseMonthly = ordinary.length > 0
     ? round2(ordinary.reduce((s, v) => s + v, 0) / ordinary.length)
     : round2(med);
+
+  let lastBaseSalary = baseMonthly;
+  for (let i = salaryTx.length - 1; i >= 0; i--) {
+    const amt = Number(salaryTx[i].Importo_Netto) || 0;
+    if (amt > 0 && amt <= baseMonthly * 1.25) {
+      lastBaseSalary = round2(amt);
+      break;
+    }
+  }
 
   const extraByHash = {};
   const totalBaseByHash = {};
@@ -4873,7 +4896,7 @@ function computeSalarySplit(allTx) {
       extraByHash[t.ID_Hash] = 0;
     }
   });
-  return { baseMonthly: baseMonthly, extraByHash: extraByHash, totalBaseByHash: totalBaseByHash };
+  return { baseMonthly: baseMonthly, lastBaseSalary: lastBaseSalary, extraByHash: extraByHash, totalBaseByHash: totalBaseByHash };
 }
 
 function computeAccountDailySeries(accountTx, startIso, endIso, isCumulativeCash, initialBal) {
@@ -5318,7 +5341,95 @@ function computeCategoryFutureEstimates(sortedAll, lastDate, refundMatching) {
   return results;
 }
 
-function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates, lastDate, shareMode, activeOutCats, refundMatching) {
+function parseJsonObjectConfig(raw) {
+  try {
+    const obj = JSON.parse(String(raw || '{}'));
+    return (obj && typeof obj === 'object' && !Array.isArray(obj)) ? obj : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function isForfaitDec31Tx(tx, customIdsMap) {
+  if (!tx || tx.Tipo !== 'Uscita' || !(Number(tx.Importo_Netto) < 0)) return false;
+  if (customIdsMap && customIdsMap[tx.ID_Hash]) return true;
+  const dateStr = String(tx.Data || '').slice(0, 10);
+  if (dateStr.slice(-6) !== '-12-31') return false;
+  const desc = String(tx.Descrizione || '');
+  const isCashDec31 = tx.Conto === 'Contanti';
+  const isKeywordMatch = /\b(forfait|allineamento|pregress|rettifica|stima\s*ann|chiusura\s*ann)\b/i.test(desc);
+  return isCashDec31 || isKeywordMatch;
+}
+
+function applyForfaitAdjustment(sortedAll, configMap) {
+  const rawMode = String((configMap && configMap.forfait_mode) || 'spread').toLowerCase();
+  const mode = (rawMode === 'exclude' || rawMode === 'raw') ? rawMode : 'spread';
+  const customIdsMap = {};
+  try {
+    const arr = JSON.parse(String((configMap && configMap.forfait_tx_ids) || '[]'));
+    if (Array.isArray(arr)) arr.forEach((id) => { customIdsMap[id] = true; });
+  } catch (e) {}
+
+  const detectedItems = [];
+  const adjusted = [];
+  let totalAmount50 = 0;
+  let totalAmount100 = 0;
+
+  (sortedAll || []).forEach((t) => {
+    if (!isForfaitDec31Tx(t, customIdsMap)) {
+      adjusted.push(t);
+      return;
+    }
+    const absAmt = Math.abs(Number(t.Importo_Netto) || 0);
+    const amt50 = round2(absAmt * (t.Conto === 'Revolut' ? 0.5 : 1.0));
+    const amt100 = round2(absAmt);
+    totalAmount50 = round2(totalAmount50 + amt50);
+    totalAmount100 = round2(totalAmount100 + amt100);
+    detectedItems.push({
+      id: t.ID_Hash,
+      date: t.Data,
+      desc: t.Descrizione,
+      account: t.Conto,
+      category: t.Categoria || 'Altro',
+      amount50: amt50,
+      amount100: amt100,
+    });
+
+    if (mode === 'raw') {
+      adjusted.push(t);
+    } else if (mode === 'spread') {
+      const yr = String(t.Data || '').slice(0, 4);
+      const sliceNet = round2(Number(t.Importo_Netto) / 12);
+      const sliceGross = round2((Number(t.Importo_Lordo) || Number(t.Importo_Netto)) / 12);
+      for (let m = 1; m <= 12; m++) {
+        const mm = m < 10 ? ('0' + m) : String(m);
+        const sliceDate = yr + '-' + mm + '-15';
+        adjusted.push(Object.assign({}, t, {
+          ID_Hash: t.ID_Hash + '__forfait_' + mm,
+          Data: sliceDate,
+          Timestamp: sliceDate + 'T12:00:00',
+          Importo_Netto: sliceNet,
+          Importo_Lordo: sliceGross,
+          _isForfaitSlice: true,
+        }));
+      }
+    }
+  });
+
+  adjusted.sort((a, b) => String(a.Timestamp || a.Data).localeCompare(String(b.Timestamp || b.Data)));
+  return {
+    analyticsTx: adjusted,
+    forfaitInfo: {
+      mode: mode,
+      count: detectedItems.length,
+      totalAmount50: totalAmount50,
+      totalAmount100: totalAmount100,
+      items: detectedItems,
+    },
+  };
+}
+
+function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates, lastDate, shareMode, activeOutCats, refundMatching, configMap) {
   const mode = String(shareMode) === '100' ? '100' : '50';
   const revFactor = mode === '50' ? 0.5 : 1.0;
   const refDate = String(lastDate || todayIso()).slice(0, 10);
@@ -5330,6 +5441,7 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
   const daysRemaining = Math.max(0, daysInMonth - dayOfMonth);
   const pacePct = round2((dayOfMonth / daysInMonth) * 100);
 
+  const customBudgets = parseJsonObjectConfig(configMap && configMap.budget_mensili_custom);
   const estByCat = {};
   (categoryEstimates || []).forEach((e) => {
     const key = normalizeDesc(e.category || e.titolo);
@@ -5339,28 +5451,75 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
   const outCatNormSet = {};
   (activeOutCats || CATEGORIES_OUT).forEach((c) => { outCatNormSet[normalizeDesc(c)] = c; });
 
+  const yrStr = String(yr);
+  const yearMonthsMap = {};
+  const yearTotalsByCat = {};
+  const last12Start = addMonthsIso(refDate, -12).slice(0, 7);
+  const m12MonthsMap = {};
+  const m12TotalsByCat = {};
+
   const spentByCat = {};
   let totalSpent = 0;
   (sortedAll || []).forEach((t) => {
-    if (String(t.Data || '').slice(0, 7) !== ym) return;
+    const txYm = String(t.Data || '').slice(0, 7);
+    let amt = 0;
+    let cat = 'Altro';
     if (t.Tipo === 'Uscita') {
       const eff = refundMatching
         ? getEffectiveExpenseAmount(t, mode, refundMatching)
         : { amount: round2(Math.abs(t.Importo_Netto) * (t.Conto === 'Revolut' ? revFactor : 1.0)), fullyRefunded: false };
       if (eff.fullyRefunded) return;
-      const amt = eff.amount;
-      const cat = String(t.Categoria || 'Altro').trim() || 'Altro';
+      amt = eff.amount;
+      cat = String(t.Categoria || 'Altro').trim() || 'Altro';
+    } else if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'Contanti' && t.Costo > 0) {
+      amt = round2(t.Costo * (t.Conto === 'Revolut' ? revFactor : 1.0));
+      cat = 'Altro';
+    } else {
+      return;
+    }
+    if (amt <= 0) return;
+
+    if (txYm === ym) {
       spentByCat[cat] = round2((spentByCat[cat] || 0) + amt);
       totalSpent = round2(totalSpent + amt);
-    } else if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'Contanti' && t.Costo > 0) {
-      const fee = round2(t.Costo * (t.Conto === 'Revolut' ? revFactor : 1.0));
-      spentByCat['Altro'] = round2((spentByCat['Altro'] || 0) + fee);
-      totalSpent = round2(totalSpent + fee);
+    }
+    if (txYm.indexOf(yrStr) === 0 && txYm <= ym) {
+      yearMonthsMap[txYm] = true;
+      yearTotalsByCat[cat] = round2((yearTotalsByCat[cat] || 0) + amt);
+    }
+    if (txYm >= last12Start && txYm <= ym) {
+      m12MonthsMap[txYm] = true;
+      m12TotalsByCat[cat] = round2((m12TotalsByCat[cat] || 0) + amt);
+    }
+  });
+
+  const yearMonthsCount = Object.keys(yearMonthsMap).length;
+  const m12MonthsCount = Object.keys(m12MonthsMap).length;
+  const useYearBasis = yearMonthsCount >= 2;
+  const basisMonths = Math.max(1, useYearBasis ? yearMonthsCount : m12MonthsCount);
+  const basisTotals = useYearBasis ? yearTotalsByCat : m12TotalsByCat;
+  const proposedByCat = {};
+  (activeOutCats || CATEGORIES_OUT).forEach((c) => {
+    const avg = round2((basisTotals[c] || 0) / basisMonths);
+    if (avg >= 10) proposedByCat[c] = avg;
+  });
+  Object.keys(basisTotals).forEach((c) => {
+    if (!proposedByCat[c]) {
+      const avg = round2((basisTotals[c] || 0) / basisMonths);
+      if (avg >= 10) proposedByCat[c] = avg;
     }
   });
 
   const budgetByCat = {};
-  let hasConfirmed = false;
+  Object.keys(proposedByCat).forEach((cat) => {
+    budgetByCat[cat] = {
+      budget: proposedByCat[cat],
+      proposedBudget: proposedByCat[cat],
+      source: 'avg_year',
+      isFallback: true,
+    };
+  });
+
   (futureExpenses || []).forEach((f) => {
     if (f.attiva === false || f.stato === 'Avvenuta' || f.stato === 'Scartata') return;
     if (normalizeRecurrence(f.ricorrenza) !== 'mensile') return;
@@ -5390,49 +5549,83 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
     }
 
     budgetByCat[catLabel] = {
-      budget: round2((budgetByCat[catLabel] ? budgetByCat[catLabel].budget : 0) + scaledBudget),
+      budget: scaledBudget,
+      proposedBudget: proposedByCat[catLabel] || scaledBudget,
+      source: 'confirmed',
       isFallback: false,
     };
-    hasConfirmed = true;
   });
 
-  let usingEstimatesFallback = false;
-  if (!hasConfirmed && (categoryEstimates || []).length > 0) {
-    usingEstimatesFallback = true;
-    (categoryEstimates || []).forEach((e) => {
-      const catLabel = String(e.category || e.titolo || '').trim();
-      const bAmt = round2(mode === '50' ? e.medianAmount50 : e.medianAmount100);
-      if (catLabel && bAmt > 0) {
-        budgetByCat[catLabel] = { budget: bAmt, isFallback: true };
-      }
-    });
-  }
+  Object.keys(customBudgets).forEach((rawCat) => {
+    const val = round2(Number(customBudgets[rawCat]));
+    if (!isFinite(val) || val < 0) return;
+    const catLabel = outCatNormSet[normalizeDesc(rawCat)] || rawCat;
+    if (val === 0) {
+      delete budgetByCat[catLabel];
+      return;
+    }
+    budgetByCat[catLabel] = {
+      budget: val,
+      proposedBudget: proposedByCat[catLabel] || 0,
+      source: 'custom',
+      isFallback: false,
+    };
+  });
 
   let totalBudget = 0;
   let totalBudgetedSpent = 0;
   const items = [];
   Object.keys(budgetByCat).forEach((cat) => {
-    const budget = round2(budgetByCat[cat].budget);
+    const entry = budgetByCat[cat];
+    const budget = round2(entry.budget);
     const spent = round2(spentByCat[cat] || 0);
     const remaining = round2(budget - spent);
     const pct = budget > 0 ? round2((spent / budget) * 100) : 0;
     let status = 'ok';
     if (pct >= 100) status = 'over';
-    else if (pct >= Math.min(99, pacePct + 15)) status = 'warn';
+    else if (pct >= Math.min(99, pacePct + 15) && spent >= 25) status = 'warn';
     totalBudget = round2(totalBudget + budget);
     totalBudgetedSpent = round2(totalBudgetedSpent + spent);
     items.push({
       category: cat,
       spent: spent,
       budget: budget,
+      proposedBudget: round2(entry.proposedBudget || 0),
+      source: entry.source || 'avg_year',
       remaining: remaining,
       pct: pct,
       status: status,
-      isFallback: Boolean(budgetByCat[cat].isFallback),
+      isFallback: Boolean(entry.isFallback),
     });
   });
 
   items.sort((a, b) => (b.pct - a.pct) || (b.spent - a.spent));
+
+  const monthlyAlerts = items
+    .filter((it) => it.status === 'over' || it.status === 'warn')
+    .sort((a, b) => {
+      const sevA = a.status === 'over' ? 2 : 1;
+      const sevB = b.status === 'over' ? 2 : 1;
+      if (sevB !== sevA) return sevB - sevA;
+      const excessA = Math.max(0, a.spent - a.budget);
+      const excessB = Math.max(0, b.spent - b.budget);
+      return (excessB - excessA) || (b.pct - a.pct);
+    })
+    .slice(0, 5)
+    .map((it) => {
+      const srcLbl = it.source === 'custom' ? 'Budget tuo' : (useYearBasis ? ('Media ' + yrStr) : 'Media 12M');
+      return {
+        category: it.category,
+        severity: it.status === 'over' ? 'high' : 'medium',
+        spent: it.spent,
+        budget: it.budget,
+        pct: it.pct,
+        source: it.source,
+        message: it.status === 'over'
+          ? (it.category + ': superato budget mese (' + it.spent.toFixed(0) + '€ / ' + it.budget.toFixed(0) + '€ · ' + Math.round(it.pct) + '% · ' + srcLbl + ')')
+          : (it.category + ': ritmo alto nel mese (' + it.spent.toFixed(0) + '€ / ' + it.budget.toFixed(0) + '€ · ' + Math.round(it.pct) + '% al giorno ' + dayOfMonth + ' · ' + srcLbl + ')'),
+      };
+    });
 
   const unbudgeted = [];
   let totalUnbudgetedSpent = 0;
@@ -5448,6 +5641,7 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
   const remaining = round2(totalBudget - totalBudgetedSpent);
   const dailyRecommended = daysRemaining > 0 ? round2(Math.max(0, remaining) / daysRemaining) : 0;
   const overallPct = totalBudget > 0 ? round2((totalBudgetedSpent / totalBudget) * 100) : 0;
+  const usingEstimatesFallback = items.length > 0 && items.every((it) => it.source === 'avg_year');
 
   return {
     month: ym,
@@ -5456,6 +5650,7 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
     daysInMonth: daysInMonth,
     daysRemaining: daysRemaining,
     pacePct: pacePct,
+    basisLabel: useYearBasis ? ('Media ' + yrStr + ' (' + basisMonths + ' mesi)') : ('Media 12M (' + basisMonths + ' mesi)'),
     usingEstimatesFallback: usingEstimatesFallback,
     totalBudget: totalBudget,
     totalBudgetedSpent: totalBudgetedSpent,
@@ -5465,6 +5660,7 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
     dailyRecommended: dailyRecommended,
     overallPct: overallPct,
     items: items,
+    monthlyAlerts: monthlyAlerts,
     unbudgeted: unbudgeted,
   };
 }
@@ -5848,19 +6044,54 @@ function computeRefundMatching(sortedAll, refundLinks) {
   };
 }
 
-function computeCurrentMonthCoupleBalance(sortedAll, lastDate) {
+function computeCurrentMonthCoupleBalance(sortedAll, lastDate, configMap) {
   const refDate = String(lastDate || todayIso()).slice(0, 10);
   const ym = refDate.slice(0, 7);
   const monthStart = ym + '-01';
+  const nextYm = addMonthsIso(monthStart, 1).slice(0, 7);
+  const overrides = parseJsonObjectConfig(configMap && configMap.couple_transfer_month_overrides);
+
   let userRevolutIn = 0;
   let userCount = 0;
   let partnerRevolutIn = 0;
   let partnerCount = 0;
   let otherCardIn = 0;
   let flowToRevolut = 0;
+  const transfers = [];
+  let deferredToNextCount = 0;
+  let deferredToNextTotal = 0;
 
   (sortedAll || []).forEach((t) => {
-    if (String(t.Data || '').slice(0, 7) !== ym) return;
+    const rawYm = String(t.Data || '').slice(0, 7);
+    const effYm = overrides[t.ID_Hash] || rawYm;
+    const isDeferred = Boolean(overrides[t.ID_Hash] && overrides[t.ID_Hash] !== rawYm);
+    const isCoupleTransfer = (
+      (t.Tipo === 'Giroconto_In' && t.Conto === 'Revolut' && t.Importo_Netto > 0) ||
+      (t.Tipo === 'Entrata_Partner' && t.Importo_Netto > 0) ||
+      (t.Tipo === 'Giroconto' && t.Conto === 'BBVA' && t.Conto_Destinazione === 'Revolut')
+    );
+
+    if (isCoupleTransfer && (rawYm === ym || effYm === ym)) {
+      const who = t.Tipo === 'Entrata_Partner' ? 'partner' : 'user';
+      if (t.Tipo !== 'Giroconto') {
+        transfers.push({
+          id: t.ID_Hash,
+          date: t.Data,
+          desc: t.Descrizione,
+          amount: round2(Math.abs(t.Importo_Netto)),
+          who: who,
+          rawMonth: rawYm,
+          effectiveMonth: effYm,
+          isDeferred: isDeferred,
+        });
+      }
+      if (rawYm === ym && effYm !== ym) {
+        deferredToNextCount++;
+        deferredToNextTotal = round2(deferredToNextTotal + Math.abs(t.Importo_Netto));
+      }
+    }
+
+    if (effYm !== ym) return;
     if (t.Tipo === 'Giroconto' && t.Conto === 'BBVA' && t.Conto_Destinazione === 'Revolut') {
       flowToRevolut = round2(flowToRevolut + Math.abs(t.Importo_Netto));
     } else if (t.Tipo === 'Giroconto_In' && t.Conto === 'Revolut' && t.Importo_Netto > 0) {
@@ -5881,6 +6112,7 @@ function computeCurrentMonthCoupleBalance(sortedAll, lastDate) {
 
   return {
     month: ym,
+    nextMonth: nextYm,
     startDate: monthStart,
     endDate: refDate,
     userRevolutIn: userRevolutIn,
@@ -5896,6 +6128,9 @@ function computeCurrentMonthCoupleBalance(sortedAll, lastDate) {
     diff: diff,
     equalizeDirect: round2(Math.abs(diff) / 2),
     source: userRevolutIn > 0 ? 'revolut' : 'bbva_fallback',
+    transfers: transfers.sort((a, b) => b.date.localeCompare(a.date)),
+    deferredToNextCount: deferredToNextCount,
+    deferredToNextTotal: deferredToNextTotal,
   };
 }
 
@@ -6027,6 +6262,10 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
   incomeItems.sort((a, b) => b.date.localeCompare(a.date));
   const extraAnnualTotal = round2(extraAnnual13_14 + extraAnnualOther);
 
+  const forfaitRes = applyForfaitAdjustment(sortedAll, configMap);
+  const analyticsTx = forfaitRes.analyticsTx;
+  const forfaitInfo = forfaitRes.forfaitInfo;
+
   function buildPeriodView(shareMode, periodKey) {
     const revFactor = shareMode === '50' ? 0.5 : 1.0;
     let startIso = earliestDate;
@@ -6035,7 +6274,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     else if (periodKey === '12m') startIso = addMonthsIso(lastDate, -12);
     if (startIso < earliestDate) startIso = earliestDate;
 
-    const pTx = sortedAll.filter((t) => t.Data >= startIso && t.Data <= lastDate);
+    const pTx = analyticsTx.filter((t) => t.Data >= startIso && t.Data <= lastDate);
     const daysSpan = Math.max(1, Math.round((parseIsoToUtcMs(lastDate) - parseIsoToUtcMs(startIso)) / 86400000) + 1);
     const monthsSpan = Math.max(1, daysSpan / 30.4375);
 
@@ -6426,7 +6665,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       accountDetails: accountStats,
       alerts: alerts.slice(0, 6),
       weeklyComparison: weeklyComparison,
-      categoryTrends: computeCategoryTrendsAndMonthlyAlerts(sortedAll, lastDate, revFactor, refundMatching),
+      categoryTrends: computeCategoryTrendsAndMonthlyAlerts(analyticsTx, lastDate, revFactor, refundMatching),
     };
   }
 
@@ -6482,15 +6721,42 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
   const savedSalaryOverride = (configMap.stipendio_prospetto !== '' && configMap.stipendio_prospetto !== undefined)
     ? round2(parseNumberEU(configMap.stipendio_prospetto))
     : null;
+  const savedOtherIncomeOverride = (configMap.altre_entrate_prospetto !== '' && configMap.altre_entrate_prospetto !== undefined)
+    ? round2(parseNumberEU(configMap.altre_entrate_prospetto))
+    : null;
+  const savedExpensesOverride = (configMap.spese_mensili_prospetto !== '' && configMap.spese_mensili_prospetto !== undefined)
+    ? round2(parseNumberEU(configMap.spese_mensili_prospetto))
+    : null;
   const savedExpectedReturnPct = round2(parseNumberEU(configMap.pac_rendimento_atteso_pct || 0));
+  const start12Iso = addMonthsIso(lastDate, -12) < earliestDate ? earliestDate : addMonthsIso(lastDate, -12);
 
   function buildProjectionBase(shareMode) {
     const v12 = views[shareMode]['12m'];
     const m = Math.max(1, v12.monthsSpan);
+    const revFactor = shareMode === '50' ? 0.5 : 1.0;
     const pacMonthlyHist = round2(v12.flows.toPac / m);
     const effPacMonthly = savedPacMonthly >= 0 ? savedPacMonthly : 200;
-    const effIncome = savedSalaryOverride !== null ? savedSalaryOverride : v12.kpis.avgMonthlyIncome;
-    const netLiquidSavingsMonthly = round2(effIncome - v12.kpis.avgMonthlyExpenses - effPacMonthly);
+
+    const defaultSalary = round2(salaryInfo.lastBaseSalary || salaryInfo.baseMonthly || 0);
+    let otherIncome12m = 0;
+    sortedAll.forEach((t) => {
+      if (t.Data < start12Iso || t.Data > lastDate) return;
+      if (t.Tipo === 'Entrata' && t.Importo_Netto > 0) {
+        if (t.Categoria === 'Stipendio Base') return;
+        if (t.Categoria === 'Rimborsi') return;
+        const scale = t.Conto === 'Revolut' ? revFactor : 1.0;
+        otherIncome12m = round2(otherIncome12m + Math.abs(t.Importo_Netto) * scale);
+      } else if (shareMode === '100' && t.Tipo === 'Entrata_Partner' && t.Importo_Netto > 0) {
+        otherIncome12m = round2(otherIncome12m + Math.abs(t.Importo_Netto));
+      }
+    });
+    const avgOtherMonthlyIncome = round2(otherIncome12m / m);
+
+    const effSalary = savedSalaryOverride !== null ? savedSalaryOverride : defaultSalary;
+    const effOtherIncome = savedOtherIncomeOverride !== null ? savedOtherIncomeOverride : avgOtherMonthlyIncome;
+    const effExpenses = savedExpensesOverride !== null ? savedExpensesOverride : v12.kpis.avgMonthlyExpenses;
+    const effIncome = round2(effSalary + effOtherIncome);
+    const netLiquidSavingsMonthly = round2(effIncome - effExpenses - effPacMonthly);
     return {
       referenceDate: lastDate,
       // Sempre capitale versato per evitare doppio conteggio quando pacUseCurrentReturn=true
@@ -6500,13 +6766,18 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       pacMonthlyHistorical12m: pacMonthlyHist,
       pacAvgByPeriod: pacAvgByPeriod,
       baseMonthlySalary: salaryInfo.baseMonthly,
+      lastBaseSalary: defaultSalary,
+      avgOtherMonthlyIncome: avgOtherMonthlyIncome,
       savedPacMonthly: effPacMonthly,
       savedSalaryOverride: savedSalaryOverride,
+      savedOtherIncomeOverride: savedOtherIncomeOverride,
+      savedExpensesOverride: savedExpensesOverride,
       savedCurrentReturnPct: savedCurrentReturnPct,
       savedUseCurrentReturn: pacUseCurrentReturn,
       savedExpectedReturnPct: savedExpectedReturnPct,
       netLiquidSavingsMonthly: netLiquidSavingsMonthly,
-      avgMonthlyIncome: v12.kpis.avgMonthlyIncome,
+      avgMonthlyIncome: round2(defaultSalary + avgOtherMonthlyIncome),
+      avgMonthlyIncomeTotalRaw: v12.kpis.avgMonthlyIncome,
       avgMonthlyExpenses: v12.kpis.avgMonthlyExpenses,
       partnerMonthlyIncome: round2(v12.kpis.partnerIncome / m),
     };
@@ -6520,13 +6791,13 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     .filter((f) => f.stato !== 'Scartata')
     .map((f) => normalizeDesc(f.patternMatch || f.titolo))
     .filter(Boolean);
-  const categoryEstimates = computeCategoryFutureEstimates(sortedAll, lastDate, refundMatching);
+  const categoryEstimates = computeCategoryFutureEstimates(analyticsTx, lastDate, refundMatching);
   const activeOutCats = getActiveOutCategories(configMap);
   const currentMonthBudget = {
-    '50': computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates, lastDate, '50', activeOutCats, refundMatching),
-    '100': computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates, lastDate, '100', activeOutCats, refundMatching),
+    '50': computeCurrentMonthBudget(analyticsTx, futureExpenses, categoryEstimates, lastDate, '50', activeOutCats, refundMatching, configMap),
+    '100': computeCurrentMonthBudget(analyticsTx, futureExpenses, categoryEstimates, lastDate, '100', activeOutCats, refundMatching, configMap),
   };
-  const currentMonthCoupleBalance = computeCurrentMonthCoupleBalance(sortedAll, lastDate);
+  const currentMonthCoupleBalance = computeCurrentMonthCoupleBalance(sortedAll, lastDate, configMap);
   const netWorthHistory = computeNetWorthHistory(
     sortedAll,
     pacCanonical.canonicalEvents,
@@ -6591,6 +6862,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       reviewCount: reviewCount,
       verificaOnlyCount: verificaOnlyCount,
       pendingRefundCount: refundMatching.pending.length,
+      forfaitInfo: forfaitInfo,
       counts: {
         pendingAI: pendingAICount,
         verifica: verificaOnlyCount,
@@ -6634,9 +6906,14 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       override_saldo_revolut: configMap.override_saldo_revolut || '',
       pac_mensile_prospetto: savedPacMonthly,
       stipendio_prospetto: savedSalaryOverride === null ? '' : savedSalaryOverride,
+      altre_entrate_prospetto: savedOtherIncomeOverride === null ? '' : savedOtherIncomeOverride,
+      spese_mensili_prospetto: savedExpensesOverride === null ? '' : savedExpensesOverride,
       pac_rendimento_attuale_pct: savedCurrentReturnPct,
       pac_usa_rendimento_attuale: pacUseCurrentReturn,
       pac_rendimento_atteso_pct: savedExpectedReturnPct,
+      forfait_mode: forfaitInfo.mode,
+      budget_mensili_custom: parseJsonObjectConfig(configMap.budget_mensili_custom),
+      couple_transfer_month_overrides: parseJsonObjectConfig(configMap.couple_transfer_month_overrides),
     },
     customCategories: getCustomCategories(configMap),
     categoryProposals: getCategoryProposals(configMap),

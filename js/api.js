@@ -884,7 +884,20 @@ export async function reconcileFutureExpenses(settings, autoDeleteManual = false
 export async function saveConfigValues(settings, payload) {
   if (settings.mode !== 'live') {
     const state = loadDemoState();
-    ['pac_capitale_iniziale', 'contanti_iniziali', 'webank_iniziale', 'override_saldo_bbva', 'override_saldo_webank', 'override_saldo_revolut', 'pac_mensile_prospetto', 'stipendio_prospetto', 'pac_rendimento_attuale_pct', 'pac_rendimento_atteso_pct'].forEach((k) => {
+    [
+      'pac_capitale_iniziale',
+      'contanti_iniziali',
+      'webank_iniziale',
+      'override_saldo_bbva',
+      'override_saldo_webank',
+      'override_saldo_revolut',
+      'pac_mensile_prospetto',
+      'stipendio_prospetto',
+      'altre_entrate_prospetto',
+      'spese_mensili_prospetto',
+      'pac_rendimento_attuale_pct',
+      'pac_rendimento_atteso_pct',
+    ].forEach((k) => {
       if (Object.prototype.hasOwnProperty.call(payload, k)) {
         state.config[k] = payload[k] === '' ? '' : String(payload[k]);
       }
@@ -893,6 +906,16 @@ export async function saveConfigValues(settings, payload) {
       const bv = payload.pac_usa_rendimento_attuale;
       state.config.pac_usa_rendimento_attuale = (bv === true || String(bv).toLowerCase() === 'true') ? 'true' : 'false';
     }
+    if (Object.prototype.hasOwnProperty.call(payload, 'forfait_mode')) {
+      const m = String(payload.forfait_mode || 'spread').toLowerCase();
+      state.config.forfait_mode = (m === 'exclude' || m === 'raw') ? m : 'spread';
+    }
+    ['budget_mensili_custom', 'couple_transfer_month_overrides', 'forfait_tx_ids'].forEach((jk) => {
+      if (Object.prototype.hasOwnProperty.call(payload, jk)) {
+        const val = payload[jk];
+        state.config[jk] = typeof val === 'string' ? val : JSON.stringify(val || {});
+      }
+    });
     saveDemoState(state);
     return { dashboard: computeDashboardFromState(state, 'demo') };
   }
