@@ -1,4 +1,4 @@
-const CACHE_NAME = 'finanze-pwa-v12';
+const CACHE_NAME = 'finanze-pwa-v13';
 const ECHARTS_URL = 'https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js';
 const STATIC_ASSETS = [
   './',
@@ -60,14 +60,30 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Asset locali + CDN statici whitelisted (ECharts, Google Fonts): stale-while-revalidate
-  if (url.origin === self.location.origin || isWhitelistedCdnAsset(url)) {
-    const isSameOrigin = url.origin === self.location.origin;
+  // Asset locali (app shell HTML/JS/CSS): network-first con fallback a cache
+  // per evitare di restare bloccati su versioni vecchie dopo un deploy su GitHub Pages
+  if (url.origin === self.location.origin) {
+    event.respondWith(
+      fetch(req)
+        .then((resp) => {
+          if (resp && resp.status === 200) {
+            const copy = resp.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
+          }
+          return resp;
+        })
+        .catch(() => caches.match(req))
+    );
+    return;
+  }
+
+  // CDN statici whitelisted (ECharts, Google Fonts): stale-while-revalidate
+  if (isWhitelistedCdnAsset(url)) {
     event.respondWith(
       caches.match(req).then((cached) => {
         const networkFetch = fetch(req)
           .then((resp) => {
-            if (resp && (resp.status === 200 || (!isSameOrigin && resp.type === 'opaque'))) {
+            if (resp && (resp.status === 200 || resp.type === 'opaque')) {
               const copy = resp.clone();
               caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
             }

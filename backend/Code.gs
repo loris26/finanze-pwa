@@ -1895,12 +1895,12 @@ function handleSyncDrive() {
   const rules = readRules(ss);
   const existing = readTransactions(ss);
   const existingHashes = {};
-  const existingBalanceKeys = {};
+  const existingBalanceCounts = {};
   const existingBbvaDateAmtCounts = {};
   const existingBbvaNoSaldoRows = {};
 
   function balanceDedupKey(t) {
-    if (t.Conto !== 'BBVA' || t.Saldo_Dopo === null || t.Saldo_Dopo === undefined) return '';
+    if ((t.Conto !== 'BBVA' && t.Conto !== 'Revolut') || t.Saldo_Dopo === null || t.Saldo_Dopo === undefined) return '';
     return [t.Conto, t.Data, Math.round(t.Importo_Netto * 100), Math.round(t.Saldo_Dopo * 100)].join('|');
   }
   function bbvaDateAmtKey(t) {
@@ -1910,7 +1910,7 @@ function handleSyncDrive() {
   existing.forEach((t) => {
     existingHashes[t.ID_Hash] = true;
     const bk = balanceDedupKey(t);
-    if (bk) existingBalanceKeys[bk] = true;
+    if (bk) existingBalanceCounts[bk] = (existingBalanceCounts[bk] || 0) + 1;
     const da = bbvaDateAmtKey(t);
     if (da) {
       existingBbvaDateAmtCounts[da] = (existingBbvaDateAmtCounts[da] || 0) + 1;
@@ -1960,15 +1960,18 @@ function handleSyncDrive() {
       stats.cancelledSkipped += (parsed.cancelledSkipped || 0);
       stats.trNonDepositSkipped += (parsed.nonDepositSkipped || 0);
 
+      const fileBalanceSeen = {};
+      const acceptedBalanceCounts = {};
       const fileDateAmtSeen = {};
       const acceptedBbvaCounts = {};
 
       parsed.transactions.forEach((tx) => {
         const bk = balanceDedupKey(tx);
         const da = bbvaDateAmtKey(tx);
+        if (bk) fileBalanceSeen[bk] = (fileBalanceSeen[bk] || 0) + 1;
         if (da) fileDateAmtSeen[da] = (fileDateAmtSeen[da] || 0) + 1;
 
-        if (existingHashes[tx.ID_Hash] || (bk && existingBalanceKeys[bk])) {
+        if (existingHashes[tx.ID_Hash] || (bk && fileBalanceSeen[bk] <= (existingBalanceCounts[bk] || 0))) {
           stats.duplicatesSkipped++;
           return;
         }
@@ -1983,7 +1986,7 @@ function handleSyncDrive() {
         }
 
         existingHashes[tx.ID_Hash] = true;
-        if (bk) existingBalanceKeys[bk] = true;
+        if (bk) acceptedBalanceCounts[bk] = (acceptedBalanceCounts[bk] || 0) + 1;
         if (da) acceptedBbvaCounts[da] = (acceptedBbvaCounts[da] || 0) + 1;
         if (
           tx.Fonte_Categoria === 'Regola' ||
@@ -1997,6 +2000,9 @@ function handleSyncDrive() {
         newRows.push(tx);
       });
 
+      Object.keys(acceptedBalanceCounts).forEach((bk) => {
+        existingBalanceCounts[bk] = (existingBalanceCounts[bk] || 0) + acceptedBalanceCounts[bk];
+      });
       Object.keys(acceptedBbvaCounts).forEach((da) => {
         existingBbvaDateAmtCounts[da] = (existingBbvaDateAmtCounts[da] || 0) + acceptedBbvaCounts[da];
       });
