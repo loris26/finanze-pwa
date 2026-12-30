@@ -2010,19 +2010,15 @@ function renderForfaitBanner() {
   const dash = state.dashboard;
   const el = document.getElementById('forfaitBannerEl');
   if (!dash || !el) return;
-  const fi = dash.meta && dash.meta.forfaitInfo;
-  if (!fi || !fi.count) {
-    el.style.display = 'none';
-    return;
-  }
-  const amt = state.ui.shareMode === '100' ? fi.totalAmount100 : fi.totalAmount50;
+  const fi = (dash.meta && dash.meta.forfaitInfo) || { mode: 'spread', count: 0, totalAmount50: 0, totalAmount100: 0, items: [] };
+  const amt = state.ui.shareMode === '100' ? (fi.totalAmount100 || 0) : (fi.totalAmount50 || 0);
   const mode = fi.mode || 'spread';
   const manualSet = new Set((dash.config && Array.isArray(dash.config.forfait_tx_ids)) ? dash.config.forfait_tx_ids : []);
   const items = Array.isArray(fi.items) ? fi.items : [];
   const itemsHtml = items.length > 0
     ? `
-      <details class="settings-details" style="width:100%;margin-top:6px;">
-        <summary>Vedi voci isolate come rettifica / forfait (${escapeHtml(String(items.length))})</summary>
+      <details class="settings-details" style="width:100%;margin-top:8px;">
+        <summary>Vedi voci isolate (${escapeHtml(String(items.length))})</summary>
         <div class="settings-details-body">
           <div class="tx-list">
             ${items.map((it) => {
@@ -2047,22 +2043,24 @@ function renderForfaitBanner() {
               `;
             }).join('')}
           </div>
-          <p class="helper-text" style="margin-top:8px;">Puoi etichettare qualsiasi altra spesa (es. un saldo cumulato su Supermercato o Altro) cliccando <strong>Forfait</strong> nella lista <strong>Movimenti</strong> in Analisi Spese.</p>
+          <p class="helper-text" style="margin-top:8px;">Puoi etichettare qualsiasi altra spesa cliccando <strong>Forfait</strong> nella lista <strong>Movimenti</strong> in Analisi Spese.</p>
         </div>
       </details>
     `
-    : '';
+    : '<p class="helper-text" style="margin-top:6px;">Nessun forfait 31/12 rilevato automaticamente. Puoi marcare qualsiasi spesa cliccando <strong>Forfait</strong> nella lista <strong>Movimenti</strong> in Analisi Spese.</p>';
 
   el.style.display = 'flex';
   el.innerHTML = `
-    <div>
-      <strong>Rettifiche / Forfait isolati (${escapeHtml(String(fi.count))})</strong>: ${moneySpan(amt)}
-      <span class="helper-text" style="margin-left:6px;">(${mode === 'spread' ? 'spalmati su 12 mesi per categoria' : (mode === 'exclude' ? 'esclusi da savings rate, medie e grafici' : 'conteggiati reali')})</span>
-    </div>
-    <div class="segmented compact" role="group" aria-label="Gestione forfait e rettifiche">
-      <button type="button" class="${mode === 'spread' ? 'active' : ''}" data-forfait-mode="spread">Spalma 12M</button>
-      <button type="button" class="${mode === 'exclude' ? 'active' : ''}" data-forfait-mode="exclude">Escludi</button>
-      <button type="button" class="${mode === 'raw' ? 'active' : ''}" data-forfait-mode="raw">Reale</button>
+    <div style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+      <div>
+        <strong>Rettifiche / Forfait (${escapeHtml(String(fi.count || 0))})</strong>${fi.count > 0 ? `: ${moneySpan(amt)}` : ''}
+        <div class="helper-text">${mode === 'spread' ? 'Default: spalmati su 12 mesi per categoria' : (mode === 'exclude' ? 'Esclusi da savings rate, medie e grafici' : 'Conteggiati reali nella data originale')}</div>
+      </div>
+      <div class="segmented compact" role="group" aria-label="Gestione forfait e rettifiche">
+        <button type="button" class="${mode === 'spread' ? 'active' : ''}" data-forfait-mode="spread">Spalma 12M</button>
+        <button type="button" class="${mode === 'exclude' ? 'active' : ''}" data-forfait-mode="exclude">Escludi</button>
+        <button type="button" class="${mode === 'raw' ? 'active' : ''}" data-forfait-mode="raw">Reale</button>
+      </div>
     </div>
     ${itemsHtml}
   `;
