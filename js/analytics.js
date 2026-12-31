@@ -338,6 +338,13 @@ export function computeRefundMatching(sortedAll, refundLinks) {
     totalExcludedEur50 = round2(totalExcludedEur50 + e50.refundedAmt);
     totalExcludedEur100 = round2(totalExcludedEur100 + e100.refundedAmt);
   });
+  verified.forEach((v) => {
+    if (!v.expenses || v.expenses.length === 0) {
+      const f50 = v.account === 'Revolut' ? 0.5 : 1.0;
+      totalExcludedEur50 = round2(totalExcludedEur50 + (v.amount * f50));
+      totalExcludedEur100 = round2(totalExcludedEur100 + v.amount);
+    }
+  });
 
   pending.sort((a, b) => String(b.date).localeCompare(String(a.date)));
   verified.sort((a, b) => String(b.date).localeCompare(String(a.date)));
@@ -1055,8 +1062,10 @@ function lastDayOfMonthIso(ym) {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
 }
 
-function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates, lastDate, shareMode, activeOutCats, refundMatching = null, configMap = null) {
+function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates, lastDate, shareMode, activeOutCats, refundMatching = null, configMap = null, options = null) {
   const mode = String(shareMode) === '100' ? '100' : '50';
+  const includePersonal = mode === '100' ? Boolean(options && options.includePersonal) : true;
+  const coupleOnly = mode === '100' && !includePersonal;
   const revFactor = mode === '50' ? 0.5 : 1.0;
   const refDate = String(lastDate || todayIso()).slice(0, 10);
   const ym = refDate.slice(0, 7);
@@ -1067,7 +1076,13 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
   const daysRemaining = Math.max(0, daysInMonth - dayOfMonth);
   const pacePct = round2((dayOfMonth / daysInMonth) * 100);
 
-  const customBudgets = parseJsonObjectConfig(configMap && configMap.budget_mensili_custom);
+  const has50 = configMap && Object.prototype.hasOwnProperty.call(configMap, 'budget_mensili_custom_50') && String(configMap.budget_mensili_custom_50 || '').trim() !== '';
+  const has100All = configMap && Object.prototype.hasOwnProperty.call(configMap, 'budget_mensili_custom_100_all') && String(configMap.budget_mensili_custom_100_all || '').trim() !== '';
+  const customBudgets = mode === '50'
+    ? parseJsonObjectConfig(has50 ? configMap.budget_mensili_custom_50 : (configMap && configMap.budget_mensili_custom))
+    : (coupleOnly
+      ? parseJsonObjectConfig(configMap && configMap.budget_mensili_custom_100)
+      : parseJsonObjectConfig(has100All ? configMap.budget_mensili_custom_100_all : (configMap && configMap.budget_mensili_custom_100)));
   const estByCat = {};
   (categoryEstimates || []).forEach((e) => {
     const key = normalizeDesc(e.category || e.titolo);
@@ -1088,6 +1103,7 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
   const spentByCat = {};
   let totalSpent = 0;
   (sortedAll || []).forEach((t) => {
+    if (coupleOnly && t.Conto !== 'Revolut') return;
     const txYm = String(t.Data || '').slice(0, 7);
     let amt = 0;
     let cat = 'Altro';
@@ -1149,6 +1165,7 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
   // 2) Override da stime mensili confermate in Spese Future
   (futureExpenses || []).forEach((f) => {
     if (f.attiva === false || f.stato === 'Avvenuta' || f.stato === 'Scartata') return;
+    if (coupleOnly && f.conto && f.conto !== 'Revolut') return;
     const ric = String(f.ricorrenza || 'singola').toLowerCase();
     if (ric !== 'mensile') return;
     const pm = String(f.patternMatch || '').trim();
@@ -1161,13 +1178,14 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
     const rawCatKey = pmNorm.startsWith('cat:') ? pmNorm.slice(4).trim() : titoloNorm;
     const catLabel = outCatNormSet[rawCatKey] || outCatNormSet[titoloNorm] || String(f.titolo || '').trim();
     if (!catLabel) return;
+    if (coupleOnly && !proposedByCat[catLabel] && f.conto !== 'Revolut') return;
 
     const rawAmt = round2(Math.abs(Number(f.importo) || 0));
     if (rawAmt <= 0) return;
 
     let scaledBudget = rawAmt;
     const est = estByCat[normalizeDesc(catLabel)];
-    if (est && est.medianAmount50 > 0 && est.medianAmount100 > est.medianAmount50 * 1.15) {
+    if (!coupleOnly && est && est.medianAmount50 > 0 && est.medianAmount100 > est.medianAmount50 * 1.15) {
       const savedAs100 = Math.abs(rawAmt - est.medianAmount100) < Math.abs(rawAmt - est.medianAmount50);
       if (mode === '50' && savedAs100) {
         scaledBudget = round2(rawAmt * (est.medianAmount50 / est.medianAmount100));
@@ -1280,6 +1298,8 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
     daysInMonth,
     daysRemaining,
     pacePct,
+    includePersonal,
+    coupleOnly,
     basisLabel: useYearBasis ? `Media ${yrStr} (${basisMonths} mesi)` : `Media 12M (${basisMonths} mesi)`,
     usingEstimatesFallback,
     totalBudget,
@@ -2030,8 +2050,9 @@ export function computeDashboardFromState(state, mode = 'demo') {
   const categoryEstimates = computeCategoryFutureEstimates(analyticsTx, lastDate, refundMatching);
   const activeOutCats = getActiveOutCategories(configMap);
   const currentMonthBudget = {
-    '50': computeCurrentMonthBudget(analyticsTx, futureExpenses, categoryEstimates, lastDate, '50', activeOutCats, refundMatching, configMap),
-    '100': computeCurrentMonthBudget(analyticsTx, futureExpenses, categoryEstimates, lastDate, '100', activeOutCats, refundMatching, configMap),
+    '50': computeCurrentMonthBudget(analyticsTx, futureExpenses, categoryEstimates, lastDate, '50', activeOutCats, refundMatching, configMap, { includePersonal: true }),
+    '100': computeCurrentMonthBudget(analyticsTx, futureExpenses, categoryEstimates, lastDate, '100', activeOutCats, refundMatching, configMap, { includePersonal: false }),
+    '100_all': computeCurrentMonthBudget(analyticsTx, futureExpenses, categoryEstimates, lastDate, '100', activeOutCats, refundMatching, configMap, { includePersonal: true }),
   };
   const currentMonthCoupleBalance = computeCurrentMonthCoupleBalance(sortedAll, lastDate, configMap);
   const netWorthHistory = computeNetWorthHistory(
@@ -2159,6 +2180,18 @@ export function computeDashboardFromState(state, mode = 'demo') {
       forfait_mode: forfaitInfo.mode,
       forfait_tx_ids: parseJsonArrayConfig(configMap.forfait_tx_ids),
       budget_mensili_custom: parseJsonObjectConfig(configMap.budget_mensili_custom),
+      budget_mensili_custom_50: parseJsonObjectConfig(
+        (Object.prototype.hasOwnProperty.call(configMap, 'budget_mensili_custom_50') && String(configMap.budget_mensili_custom_50 || '').trim() !== '')
+          ? configMap.budget_mensili_custom_50
+          : configMap.budget_mensili_custom
+      ),
+      budget_mensili_custom_100: parseJsonObjectConfig(configMap.budget_mensili_custom_100),
+      budget_mensili_custom_100_all: parseJsonObjectConfig(
+        (Object.prototype.hasOwnProperty.call(configMap, 'budget_mensili_custom_100_all') && String(configMap.budget_mensili_custom_100_all || '').trim() !== '')
+          ? configMap.budget_mensili_custom_100_all
+          : configMap.budget_mensili_custom_100
+      ),
+      budget_100_include_personal: String(configMap.budget_100_include_personal || '').toLowerCase() === 'true',
       couple_transfer_month_overrides: parseJsonObjectConfig(configMap.couple_transfer_month_overrides),
     },
     customCategories: getCustomCategoriesFromConfig(configMap),

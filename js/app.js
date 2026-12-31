@@ -1482,23 +1482,47 @@ function renderProjectionSection() {
   }
 }
 
+function getActiveBudgetKey() {
+  if (state.ui.shareMode !== '100') return '50';
+  const incPersonal = Boolean(state.ui.budget100IncludePersonal);
+  return incPersonal ? '100_all' : '100';
+}
+
+function getActiveBudgetObj(modeOverride = null) {
+  const dash = state.dashboard;
+  if (!dash || !dash.currentMonthBudget) return null;
+  const key = modeOverride || getActiveBudgetKey();
+  return dash.currentMonthBudget[key] || dash.currentMonthBudget[key === '100_all' ? '100' : key] || null;
+}
+
 function renderCurrentMonthBudgetCard() {
   const dash = state.dashboard;
   if (!dash) return;
-  const budget = dash.currentMonthBudget && dash.currentMonthBudget[state.ui.shareMode === '100' ? '100' : '50'];
+  const isCouple = state.ui.shareMode === '100';
+  const scopeBar = document.getElementById('budgetCoupleScopeBar');
+  if (scopeBar) {
+    scopeBar.style.display = isCouple ? 'flex' : 'none';
+    const curScope = state.ui.budget100IncludePersonal ? 'all' : 'couple';
+    scopeBar.querySelectorAll('[data-budget-couple-scope]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.budgetCoupleScope === curScope);
+    });
+  }
+
+  const budget = getActiveBudgetObj();
   const subEl = document.getElementById('budgetSubtitle');
   const boxEl = document.getElementById('budgetContent');
   if (!boxEl) return;
 
   if (!budget || !Array.isArray(budget.items) || budget.items.length === 0) {
-    if (subEl) subEl.textContent = 'Nessun budget mensile attivo: conferma le stime in Cash';
-    boxEl.innerHTML = '<div class="empty-state">Nessun budget mensile per categoria ancora disponibile. Vai in <strong>Cash → Stime da confermare</strong> per attivare il monitoraggio del mese.</div>';
+    if (subEl) subEl.textContent = isCouple && !state.ui.budget100IncludePersonal ? 'Solo coppia (Revolut) · nessun budget attivo' : 'Nessun budget mensile attivo';
+    boxEl.innerHTML = '<div class="empty-state">Nessun budget mensile per categoria ancora disponibile. Premi <strong>Modifica budget</strong> per impostare i tuoi limiti mensili.</div>';
     return;
   }
 
   const monthLabel = budget.month ? `${budget.month.slice(5, 7)}/${budget.month.slice(0, 4)}` : '';
+  const scopeTag = isCouple ? (budget.coupleOnly ? ' · Solo coppia (Revolut)' : ' · Coppia + Personali') : '';
   if (subEl) {
-    subEl.textContent = `${monthLabel} · Giorno ${budget.dayOfMonth}/${budget.daysInMonth} (${Math.round(budget.pacePct)}% del mese)${budget.usingEstimatesFallback ? ' · basato su stime storiche' : ''}`;
+    subEl.textContent = `${monthLabel} · Giorno ${budget.dayOfMonth}/${budget.daysInMonth} (${Math.round(budget.pacePct)}% del mese)${scopeTag}${budget.usingEstimatesFallback ? ' · media storica' : ''}`;
   }
 
   const overallCls = budget.overallPct >= 100 ? 'over' : (budget.overallPct >= Math.min(99, budget.pacePct + 15) ? 'warn' : 'ok');
@@ -1569,12 +1593,14 @@ function renderCurrentMonthBudgetCard() {
       const cat = row.dataset.budgetCat;
       const monthStart = `${budget.month}-01`;
       state.ui.detailCategory = cat;
+      state.ui.detailAccount = budget.coupleOnly ? 'Revolut' : 'all';
       state.ui.detailPreset = 'custom';
       state.ui.detailStartDate = monthStart;
       state.ui.detailEndDate = budget.referenceDate || todayIso();
       state.ui.detailSubTab = 'transactions';
       saveUiPrefs(state.ui);
       if (isSectionCollapsed('detailConti')) setSectionCollapsed('detailConti', false);
+      if (isSectionCollapsed('detailInspector')) setSectionCollapsed('detailInspector', false);
       state.scrollToDetailTx = true;
       loadDetailAccountData();
     };
@@ -1771,16 +1797,127 @@ function renderCoupleBalanceCard() {
   });
 }
 
-function openBudgetEditorModal() {
+function getCustomBudgetMapForMode(mode) {
+  const cfg = (state.dashboard && state.dashboard.config) || {};
+  if (mode === '100') return cfg.budget_mensili_custom_100 || {};
+  if (mode === '100_all') return cfg.budget_mensili_custom_100_all || cfg.budget_mensili_custom_100 || {};
+  return cfg.budget_mensili_custom_50 || cfg.budget_mensili_custom || {};
+}
+
+function updateBudgetEditorSum() {
+  const listEl = document.getElementById('budgetEditorList');
+  const sumEl = document.getElementById('budgetEditorCurrentSum');
+  const totalInp = document.getElementById('budgetEditorTotalInput');
+  if (!listEl || !sumEl) return 0;
+  let sum = 0;
+  let activeCount = 0;
+  listEl.querySelectorAll('[data-budget-edit-cat]').forEach((inp) => {
+    const raw = String(inp.value || '').trim();
+    const proposed = Number(inp.dataset.proposed || 0);
+    const val = raw === '' ? proposed : (parseFloat(raw) || 0);
+    if (val > 0) {
+      sum = round2(sum + val);
+      activeCount++;
+    }
+  });
+  sumEl.textContent = `${formatEur(sum)} / mese (${activeCount} cat.)`;
+  if (totalInp && document.activeElement !== totalInp) {
+    totalInp.placeholder = sum > 0 ? `${Math.round(sum)} €` : 'Nuovo totale €';
+  }
+  return sum;
+}
+
+function spreadBudgetTotalToInputs(targetTotal) {
+  const listEl = document.getElementById('budgetEditorList');
+  const hintEl = document.getElementById('budgetEditorSpreadHint');
+  if (!listEl) return;
+  const target = round2(Number(targetTotal));
+  if (!Number.isFinite(target) || target < 0) {
+    showToast('Inserisci un totale valido (≥ 0).', 'error');
+    return;
+  }
+
+  const rows = Array.from(listEl.querySelectorAll('[data-budget-edit-cat]')).map((inp) => {
+    const raw = String(inp.value || '').trim();
+    const proposed = Number(inp.dataset.proposed || 0);
+    const cur = raw === '' ? proposed : (parseFloat(raw) || 0);
+    return { inp, raw, proposed, cur };
+  });
+
+  const activeRows = rows.filter((r) => r.cur > 0);
+  const currentSum = round2(activeRows.reduce((s, r) => s + r.cur, 0));
+
+  if (target === 0) {
+    activeRows.forEach((r) => { r.inp.value = '0'; });
+    updateBudgetEditorSum();
+    if (hintEl) hintEl.textContent = 'Tutte le categorie attive impostate a 0 €. Premi Salva per confermare.';
+    return;
+  }
+
+  if (activeRows.length === 0 || currentSum <= 0) {
+    const eligible = rows.filter((r) => r.raw !== '0');
+    if (eligible.length === 0) return;
+    const each = Math.floor(target / eligible.length);
+    let rem = round2(target - each * eligible.length);
+    eligible.forEach((r, idx) => {
+      const v = idx === 0 ? round2(each + rem) : each;
+      r.inp.value = String(v);
+    });
+    updateBudgetEditorSum();
+    if (hintEl) hintEl.textContent = `${formatEur(target)} distribuiti equamente su ${eligible.length} categorie.`;
+    return;
+  }
+
+  const factor = target / currentSum;
+  const scaled = activeRows.map((r) => ({
+    inp: r.inp,
+    val: Math.max(1, Math.round(r.cur * factor)),
+  }));
+  const scaledSum = scaled.reduce((s, x) => s + x.val, 0);
+  const residual = round2(target - scaledSum);
+  if (Math.abs(residual) >= 0.01 && scaled.length > 0) {
+    let maxIdx = 0;
+    for (let i = 1; i < scaled.length; i++) {
+      if (scaled[i].val > scaled[maxIdx].val) maxIdx = i;
+    }
+    scaled[maxIdx].val = Math.max(0, round2(scaled[maxIdx].val + residual));
+  }
+  scaled.forEach((x) => { x.inp.value = String(x.val); });
+
+  const delta = round2(target - currentSum);
+  const pct = currentSum > 0 ? round2((delta / currentSum) * 100) : 0;
+  const sign = delta >= 0 ? '+' : '';
+  updateBudgetEditorSum();
+  if (hintEl) {
+    hintEl.textContent = `Variazione ${sign}${formatEur(delta)} (${sign}${pct.toFixed(1)}%) spalmata su ${scaled.length} categorie. Premi Salva per confermare.`;
+  }
+}
+
+function renderBudgetEditorForMode(mode) {
   const dash = state.dashboard;
   if (!dash) return;
-  const shareKey = state.ui.shareMode === '100' ? '100' : '50';
-  const budget = dash.currentMonthBudget && dash.currentMonthBudget[shareKey];
-  const customMap = (dash.config && dash.config.budget_mensili_custom) || {};
+  const validMode = ['50', '100', '100_all'].includes(mode) ? mode : getActiveBudgetKey();
+  state.ui.budgetEditorMode = validMode;
+
+  document.querySelectorAll('#budgetEditorModeToggle [data-budget-editor-mode]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.budgetEditorMode === validMode);
+  });
+
+  const budget = getActiveBudgetObj(validMode);
+  const customMap = getCustomBudgetMapForMode(validMode);
   const listEl = document.getElementById('budgetEditorList');
   const descEl = document.getElementById('budgetEditorDesc');
-  if (descEl && budget && budget.basisLabel) {
-    descEl.textContent = `Base automatica: ${budget.basisLabel}. Modifica qualsiasi categoria o lascia vuoto per usare la media storica (inserisci 0 per escludere).`;
+  const totalInp = document.getElementById('budgetEditorTotalInput');
+  const hintEl = document.getElementById('budgetEditorSpreadHint');
+  if (totalInp) totalInp.value = '';
+  if (hintEl) hintEl.textContent = 'Modifica il totale o usa ±% per spalmare su tutte le categorie';
+
+  const modeLabel = validMode === '50'
+    ? '50% Mio (conti personali + 50% Revolut)'
+    : (validMode === '100' ? '100% Coppia (solo conto cointestato Revolut)' : '100% Coppia + Spese personali');
+  if (descEl) {
+    const basisTxt = budget && budget.basisLabel ? budget.basisLabel : 'Media storica';
+    descEl.textContent = `Profilo: ${modeLabel} · Base auto: ${basisTxt}. Modifica singole categorie o spalma un nuovo totale (0 = escludi).`;
   }
   if (!listEl) return;
 
@@ -1804,20 +1941,35 @@ function openBudgetEditorModal() {
           </div>
           <div class="budget-editor-cat-meta">${escapeHtml(metaTxt)}</div>
         </div>
-        <input class="input input-sm mono" type="number" min="0" step="5" data-budget-edit-cat="${escapeHtml(cat)}" value="${customVal === '' ? '' : escapeHtml(String(customVal))}" placeholder="${proposed > 0 ? Math.round(proposed) : 'Auto'}" aria-label="Budget mensile per ${escapeHtml(cat)}" />
+        <input class="input input-sm mono" type="number" min="0" step="5" data-budget-edit-cat="${escapeHtml(cat)}" data-proposed="${escapeHtml(String(proposed))}" value="${customVal === '' ? '' : escapeHtml(String(customVal))}" placeholder="${proposed > 0 ? Math.round(proposed) : 'Auto'}" aria-label="Budget mensile per ${escapeHtml(cat)}" />
         <button class="btn btn-secondary btn-sm" type="button" data-budget-reset-cat="${escapeHtml(cat)}" title="Usa media automatica">Auto</button>
       </div>
     `;
   }).join('');
+
+  listEl.querySelectorAll('[data-budget-edit-cat]').forEach((inp) => {
+    inp.addEventListener('input', updateBudgetEditorSum);
+  });
 
   listEl.querySelectorAll('[data-budget-reset-cat]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const cat = btn.dataset.budgetResetCat;
       const inp = listEl.querySelector(`[data-budget-edit-cat="${CSS.escape(cat)}"]`);
       if (inp) inp.value = '';
+      updateBudgetEditorSum();
     });
   });
 
+  updateBudgetEditorSum();
+}
+
+function openBudgetEditorModal(modeOverride = null) {
+  const dash = state.dashboard;
+  if (!dash) return;
+  const targetMode = (typeof modeOverride === 'string' && ['50', '100', '100_all'].includes(modeOverride))
+    ? modeOverride
+    : getActiveBudgetKey();
+  renderBudgetEditorForMode(targetMode);
   document.getElementById('budgetEditorModal')?.classList.add('open');
 }
 
@@ -2095,8 +2247,7 @@ function renderAnalisiView() {
   const view = currentView();
   if (!dash || !view) return;
 
-  const shareKey = state.ui.shareMode === '100' ? '100' : '50';
-  const budget = dash.currentMonthBudget && dash.currentMonthBudget[shareKey];
+  const budget = getActiveBudgetObj();
 
   const pLbl = document.getElementById('analisiPeriodLabel');
   if (pLbl) {
@@ -2960,7 +3111,7 @@ function renderRefundVerificationCard() {
     : pending.map((r) => {
       const sugSet = new Set(r.suggestedIds || []);
       const candsHtml = (r.candidates || []).length === 0
-        ? '<p class="helper-text" style="margin:0;">Nessuna spesa simile trovata negli ultimi 60 giorni. Puoi ignorare il rimborso.</p>'
+        ? '<p class="helper-text" style="margin:0;">Nessuna spesa simile trovata negli ultimi 60 giorni. Puoi comunque confermarlo come rimborso verificato o segnarlo come non rimborso.</p>'
         : (r.candidates || []).map((c) => `
             <label class="refund-cand-row">
               <input type="checkbox" data-refund-cand="${escapeHtml(r.refundId)}" data-cand-amt="${c.remaining}" value="${escapeHtml(c.id)}"${sugSet.has(c.id) ? ' checked' : ''} />
@@ -2985,7 +3136,7 @@ function renderRefundVerificationCard() {
               <div class="tx-meta">
                 <span class="mono">${escapeHtml(formatDateIT(r.date))}</span>
                 <span class="badge">${escapeHtml(r.account)}</span>
-                <span class="badge refund">Rimborso dubbio</span>
+                <span class="badge refund">Rimborso proposto</span>
               </div>
             </div>
             <div class="tx-amt refund">${moneySpan(r.amount, { signed: true })}</div>
@@ -2993,29 +3144,37 @@ function renderRefundVerificationCard() {
           <div class="refund-candidates">${candsHtml}</div>
           <div class="refund-sum-bar" data-refund-sum="${escapeHtml(r.refundId)}"></div>
           <div class="btn-row">
-            ${(r.candidates || []).length > 0 ? `<button class="btn btn-primary btn-sm" type="button" data-refund-confirm="${escapeHtml(r.refundId)}">Conferma rimborso</button>` : ''}
+            <button class="btn btn-primary btn-sm" type="button" data-refund-confirm="${escapeHtml(r.refundId)}">Conferma rimborso</button>
             <button class="btn btn-secondary btn-sm" type="button" data-refund-ignore="${escapeHtml(r.refundId)}">Non è un rimborso</button>
           </div>
         </div>
       `;
     }).join('');
 
-  const verifiedListHtml = verified.map((v) => `
-    <div class="tx-row">
-      <div class="tx-main">
-        <div class="tx-desc">${escapeHtml(v.desc)}</div>
-        <div class="tx-meta">
-          <span class="mono">${escapeHtml(formatDateIT(v.date))}</span>
-          <span class="badge">${escapeHtml(v.account)}</span>
-          <span class="badge refund-verified">${v.autoVerified ? 'Auto-verificato' : 'Verificato'}</span>
+  const verifiedListHtml = verified.map((v) => {
+    const linkedCnt = Array.isArray(v.expenses) ? v.expenses.length : 0;
+    const statusBadge = v.autoVerified
+      ? 'Auto-verificato'
+      : (linkedCnt > 0 ? `Verificato (${linkedCnt} spesa${linkedCnt > 1 ? 'e' : ''})` : 'Verificato (rimborso diretto)');
+    return `
+      <div class="tx-row">
+        <div class="tx-main">
+          <div class="tx-desc">${escapeHtml(v.desc)}</div>
+          <div class="tx-meta">
+            <span class="mono">${escapeHtml(formatDateIT(v.date))}</span>
+            <span class="badge">${escapeHtml(v.account)}</span>
+            <span class="badge refund-verified">${escapeHtml(statusBadge)}</span>
+          </div>
+        </div>
+        <div class="detail-tx-right">
+          <div class="tx-amt refund">${moneySpan(v.amount, { signed: true })}</div>
+          ${v.autoVerified
+            ? `<button class="btn btn-secondary btn-sm" type="button" data-refund-ignore="${escapeHtml(v.refundId)}" title="Segna come non rimborso">Ignora</button>`
+            : `<button class="btn btn-secondary btn-sm" type="button" data-refund-reset="${escapeHtml(v.refundId)}">Ripristina</button>`}
         </div>
       </div>
-      <div class="detail-tx-right">
-        <div class="tx-amt refund">${moneySpan(v.amount, { signed: true })}</div>
-        ${!v.autoVerified ? `<button class="btn btn-secondary btn-sm" type="button" data-refund-reset="${escapeHtml(v.refundId)}">Ripristina</button>` : ''}
-      </div>
-    </div>
-  `).join('');
+    `;
+  }).join('');
 
   const ignoredListHtml = ignored.map((ig) => `
     <div class="tx-row">
@@ -3055,6 +3214,7 @@ function renderRefundVerificationCard() {
   const refreshSum = (refundId) => {
     const box = card.querySelector(`[data-refund-box="${refundId}"]`);
     const sumEl = card.querySelector(`[data-refund-sum="${refundId}"]`);
+    const confirmBtn = box ? box.querySelector(`[data-refund-confirm="${refundId}"]`) : null;
     if (!box || !sumEl) return;
     const target = Number(box.dataset.refundTarget) || 0;
     const checked = Array.from(box.querySelectorAll(`[data-refund-cand="${refundId}"]:checked`));
@@ -3062,8 +3222,11 @@ function renderRefundVerificationCard() {
     const exact = checked.length > 0 && Math.abs(sum - target) <= 0.05;
     sumEl.className = `refund-sum-bar${exact ? ' exact' : ''}`;
     sumEl.textContent = checked.length === 0
-      ? `Seleziona le spese collegate al rimborso da ${formatEur(target)}`
+      ? `Rimborso da ${formatEur(target)}: seleziona le spese collegate (opzionale) oppure conferma direttamente`
       : `Totale spese selezionate: ${formatEur(sum)} vs rimborso ${formatEur(target)}${exact ? ' ✓ Match esatto' : (sum > target ? ' (rimborso parziale)' : '')}`;
+    if (confirmBtn) {
+      confirmBtn.textContent = checked.length > 0 ? 'Conferma e collega spesa' : 'Conferma rimborso';
+    }
   };
 
   pending.forEach((r) => refreshSum(r.refundId));
@@ -3078,7 +3241,12 @@ function renderRefundVerificationCard() {
       applyFreshDashboard(res.dashboard);
       await loadDetailAccountData();
       renderAll();
-      showToast(status === 'verified' ? 'Rimborso verificato ed escluso dai conteggi.' : (status === 'ignored' ? 'Rimborso segnato come non collegato.' : 'Rimborso ripristinato.'), 'success');
+      showToast(
+        status === 'verified'
+          ? (expenseIds.length > 0 ? 'Rimborso verificato, collegato e salvato.' : 'Rimborso confermato e salvato.')
+          : (status === 'ignored' ? 'Scelta salvata: movimento segnato come non rimborso.' : 'Rimborso ripristinato in attesa di verifica.'),
+        'success'
+      );
     } catch (err) {
       showToast(err.message, 'error');
       if (btn) btn.disabled = false;
@@ -3092,10 +3260,6 @@ function renderRefundVerificationCard() {
       const expenseIds = box
         ? Array.from(box.querySelectorAll(`[data-refund-cand="${refundId}"]:checked`)).map((el) => el.value)
         : [];
-      if (expenseIds.length === 0) {
-        showToast('Seleziona almeno una spesa da collegare.', 'error');
-        return;
-      }
       handleAction(refundId, 'verified', expenseIds, btn);
     });
   });
@@ -3280,6 +3444,9 @@ async function loadReviewList({ resetPage = false } = {}) {
 function applyFreshDashboard(dash) {
   if (!dash) return;
   state.dashboard = dash;
+  if (dash.config && typeof dash.config.budget_100_include_personal === 'boolean') {
+    state.ui.budget100IncludePersonal = dash.config.budget_100_include_personal;
+  }
   if (state.settings.mode === 'live' && dash.meta && dash.meta.mode === 'live') {
     saveLiveDashboardCache(state.settings, dash);
     state.liveCacheStatus = 'live';
@@ -4137,22 +4304,78 @@ function bindEvents() {
     });
   });
 
-  // Hybrid Monthly Budget Editor Modal
-  document.getElementById('editBudgetBtn')?.addEventListener('click', openBudgetEditorModal);
-  document.getElementById('openBudgetEditorTopBtn')?.addEventListener('click', openBudgetEditorModal);
+  // Couple Budget Scope Toggle (100% Coppia: Solo coppia vs Includi personali)
+  document.querySelectorAll('#budgetCoupleScopeBar [data-budget-couple-scope]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const nextInc = btn.dataset.budgetCoupleScope === 'all';
+      if (Boolean(state.ui.budget100IncludePersonal) === nextInc) return;
+      state.ui.budget100IncludePersonal = nextInc;
+      saveUiPrefs(state.ui);
+      renderCurrentMonthBudgetCard();
+      renderAnalisiView();
+      try {
+        const res = await saveConfigValues(state.settings, { budget_100_include_personal: nextInc });
+        applyFreshDashboard(res.dashboard);
+        renderCurrentMonthBudgetCard();
+        renderAnalisiView();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  });
+
+  // Hybrid Monthly Budget Editor Modal (50% Mio | 100% Coppia | 100% + Personali + Total Spread)
+  document.getElementById('editBudgetBtn')?.addEventListener('click', () => openBudgetEditorModal());
+  document.getElementById('openBudgetEditorTopBtn')?.addEventListener('click', () => openBudgetEditorModal());
   const closeBudgetModal = () => document.getElementById('budgetEditorModal')?.classList.remove('open');
   document.getElementById('closeBudgetEditorBtn')?.addEventListener('click', closeBudgetModal);
   document.getElementById('budgetEditorModal')?.addEventListener('click', (e) => {
     if (e.target.id === 'budgetEditorModal') closeBudgetModal();
   });
+  document.querySelectorAll('#budgetEditorModeToggle [data-budget-editor-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      renderBudgetEditorForMode(btn.dataset.budgetEditorMode);
+    });
+  });
+  document.getElementById('budgetEditorSpreadBtn')?.addEventListener('click', () => {
+    const inp = document.getElementById('budgetEditorTotalInput');
+    const raw = String((inp && inp.value) || '').trim();
+    if (!raw) {
+      showToast('Inserisci il nuovo totale mensile da spalmare.', 'info');
+      return;
+    }
+    spreadBudgetTotalToInputs(parseFloat(raw));
+  });
+  document.getElementById('budgetEditorTotalInput')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      document.getElementById('budgetEditorSpreadBtn')?.click();
+    }
+  });
+  document.querySelectorAll('#budgetEditorModal [data-budget-scale]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const factor = Number(btn.dataset.budgetScale) || 1;
+      const curSum = updateBudgetEditorSum();
+      if (curSum <= 0) {
+        showToast('Nessuna categoria attiva su cui applicare la variazione.', 'info');
+        return;
+      }
+      const nextTarget = Math.max(0, Math.round(curSum * factor));
+      const inp = document.getElementById('budgetEditorTotalInput');
+      if (inp) inp.value = String(nextTarget);
+      spreadBudgetTotalToInputs(nextTarget);
+    });
+  });
   document.getElementById('resetAllBudgetsBtn')?.addEventListener('click', () => {
     document.querySelectorAll('#budgetEditorList [data-budget-edit-cat]').forEach((inp) => {
       inp.value = '';
     });
+    updateBudgetEditorSum();
     showToast('Tutti i campi riportati su media automatica. Premi "Salva" per applicare.', 'info');
   });
   document.getElementById('saveBudgetEditorBtn')?.addEventListener('click', async () => {
     const btn = document.getElementById('saveBudgetEditorBtn');
+    const editMode = ['50', '100', '100_all'].includes(state.ui.budgetEditorMode) ? state.ui.budgetEditorMode : getActiveBudgetKey();
     const nextMap = {};
     document.querySelectorAll('#budgetEditorList [data-budget-edit-cat]').forEach((inp) => {
       const raw = String(inp.value || '').trim();
@@ -4162,13 +4385,19 @@ function bindEvents() {
         nextMap[inp.dataset.budgetEditCat] = round2(num);
       }
     });
+    const configKey = editMode === '100'
+      ? 'budget_mensili_custom_100'
+      : (editMode === '100_all' ? 'budget_mensili_custom_100_all' : 'budget_mensili_custom_50');
+    const payload = { [configKey]: nextMap };
+    if (editMode === '50') payload.budget_mensili_custom = nextMap;
     btn.disabled = true;
     try {
-      const res = await saveConfigValues(state.settings, { budget_mensili_custom: nextMap });
+      const res = await saveConfigValues(state.settings, payload);
       applyFreshDashboard(res.dashboard);
       renderAll();
       closeBudgetModal();
-      showToast('Budget mensili aggiornati.', 'success');
+      const lbl = editMode === '50' ? '50% Mio' : (editMode === '100' ? '100% Coppia' : '100% + Personali');
+      showToast(`Budget mensili (${lbl}) salvati.`, 'success');
     } catch (err) {
       showToast(err.message, 'error');
     } finally {

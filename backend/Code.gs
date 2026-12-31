@@ -12,7 +12,7 @@
  *   USER_CARD_LAST4, PARTNER_CARD_LAST4, USER_NAME_MATCH, PARTNER_NAME_MATCH
  */
 
-const APP_VERSION = '2.8.0';
+const APP_VERSION = '2.9.0';
 const MAX_EXEC_MS = 230000; // Margine di sicurezza rispetto al limite di 6 min di Apps Script
 const GEMINI_CHUNK_SIZE = 60;
 const GEMINI_SEARCH_CHUNK_SIZE = 20;
@@ -3704,9 +3704,6 @@ function handleResolveRefundMatch(payload) {
   const cfgMap = readConfigMap(ss);
   const links = getRefundLinks(cfgMap).filter((l) => String(l.refundId) !== refundId);
   if (status === 'verified') {
-    if (expenseIds.length === 0) {
-      throw new Error('Seleziona almeno una spesa da collegare al rimborso verificato.');
-    }
     links.push({
       refundId: refundId,
       status: 'verified',
@@ -3722,6 +3719,7 @@ function handleResolveRefundMatch(payload) {
     });
   }
   setConfigValues(ss, { rimborsi_links: JSON.stringify(links) });
+  SpreadsheetApp.flush();
   return {
     ok: true,
     refundId: refundId,
@@ -4737,17 +4735,29 @@ function handleSaveConfig(payload) {
     const bv = payload.pac_usa_rendimento_attuale;
     updates.pac_usa_rendimento_attuale = (bv === true || String(bv).toLowerCase() === 'true') ? 'true' : 'false';
   }
+  if (Object.prototype.hasOwnProperty.call(payload, 'budget_100_include_personal')) {
+    const bv = payload.budget_100_include_personal;
+    updates.budget_100_include_personal = (bv === true || String(bv).toLowerCase() === 'true') ? 'true' : 'false';
+  }
   if (Object.prototype.hasOwnProperty.call(payload, 'forfait_mode')) {
     const m = String(payload.forfait_mode || 'spread').toLowerCase();
     updates.forfait_mode = (m === 'exclude' || m === 'raw') ? m : 'spread';
   }
-  ['budget_mensili_custom', 'couple_transfer_month_overrides', 'forfait_tx_ids'].forEach((jk) => {
+  [
+    'budget_mensili_custom',
+    'budget_mensili_custom_50',
+    'budget_mensili_custom_100',
+    'budget_mensili_custom_100_all',
+    'couple_transfer_month_overrides',
+    'forfait_tx_ids',
+  ].forEach((jk) => {
     if (Object.prototype.hasOwnProperty.call(payload, jk)) {
       const val = payload[jk];
       updates[jk] = typeof val === 'string' ? val : JSON.stringify(val || {});
     }
   });
   setConfigValues(ss, updates);
+  SpreadsheetApp.flush();
   return { ok: true, dashboard: buildDashboardResponse(ss).dashboard };
 }
 
@@ -5431,8 +5441,10 @@ function applyForfaitAdjustment(sortedAll, configMap) {
   };
 }
 
-function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates, lastDate, shareMode, activeOutCats, refundMatching, configMap) {
+function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates, lastDate, shareMode, activeOutCats, refundMatching, configMap, options) {
   const mode = String(shareMode) === '100' ? '100' : '50';
+  const includePersonal = mode === '100' ? Boolean(options && options.includePersonal) : true;
+  const coupleOnly = mode === '100' && !includePersonal;
   const revFactor = mode === '50' ? 0.5 : 1.0;
   const refDate = String(lastDate || todayIso()).slice(0, 10);
   const ym = refDate.slice(0, 7);
@@ -5443,7 +5455,13 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
   const daysRemaining = Math.max(0, daysInMonth - dayOfMonth);
   const pacePct = round2((dayOfMonth / daysInMonth) * 100);
 
-  const customBudgets = parseJsonObjectConfig(configMap && configMap.budget_mensili_custom);
+  const has50 = configMap && Object.prototype.hasOwnProperty.call(configMap, 'budget_mensili_custom_50') && String(configMap.budget_mensili_custom_50 || '').trim() !== '';
+  const has100All = configMap && Object.prototype.hasOwnProperty.call(configMap, 'budget_mensili_custom_100_all') && String(configMap.budget_mensili_custom_100_all || '').trim() !== '';
+  const customBudgets = mode === '50'
+    ? parseJsonObjectConfig(has50 ? configMap.budget_mensili_custom_50 : (configMap && configMap.budget_mensili_custom))
+    : (coupleOnly
+      ? parseJsonObjectConfig(configMap && configMap.budget_mensili_custom_100)
+      : parseJsonObjectConfig(has100All ? configMap.budget_mensili_custom_100_all : (configMap && configMap.budget_mensili_custom_100)));
   const estByCat = {};
   (categoryEstimates || []).forEach((e) => {
     const key = normalizeDesc(e.category || e.titolo);
@@ -5463,6 +5481,7 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
   const spentByCat = {};
   let totalSpent = 0;
   (sortedAll || []).forEach((t) => {
+    if (coupleOnly && t.Conto !== 'Revolut') return;
     const txYm = String(t.Data || '').slice(0, 7);
     let amt = 0;
     let cat = 'Altro';
@@ -5524,6 +5543,7 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
 
   (futureExpenses || []).forEach((f) => {
     if (f.attiva === false || f.stato === 'Avvenuta' || f.stato === 'Scartata') return;
+    if (coupleOnly && f.conto && f.conto !== 'Revolut') return;
     if (normalizeRecurrence(f.ricorrenza) !== 'mensile') return;
     const pm = String(f.patternMatch || '').trim();
     const pmNorm = normalizeDesc(pm);
@@ -5535,13 +5555,14 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
     const rawCatKey = pmNorm.indexOf('cat:') === 0 ? pmNorm.slice(4).trim() : titoloNorm;
     const catLabel = outCatNormSet[rawCatKey] || outCatNormSet[titoloNorm] || String(f.titolo || '').trim();
     if (!catLabel) return;
+    if (coupleOnly && !proposedByCat[catLabel] && f.conto !== 'Revolut') return;
 
     const rawAmt = round2(Math.abs(Number(f.importo) || 0));
     if (rawAmt <= 0) return;
 
     let scaledBudget = rawAmt;
     const est = estByCat[normalizeDesc(catLabel)];
-    if (est && est.medianAmount50 > 0 && est.medianAmount100 > est.medianAmount50 * 1.15) {
+    if (!coupleOnly && est && est.medianAmount50 > 0 && est.medianAmount100 > est.medianAmount50 * 1.15) {
       const savedAs100 = Math.abs(rawAmt - est.medianAmount100) < Math.abs(rawAmt - est.medianAmount50);
       if (mode === '50' && savedAs100) {
         scaledBudget = round2(rawAmt * (est.medianAmount50 / est.medianAmount100));
@@ -5652,6 +5673,8 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
     daysInMonth: daysInMonth,
     daysRemaining: daysRemaining,
     pacePct: pacePct,
+    includePersonal: includePersonal,
+    coupleOnly: coupleOnly,
     basisLabel: useYearBasis ? ('Media ' + yrStr + ' (' + basisMonths + ' mesi)') : ('Media 12M (' + basisMonths + ' mesi)'),
     usingEstimatesFallback: usingEstimatesFallback,
     totalBudget: totalBudget,
@@ -6029,6 +6052,13 @@ function computeRefundMatching(sortedAll, refundLinks) {
     const e100 = getEffectiveExpenseAmount(expTx, '100', { expenseRefundedMap: expenseRefundedMap });
     totalExcludedEur50 = round2(totalExcludedEur50 + e50.refundedAmt);
     totalExcludedEur100 = round2(totalExcludedEur100 + e100.refundedAmt);
+  });
+  verified.forEach((v) => {
+    if (!v.expenses || v.expenses.length === 0) {
+      const f50 = v.account === 'Revolut' ? 0.5 : 1.0;
+      totalExcludedEur50 = round2(totalExcludedEur50 + (v.amount * f50));
+      totalExcludedEur100 = round2(totalExcludedEur100 + v.amount);
+    }
   });
 
   pending.sort((a, b) => String(b.date).localeCompare(String(a.date)));
@@ -6796,8 +6826,9 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
   const categoryEstimates = computeCategoryFutureEstimates(analyticsTx, lastDate, refundMatching);
   const activeOutCats = getActiveOutCategories(configMap);
   const currentMonthBudget = {
-    '50': computeCurrentMonthBudget(analyticsTx, futureExpenses, categoryEstimates, lastDate, '50', activeOutCats, refundMatching, configMap),
-    '100': computeCurrentMonthBudget(analyticsTx, futureExpenses, categoryEstimates, lastDate, '100', activeOutCats, refundMatching, configMap),
+    '50': computeCurrentMonthBudget(analyticsTx, futureExpenses, categoryEstimates, lastDate, '50', activeOutCats, refundMatching, configMap, { includePersonal: true }),
+    '100': computeCurrentMonthBudget(analyticsTx, futureExpenses, categoryEstimates, lastDate, '100', activeOutCats, refundMatching, configMap, { includePersonal: false }),
+    '100_all': computeCurrentMonthBudget(analyticsTx, futureExpenses, categoryEstimates, lastDate, '100', activeOutCats, refundMatching, configMap, { includePersonal: true }),
   };
   const currentMonthCoupleBalance = computeCurrentMonthCoupleBalance(sortedAll, lastDate, configMap);
   const netWorthHistory = computeNetWorthHistory(
@@ -6916,6 +6947,18 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       forfait_mode: forfaitInfo.mode,
       forfait_tx_ids: (function () { try { const a = JSON.parse(String(configMap.forfait_tx_ids || '[]')); return Array.isArray(a) ? a : []; } catch (e) { return []; } })(),
       budget_mensili_custom: parseJsonObjectConfig(configMap.budget_mensili_custom),
+      budget_mensili_custom_50: parseJsonObjectConfig(
+        (Object.prototype.hasOwnProperty.call(configMap, 'budget_mensili_custom_50') && String(configMap.budget_mensili_custom_50 || '').trim() !== '')
+          ? configMap.budget_mensili_custom_50
+          : configMap.budget_mensili_custom
+      ),
+      budget_mensili_custom_100: parseJsonObjectConfig(configMap.budget_mensili_custom_100),
+      budget_mensili_custom_100_all: parseJsonObjectConfig(
+        (Object.prototype.hasOwnProperty.call(configMap, 'budget_mensili_custom_100_all') && String(configMap.budget_mensili_custom_100_all || '').trim() !== '')
+          ? configMap.budget_mensili_custom_100_all
+          : configMap.budget_mensili_custom_100
+      ),
+      budget_100_include_personal: String(configMap.budget_100_include_personal || '').toLowerCase() === 'true',
       couple_transfer_month_overrides: parseJsonObjectConfig(configMap.couple_transfer_month_overrides),
     },
     customCategories: getCustomCategories(configMap),

@@ -1,4 +1,4 @@
-export const REQUIRED_BACKEND_VERSION = '2.8.0';
+export const REQUIRED_BACKEND_VERSION = '2.9.0';
 export const DEFAULT_LIVE_API_URL = 'https://script.google.com/macros/s/AKfycbxskAS3IlgkSXwEAU7eGIEUhFiIVlGMqWIki0XOio03foEaqsAY9ve3VZ1qtSFJoXeNjg/exec';
 
 export const CATEGORIES_OUT = [

@@ -906,11 +906,22 @@ export async function saveConfigValues(settings, payload) {
       const bv = payload.pac_usa_rendimento_attuale;
       state.config.pac_usa_rendimento_attuale = (bv === true || String(bv).toLowerCase() === 'true') ? 'true' : 'false';
     }
+    if (Object.prototype.hasOwnProperty.call(payload, 'budget_100_include_personal')) {
+      const bv = payload.budget_100_include_personal;
+      state.config.budget_100_include_personal = (bv === true || String(bv).toLowerCase() === 'true') ? 'true' : 'false';
+    }
     if (Object.prototype.hasOwnProperty.call(payload, 'forfait_mode')) {
       const m = String(payload.forfait_mode || 'spread').toLowerCase();
       state.config.forfait_mode = (m === 'exclude' || m === 'raw') ? m : 'spread';
     }
-    ['budget_mensili_custom', 'couple_transfer_month_overrides', 'forfait_tx_ids'].forEach((jk) => {
+    [
+      'budget_mensili_custom',
+      'budget_mensili_custom_50',
+      'budget_mensili_custom_100',
+      'budget_mensili_custom_100_all',
+      'couple_transfer_month_overrides',
+      'forfait_tx_ids',
+    ].forEach((jk) => {
       if (Object.prototype.hasOwnProperty.call(payload, jk)) {
         const val = payload[jk];
         state.config[jk] = typeof val === 'string' ? val : JSON.stringify(val || {});
@@ -1076,9 +1087,6 @@ export async function resolveRefundMatch(settings, payload) {
       : [];
     const links = parseDemoJsonArr(state.config.rimborsi_links).filter((l) => String(l.refundId) !== refundId);
     if (status === 'verified') {
-      if (expenseIds.length === 0) {
-        throw new Error('Seleziona almeno una spesa da collegare al rimborso verificato.');
-      }
       links.push({ refundId, status: 'verified', expenseIds, updatedAt: new Date().toISOString() });
     } else if (status === 'ignored') {
       links.push({ refundId, status: 'ignored', expenseIds: [], updatedAt: new Date().toISOString() });

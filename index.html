@@ -224,6 +224,13 @@
               </button>
             </div>
           </div>
+          <div id="budgetCoupleScopeBar" class="budget-scope-bar" style="display:none;">
+            <span class="helper-text" style="margin:0;">Spese incluse nel budget coppia:</span>
+            <div class="segmented compact" role="group" aria-label="Includi o escludi spese personali nel budget coppia">
+              <button type="button" class="active" data-budget-couple-scope="couple">Solo coppia</button>
+              <button type="button" data-budget-couple-scope="all">Includi personali</button>
+            </div>
+          </div>
           <div id="budgetContent"></div>
         </div>
 
@@ -332,9 +339,17 @@
                     <button type="button" data-detail-subtab="top">Top spese</button>
                     <button type="button" data-detail-subtab="trend">Trend</button>
                   </div>
-                  <button type="button" id="clearDetailCatBtn" class="btn btn-secondary btn-sm" style="display:none;">✕ Tutte</button>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <button type="button" id="clearDetailCatBtn" class="btn btn-secondary btn-sm" style="display:none;">✕ Tutte</button>
+                    <button class="collapse-btn collapse-btn-sm" type="button" data-collapse="detailInspector" aria-expanded="true" aria-controls="detailInspectorBody" aria-label="Comprimi o espandi movimenti" title="Comprimi / Espandi movimenti">
+                      <svg class="collapse-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="6 9 12 15 18 9"></polyline>
+                      </svg>
+                    </button>
+                  </div>
                 </div>
 
+                <div id="detailInspectorBody" class="collapsible-body">
                 <div id="detailPanelTransactions" class="detail-subpanel">
                   <div class="detail-section-head">
                     <span id="detailInspectorTitle" class="detail-hint">Tutte le uscite nel periodo</span>
@@ -373,6 +388,7 @@
                   </div>
                   <p id="detailTrendMeta" class="detail-trend-meta"></p>
                   <div id="detailTrendChartEl" class="chart-box detail-trend-chart" aria-label="Grafico trend dettaglio conti"></div>
+                </div>
                 </div>
               </div>
             </div>
@@ -955,7 +971,31 @@
         <h2 id="budgetEditorTitle" class="modal-title">Gestisci Budget Mensili</h2>
         <button id="closeBudgetEditorBtn" class="icon-btn" type="button" aria-label="Chiudi">✕</button>
       </div>
+      <div class="segmented compact wrap-pills" id="budgetEditorModeToggle" role="group" aria-label="Profilo budget da modificare" style="margin-bottom:8px;">
+        <button type="button" class="active" data-budget-editor-mode="50">50% Mio</button>
+        <button type="button" data-budget-editor-mode="100">100% Coppia</button>
+        <button type="button" data-budget-editor-mode="100_all">100% + Personali</button>
+      </div>
       <p id="budgetEditorDesc" class="helper-text">I valori proposti derivano dalla media mensile storica dell'anno. Modifica qualsiasi categoria o lascia vuoto per usare la media automatica (0 = escludi dal monitoraggio).</p>
+      <div class="budget-total-bar">
+        <div class="budget-total-bar-top">
+          <div>
+            <div class="mini-stat-label">Somma budget mensile</div>
+            <div id="budgetEditorCurrentSum" class="mono" style="font-size:16px;font-weight:700;">—</div>
+          </div>
+          <div class="budget-total-input-wrap">
+            <input id="budgetEditorTotalInput" class="input input-sm mono" type="number" min="0" step="10" placeholder="Nuovo totale €" aria-label="Nuovo budget mensile totale" />
+            <button id="budgetEditorSpreadBtn" class="btn btn-secondary btn-sm" type="button">Spalma</button>
+          </div>
+        </div>
+        <div class="budget-total-bar-quick">
+          <button type="button" class="btn btn-secondary btn-sm" data-budget-scale="0.90">−10%</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-budget-scale="0.95">−5%</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-budget-scale="1.05">+5%</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-budget-scale="1.10">+10%</button>
+          <span id="budgetEditorSpreadHint" class="helper-text" style="margin:0;">Modifica il totale o usa ±% per spalmare su tutte le categorie</span>
+        </div>
+      </div>
       <div id="budgetEditorList" class="budget-editor-list"></div>
       <div class="btn-row" style="margin-top:6px;">
         <button id="saveBudgetEditorBtn" class="btn btn-primary" type="button" style="flex:1;">Salva budget personalizzati</button>
