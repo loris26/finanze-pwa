@@ -12,7 +12,7 @@
  *   USER_CARD_LAST4, PARTNER_CARD_LAST4, USER_NAME_MATCH, PARTNER_NAME_MATCH
  */
 
-const APP_VERSION = '2.9.0';
+const APP_VERSION = '3.0.0';
 const MAX_EXEC_MS = 230000; // Margine di sicurezza rispetto al limite di 6 min di Apps Script
 const GEMINI_CHUNK_SIZE = 60;
 const GEMINI_SEARCH_CHUNK_SIZE = 20;
@@ -510,6 +510,12 @@ function doPost(e) {
         return jsonResponse(runLockedMut(() => handleDeleteCategory(payload)));
       case 'resolveRefundMatch':
         return jsonResponse(runLockedMut(() => handleResolveRefundMatch(payload)));
+      case 'ingestNotification':
+        return jsonResponse(runLockedMut(() => handleIngestNotification(payload)));
+      case 'resolvePushTransaction':
+        return jsonResponse(runLockedMut(() => handleResolvePushTransaction(payload)));
+      case 'clearPushLog':
+        return jsonResponse(runLockedMut(() => handleClearPushLog()));
       case 'generateWeeklyReport':
         return jsonResponse(runLockedMut(() => handleGenerateWeeklyReport()));
       case 'generateMonthlyReport':
@@ -2055,6 +2061,13 @@ function handleSyncDrive() {
   } catch (_) {}
 
   if (newRows.length > 0) {
+    try {
+      const pushRec = reconcilePushWithOfficialRows(ss, newRows);
+      stats.pushReconciled = pushRec.reconciled;
+      stats.pushAmbiguous = pushRec.ambiguous;
+    } catch (pushErr) {
+      stats.warnings.push('Riconciliazione Push: ' + (pushErr && pushErr.message ? pushErr.message : String(pushErr)));
+    }
     newRows.sort((a, b) => a.Timestamp.localeCompare(b.Timestamp));
     const values = newRows.map(txToRow);
     txSheet.getRange(txSheet.getLastRow() + 1, 1, values.length, HEADERS.TX.length).setValues(values);
@@ -3725,6 +3738,485 @@ function handleResolveRefundMatch(payload) {
     refundId: refundId,
     status: status,
     dashboard: buildDashboardResponse(ss).dashboard,
+  };
+}
+
+// ===========================================================================
+// v3.0.0 — Acquisizione Transazioni da Notifiche Push Android & Riconciliazione
+// ===========================================================================
+
+const PUSH_NOISE_RE = /\b(otp|codice\s+di\s+verifica|verification\s+code|3ds|3d\s*secure|password\s+monouso|accedi\s+all['’]?app|accesso\s+rilevato|login\s+detected|promozion|offerta|sconto\s+esclusivo|invita\s+un\s+amico|refer\s+a\s+friend|aggiornamento\s+app|termini\s+e\s+condizioni|sicurezza|conferma\s+l['’]?accesso)\b/i;
+
+function getPushLog(configMap) {
+  try {
+    const arr = JSON.parse(String((configMap && configMap.notifiche_push_log) || '[]'));
+    return Array.isArray(arr) ? arr : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function appendPushLog(ss, entry) {
+  const cfgMap = readConfigMap(ss);
+  const log = getPushLog(cfgMap);
+  log.unshift(entry);
+  const trimmed = log.slice(0, 40);
+  setConfigValues(ss, { notifiche_push_log: JSON.stringify(trimmed) });
+  return trimmed;
+}
+
+function detectAccountFromPushPackage(appPackage, accountHint, title, text) {
+  const hint = String(accountHint || '').trim();
+  if (['BBVA', 'Webank', 'Revolut', 'PAC'].indexOf(hint) !== -1) return hint;
+  if (/trade\s*republic/i.test(hint)) return 'PAC';
+  const hay = [appPackage, title, text].map((x) => String(x || '')).join(' ').toLowerCase();
+  if (hay.indexOf('bbva') !== -1) return 'BBVA';
+  if (hay.indexOf('webank') !== -1 || hay.indexOf('it.bpm') !== -1 || hay.indexOf('bancobpm') !== -1) return 'Webank';
+  if (hay.indexOf('revolut') !== -1) return 'Revolut';
+  if (hay.indexOf('traderepublic') !== -1 || hay.indexOf('trade republic') !== -1) return 'PAC';
+  return '';
+}
+
+function extractPushAmount(rawText) {
+  const s = String(rawText || '').replace(/\u00a0/g, ' ');
+  const patterns = [
+    /(?:€|\bEUR)\s*([+-]?\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|[+-]?\d+(?:[.,]\d{1,2})?)/i,
+    /([+-]?\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|[+-]?\d+(?:[.,]\d{1,2})?)\s*(?:€|EUR\b)/i,
+  ];
+  for (let i = 0; i < patterns.length; i++) {
+    const m = s.match(patterns[i]);
+    if (m && m[1]) {
+      const val = parseNumberEU(m[1]);
+      if (isFinite(val) && Math.abs(val) > 0) {
+        return round2(val);
+      }
+    }
+  }
+  return 0;
+}
+
+function extractPushMerchant(title, text, account) {
+  const cleanText = String(text || '').replace(/\s+/g, ' ').trim();
+  const cleanTitle = String(title || '').replace(/\s+/g, ' ').trim();
+  const patterns = [
+    /(?:presso|da|a|su|in|at|to|from)\s+([A-Za-z0-9À-ÿ&'’.,\-\/ ]{2,60}?)(?:\s*(?:con\s+carta|con\s+la\s+carta|carta|card|saldo|balance|il\s+\d|\.|!|\(|$))/i,
+    /(?:pagamento|acquisto|spesa|paid|spent)\s+(?:di\s+)?(?:€|EUR)?\s*\d[\d.,]*\s*(?:€|EUR)?\s+(?:presso|da|a|su|at|in)\s+([A-Za-z0-9À-ÿ&'’.,\-\/ ]{2,60})/i,
+  ];
+  for (let i = 0; i < patterns.length; i++) {
+    const m = cleanText.match(patterns[i]);
+    if (m && m[1]) {
+      const cand = m[1].trim().replace(/[,.\-:;]+$/, '').trim();
+      if (cand.length >= 2 && !/^(euro|eur|carta|card|conto|account)$/i.test(cand)) {
+        return cand.slice(0, 80);
+      }
+    }
+  }
+  if (cleanTitle && !/^(bbva|webank|revolut|trade\s*republic|pagamento|notifica|avviso|nuovo movimento|transazione)$/i.test(cleanTitle)) {
+    return cleanTitle.slice(0, 80);
+  }
+  const stripped = cleanText
+    .replace(/(?:€|EUR)\s*[+-]?\d[\d.,]*/gi, '')
+    .replace(/[+-]?\d[\d.,]*\s*(?:€|EUR)/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return (stripped || ('Movimento ' + account)).slice(0, 80);
+}
+
+function parsePushNotificationText(payload, cfg) {
+  const appPackage = String((payload && payload.appPackage) || '').trim();
+  const title = String((payload && payload.title) || '').trim();
+  const text = String((payload && payload.text) || '').trim();
+  const subText = String((payload && payload.subText) || '').trim();
+  const combined = [title, text, subText].filter(Boolean).join(' · ').trim();
+  const account = detectAccountFromPushPackage(appPackage, payload && payload.account, title, text);
+
+  if (!account) {
+    return { ok: false, reason: 'unknown_account', message: 'App bancaria non riconosciuta.' };
+  }
+  if (!combined) {
+    return { ok: false, reason: 'empty', message: 'Testo notifica vuoto.' };
+  }
+  if (PUSH_NOISE_RE.test(combined) && !/(hai\s+speso|hai\s+pagato|pagamento\s+di|addebito\s+di|bonifico|paid|spent|ricevuto)/i.test(combined)) {
+    return { ok: false, reason: 'noise', account: account, message: 'Notifica non transazionale (OTP/promo/sicurezza) scartata.' };
+  }
+  if (/\b(rifiutat[oaie]|declined|fallit[oaie]|failed|annullat[oaie]|cancelled|canceled|non\s+riuscit[oa]|insufficient)\b/i.test(combined)) {
+    return { ok: false, reason: 'declined', account: account, message: 'Transazione rifiutata o annullata scartata.' };
+  }
+
+  let amountRaw = extractPushAmount(text) || extractPushAmount(title) || extractPushAmount(subText);
+  let absAmt = round2(Math.abs(amountRaw));
+  if (absAmt <= 0) {
+    return { ok: false, reason: 'no_amount', account: account, message: 'Nessun importo in € rilevato nella notifica.' };
+  }
+
+  const lower = combined.toLowerCase();
+  const isRefund = /\b(rimborso|refund|storno|cashback)\b/i.test(lower);
+  const isIncomeWord = /\b(hai\s+ricevuto|ricevut|accredito|accreditat|stipendio|bonifico\s+in\s+ingresso|bonifico\s+ricevuto|received|added\s+money|ricarica\s+ricevuta|interessi|interest|dividendo)\b/i.test(lower);
+  const isOutgoingWord = /\b(hai\s+speso|hai\s+pagato|pagamento|acquisto|addebito|prelievo|bonifico\s+inviato|hai\s+inviato|paid|spent|purchase|sent|withdrew|card\s+payment)\b/i.test(lower);
+  const isPacWord = account === 'PAC' && /\b(piano\s+di\s+accumulo|savings\s+plan|pac|ordine\s+eseguito|versamento|eseguito|investit)\b/i.test(lower);
+
+  let tipo = 'Uscita';
+  let signedAmt = -absAmt;
+  let categoria = 'Altro';
+  let fonte = 'Da_Categorizzare';
+  let contoDest = '';
+
+  if (isPacWord || (account === 'PAC' && !isIncomeWord)) {
+    tipo = 'Versamento_PAC';
+    signedAmt = absAmt;
+    categoria = 'Versamento PAC';
+    fonte = 'Regola_Push';
+    contoDest = 'PAC';
+  } else if (isRefund) {
+    tipo = 'Entrata_Rimborso';
+    signedAmt = absAmt;
+    categoria = 'Rimborsi';
+    fonte = 'Regola_Push';
+  } else if (isIncomeWord && !isOutgoingWord) {
+    const partnerRe = cfg && cfg.PARTNER_NAME_MATCH ? new RegExp(escapeRegexLiteral(cfg.PARTNER_NAME_MATCH), 'i') : null;
+    if (account === 'Revolut' && partnerRe && partnerRe.test(combined)) {
+      tipo = 'Entrata_Partner';
+      categoria = 'Versamento Partner';
+    } else {
+      tipo = 'Entrata';
+      categoria = /\b(stipendio|emolument|salary)\b/i.test(lower) ? 'Stipendio Base' : 'Extra (Interessi/Cashback)';
+    }
+    signedAmt = absAmt;
+    fonte = 'Regola_Push';
+  } else if (amountRaw > 0 && /^\s*\+/.test(text)) {
+    tipo = 'Entrata';
+    signedAmt = absAmt;
+    categoria = 'Extra (Interessi/Cashback)';
+    fonte = 'Regola_Push';
+  }
+
+  let isoDate = todayIso();
+  let isoTs = new Date().toISOString();
+  if (payload && payload.timestamp) {
+    const d = new Date(isFinite(Number(payload.timestamp)) ? Number(payload.timestamp) : String(payload.timestamp));
+    if (!isNaN(d.getTime())) {
+      isoDate = Utilities.formatDate(d, Session.getScriptTimeZone() || 'Europe/Rome', 'yyyy-MM-dd');
+      isoTs = d.toISOString();
+    }
+  }
+
+  const merchant = extractPushMerchant(title, text, account);
+  return {
+    ok: true,
+    parsed: {
+      Data: isoDate,
+      Timestamp: isoTs,
+      Conto: account,
+      Tipo: tipo,
+      Conto_Destinazione: contoDest,
+      Descrizione: merchant,
+      Dettaglio_Raw: ('[PUSH] ' + combined).slice(0, 260),
+      Importo_Lordo: signedAmt,
+      Costo: 0,
+      Importo_Netto: signedAmt,
+      Saldo_Dopo: null,
+      Categoria: categoria,
+      Fonte_Categoria: fonte,
+      Flag_Verifica: 'Push',
+    },
+  };
+}
+
+function handleIngestNotification(payload) {
+  const ss = getSpreadsheet();
+  const cfg = getScriptConfig();
+  const dryRun = Boolean(payload && payload.dryRun);
+  const notifKey = String((payload && payload.notificationKey) || '').trim();
+  const title = String((payload && payload.title) || '').trim();
+  const text = String((payload && payload.text) || '').trim();
+  const appPackage = String((payload && payload.appPackage) || '').trim();
+
+  const res = parsePushNotificationText(payload || {}, cfg);
+  if (!res.ok) {
+    if (!dryRun) {
+      appendPushLog(ss, {
+        at: new Date().toISOString(),
+        account: res.account || '',
+        appPackage: appPackage,
+        title: title.slice(0, 80),
+        text: text.slice(0, 140),
+        status: res.reason === 'noise' || res.reason === 'declined' ? 'ignored' : 'unparsed',
+        message: res.message,
+      });
+      SpreadsheetApp.flush();
+    }
+    return { ok: true, status: res.reason, skipped: true, dryRun: dryRun, message: res.message };
+  }
+
+  const tx = res.parsed;
+  const rules = readRules(ss);
+  if (tx.Tipo === 'Uscita') {
+    applyRulesToTransaction(tx, rules);
+  }
+
+  if (dryRun) {
+    return { ok: true, status: 'preview', dryRun: true, parsed: tx };
+  }
+
+  // Dedup Livello 1: Push vs Push (stessa notifica o doppia notifica entro ±15 min)
+  const existing = readTransactionsRaw(ss);
+  const txMs = new Date(tx.Timestamp).getTime() || Date.now();
+  const txAbs = round2(Math.abs(tx.Importo_Netto));
+  const txSign = tx.Importo_Netto >= 0 ? 1 : -1;
+  const txNorm = normalizeDesc(tx.Descrizione);
+
+  const dupPush = existing.find((e) => {
+    if (String(e.ID_Hash || '').indexOf('push_') !== 0) return false;
+    if (e.Conto !== tx.Conto) return false;
+    const eSign = e.Importo_Netto >= 0 ? 1 : -1;
+    if (eSign !== txSign) return false;
+    if (Math.abs(round2(Math.abs(e.Importo_Netto)) - txAbs) > 0.01) return false;
+    if (notifKey && String(e.Dettaglio_Raw || '').indexOf(notifKey) !== -1) return true;
+    const eMs = new Date(e.Timestamp).getTime();
+    if (isFinite(eMs) && Math.abs(txMs - eMs) <= 15 * 60 * 1000) return true;
+    if (e.Data === tx.Data && txNorm && normalizeDesc(e.Descrizione) === txNorm) return true;
+    return false;
+  });
+
+  if (dupPush) {
+    appendPushLog(ss, {
+      at: new Date().toISOString(),
+      account: tx.Conto,
+      appPackage: appPackage,
+      title: title.slice(0, 80),
+      text: text.slice(0, 140),
+      amount: tx.Importo_Netto,
+      status: 'duplicate',
+      message: 'Duplicato push scartato (già registrato).',
+    });
+    SpreadsheetApp.flush();
+    return { ok: true, status: 'duplicate', skipped: true, existingId: dupPush.ID_Hash, message: 'Notifica già registrata.' };
+  }
+
+  const hashSeed = ['PUSH', tx.Conto, tx.Timestamp, tx.Importo_Netto.toFixed(2), tx.Descrizione, notifKey].join('|');
+  tx.ID_Hash = 'push_' + sha256Hex(hashSeed).slice(0, 32);
+  if (notifKey) {
+    tx.Dettaglio_Raw = (tx.Dettaglio_Raw + ' | key:' + notifKey).slice(0, 280);
+  }
+
+  const txSheet = ss.getSheetByName(SHEET_NAMES.TX);
+  txSheet.appendRow(txToRow(tx));
+  appendPushLog(ss, {
+    at: new Date().toISOString(),
+    account: tx.Conto,
+    appPackage: appPackage,
+    title: title.slice(0, 80),
+    text: text.slice(0, 140),
+    amount: tx.Importo_Netto,
+    merchant: tx.Descrizione,
+    category: tx.Categoria,
+    txId: tx.ID_Hash,
+    status: 'imported',
+    message: 'Movimento provvisorio inserito.',
+  });
+  SpreadsheetApp.flush();
+
+  return {
+    ok: true,
+    status: 'imported',
+    transaction: tx,
+    dashboard: buildDashboardResponse(ss).dashboard,
+  };
+}
+
+function reconcilePushWithOfficialRows(ss, newRows) {
+  const txSheet = ss.getSheetByName(SHEET_NAMES.TX);
+  const rawExisting = readTransactionsRaw(ss);
+  const pushRows = rawExisting.filter((t) => String(t.ID_Hash || '').indexOf('push_') === 0);
+  if (pushRows.length === 0 || !newRows || newRows.length === 0) {
+    return { reconciled: 0, ambiguous: 0 };
+  }
+
+  const usedPushIds = {};
+  const rowsToDelete = [];
+  const ambiguousPushIds = {};
+  const cfgMap = readConfigMap(ss);
+  let forfaitIds = [];
+  try {
+    const parsed = JSON.parse(String(cfgMap.forfait_tx_ids || '[]'));
+    if (Array.isArray(parsed)) forfaitIds = parsed;
+  } catch (_) {}
+  let forfaitChanged = false;
+
+  newRows.forEach((off) => {
+    const offAbs = round2(Math.abs(off.Importo_Netto));
+    const offSign = off.Importo_Netto >= 0 ? 1 : -1;
+    const offMs = parseIsoToUtcMs(off.Data);
+    const offDescNorm = normalizeDesc(off.Descrizione);
+
+    const candidates = pushRows.filter((p) => {
+      if (usedPushIds[p.ID_Hash]) return false;
+      if (p.Conto !== off.Conto) return false;
+      const pSign = p.Importo_Netto >= 0 ? 1 : -1;
+      if (pSign !== offSign) return false;
+      const pAbs = round2(Math.abs(p.Importo_Netto));
+      const amtDiff = Math.abs(pAbs - offAbs);
+      const maxTol = off.Conto === 'Revolut' ? Math.max(0.05, offAbs * 0.03) : 0.05;
+      if (amtDiff > maxTol) return false;
+      const pMs = parseIsoToUtcMs(p.Data);
+      const dayDelta = Math.round((offMs - pMs) / 86400000); // positivo se contabile dopo notifica
+      return dayDelta >= -2 && dayDelta <= 5;
+    });
+
+    if (candidates.length === 0) return;
+
+    let best = null;
+    if (candidates.length === 1) {
+      best = candidates[0];
+    } else {
+      const exactMerch = candidates.filter((p) => {
+        const pn = normalizeDesc(p.Descrizione);
+        return pn && offDescNorm && (offDescNorm.indexOf(pn) !== -1 || pn.indexOf(offDescNorm) !== -1);
+      });
+      if (exactMerch.length === 1) {
+        best = exactMerch[0];
+      } else {
+        candidates.forEach((p) => { ambiguousPushIds[p.ID_Hash] = true; });
+        return;
+      }
+    }
+
+    usedPushIds[best.ID_Hash] = true;
+    rowsToDelete.push(best._row);
+
+    // Preserva la categoria manuale scelta dall'utente sulla notifica prima del sync!
+    if (best.Fonte_Categoria === 'Manuale' && best.Categoria) {
+      off.Categoria = best.Categoria;
+      off.Fonte_Categoria = 'Manuale';
+      off.Flag_Verifica = '';
+    }
+    const fIdx = forfaitIds.indexOf(best.ID_Hash);
+    if (fIdx !== -1) {
+      forfaitIds[fIdx] = off.ID_Hash;
+      forfaitChanged = true;
+    }
+  });
+
+  // Marca eventuali ambigui sul foglio
+  const ambIds = Object.keys(ambiguousPushIds).filter((id) => !usedPushIds[id]);
+  if (ambIds.length > 0) {
+    pushRows.forEach((p) => {
+      if (ambiguousPushIds[p.ID_Hash] && !usedPushIds[p.ID_Hash] && p._row) {
+        txSheet.getRange(p._row, 15).setValue('Push_Ambiguo');
+      }
+    });
+  }
+
+  // Elimina dal basso verso l'alto le righe push riconciliate
+  if (rowsToDelete.length > 0) {
+    rowsToDelete.sort((a, b) => b - a).forEach((rowNum) => {
+      if (rowNum >= 2) txSheet.deleteRow(rowNum);
+    });
+  }
+  if (forfaitChanged) {
+    setConfigValues(ss, { forfait_tx_ids: JSON.stringify(forfaitIds) });
+  }
+  return { reconciled: rowsToDelete.length, ambiguous: ambIds.length };
+}
+
+function handleResolvePushTransaction(payload) {
+  const ss = getSpreadsheet();
+  const idHash = String((payload && payload.idHash) || '').trim();
+  const action = String((payload && payload.action) || '').trim().toLowerCase();
+  if (!idHash || idHash.indexOf('push_') !== 0) {
+    throw new Error('ID movimento push non valido.');
+  }
+  if (['delete', 'promote'].indexOf(action) === -1) {
+    throw new Error('Azione push non valida.');
+  }
+
+  const txSheet = ss.getSheetByName(SHEET_NAMES.TX);
+  const raw = readTransactionsRaw(ss);
+  const target = raw.find((t) => t.ID_Hash === idHash);
+  if (!target) throw new Error('Movimento push non trovato.');
+
+  if (action === 'delete') {
+    txSheet.deleteRow(target._row);
+  } else if (action === 'promote') {
+    const newId = 'man_' + idHash.slice(5);
+    txSheet.getRange(target._row, 1).setValue(newId);
+    txSheet.getRange(target._row, 15).setValue('');
+  }
+  SpreadsheetApp.flush();
+  return {
+    ok: true,
+    idHash: idHash,
+    action: action,
+    dashboard: buildDashboardResponse(ss).dashboard,
+  };
+}
+
+function handleClearPushLog() {
+  const ss = getSpreadsheet();
+  setConfigValues(ss, { notifiche_push_log: '[]' });
+  SpreadsheetApp.flush();
+  return { ok: true, dashboard: buildDashboardResponse(ss).dashboard };
+}
+
+function computePushStatus(sortedAll, configMap) {
+  const lastOfficialByAccount = {};
+  const pushRows = [];
+  (sortedAll || []).forEach((t) => {
+    const isPush = String(t.ID_Hash || '').indexOf('push_') === 0;
+    if (isPush) {
+      pushRows.push(t);
+    } else if (t.Conto && t.Data) {
+      if (!lastOfficialByAccount[t.Conto] || t.Data > lastOfficialByAccount[t.Conto]) {
+        lastOfficialByAccount[t.Conto] = t.Data;
+      }
+    }
+  });
+
+  const byAccount = {
+    BBVA: { count: 0, delta: 0 },
+    Webank: { count: 0, delta: 0 },
+    Revolut: { count: 0, delta: 0 },
+    PAC: { count: 0, delta: 0 },
+  };
+  const pending = [];
+  const orphans = [];
+  const ambiguous = [];
+
+  pushRows.forEach((t) => {
+    const lastOff = lastOfficialByAccount[t.Conto] || '';
+    const isOrphan = Boolean(lastOff && t.Data && t.Data <= addDaysIso(lastOff, -3));
+    const isAmbiguous = String(t.Flag_Verifica || '') === 'Push_Ambiguo';
+    const item = {
+      id: t.ID_Hash,
+      date: t.Data,
+      timestamp: t.Timestamp,
+      account: t.Conto,
+      type: t.Tipo,
+      desc: t.Descrizione,
+      category: t.Categoria,
+      amount: round2(t.Importo_Netto),
+      isOrphan: isOrphan,
+      isAmbiguous: isAmbiguous,
+    };
+    pending.push(item);
+    if (isOrphan) orphans.push(item);
+    if (isAmbiguous) ambiguous.push(item);
+    if (byAccount[t.Conto]) {
+      byAccount[t.Conto].count += 1;
+      byAccount[t.Conto].delta = round2(byAccount[t.Conto].delta + (Number(t.Importo_Netto) || 0));
+    }
+  });
+
+  pending.sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)));
+  return {
+    totalPendingCount: pending.length,
+    orphanCount: orphans.length,
+    ambiguousCount: ambiguous.length,
+    pending: pending,
+    orphans: orphans,
+    ambiguous: ambiguous,
+    byAccount: byAccount,
+    log: getPushLog(configMap),
   };
 }
 
@@ -6208,7 +6700,10 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       if (t.Saldo_Dopo !== null && t.Saldo_Dopo !== undefined) webankTip = t.Saldo_Dopo;
       else webankTip = round2(webankTip + (Number(t.Importo_Netto) || 0));
     }
-    if (t.Conto === 'Revolut' && t.Saldo_Dopo !== null && t.Saldo_Dopo !== undefined) revTip = t.Saldo_Dopo;
+    if (t.Conto === 'Revolut') {
+      if (t.Saldo_Dopo !== null && t.Saldo_Dopo !== undefined) revTip = t.Saldo_Dopo;
+      else if (String(t.ID_Hash || '').indexOf('push_') === 0) revTip = round2(revTip + (Number(t.Importo_Netto) || 0));
+    }
     if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'Contanti') {
       // L'importo prelevato fisicamente in banconote è Importo_Lordo (al lordo di eventuali commissioni ATM)
       cashEvents.push({ Data: t.Data, Timestamp: t.Timestamp, _cashDelta: Math.abs(t.Importo_Lordo) });
@@ -6881,6 +7376,9 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     (t) => t.Flag_Verifica === 'Verifica' || t.Flag_Verifica === 'AI' || t.Fonte_Categoria === 'AI' || (t.Fonte_Categoria === 'Da_Categorizzare' && t.Importo_Netto < 0)
   ).length;
 
+  const pushStatus = computePushStatus(sortedAll, configMap);
+  silosBase.pushPending = pushStatus.byAccount;
+
   return {
     meta: {
       version: APP_VERSION,
@@ -6894,6 +7392,8 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       reviewCount: reviewCount,
       verificaOnlyCount: verificaOnlyCount,
       pendingRefundCount: refundMatching.pending.length,
+      pendingPushCount: pushStatus.totalPendingCount,
+      pushAttentionCount: pushStatus.orphanCount + pushStatus.ambiguousCount,
       forfaitInfo: forfaitInfo,
       counts: {
         pendingAI: pendingAICount,
@@ -6901,6 +7401,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
         ai: aiOnlyCount,
         review: reviewCount,
         pendingRefunds: refundMatching.pending.length,
+        pendingPush: pushStatus.totalPendingCount,
         total: sortedAll.length,
       },
       categorizationProgress: {
@@ -6914,6 +7415,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       lastSyncStats: lastSyncStats || null,
     },
     silosBase: silosBase,
+    pushStatus: pushStatus,
     views: views,
     currentMonthBudget: currentMonthBudget,
     currentMonthCoupleBalance: currentMonthCoupleBalance,

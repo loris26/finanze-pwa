@@ -1212,3 +1212,211 @@ export async function deleteCategory(settings, { name, reassignTo = 'Altro' } = 
 export async function deleteCustomCategory(settings, name) {
   return deleteCategory(settings, { name, reassignTo: 'Altro' });
 }
+
+const DEMO_PUSH_NOISE_RE = /\b(otp|codice\s+di\s+verifica|verification\s+code|3ds|3d\s*secure|password\s+monouso|accedi\s+all['’]?app|accesso\s+rilevato|login\s+detected|promozion|offerta|sconto\s+esclusivo|invita\s+un\s+amico|refer\s+a\s+friend|aggiornamento\s+app|termini\s+e\s+condizioni|sicurezza|conferma\s+l['’]?accesso)\b/i;
+
+function parseDemoNumberEU(raw) {
+  let s = String(raw || '').trim().replace(/\s/g, '');
+  if (!s) return 0;
+  if (s.includes(',') && s.includes('.')) {
+    if (s.lastIndexOf(',') > s.lastIndexOf('.')) s = s.replace(/\./g, '').replace(',', '.');
+    else s = s.replace(/,/g, '');
+  } else if (s.includes(',')) {
+    s = s.replace(',', '.');
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function parseDemoPushNotification(payload) {
+  const appPackage = String((payload && payload.appPackage) || '').trim();
+  const hint = String((payload && payload.account) || '').trim();
+  const title = String((payload && payload.title) || '').trim();
+  const text = String((payload && payload.text) || '').trim();
+  const combined = [title, text].filter(Boolean).join(' · ').trim();
+  const hay = [appPackage, hint, title, text].join(' ').toLowerCase();
+  let account = ['BBVA', 'Webank', 'Revolut', 'PAC'].includes(hint) ? hint : '';
+  if (!account) {
+    if (hay.includes('bbva')) account = 'BBVA';
+    else if (hay.includes('webank') || hay.includes('it.bpm') || hay.includes('bancobpm')) account = 'Webank';
+    else if (hay.includes('revolut')) account = 'Revolut';
+    else if (hay.includes('traderepublic') || hay.includes('trade republic')) account = 'PAC';
+  }
+  if (!account) return { ok: false, reason: 'unknown_account', message: 'App bancaria non riconosciuta.' };
+  if (!combined) return { ok: false, reason: 'empty', message: 'Testo notifica vuoto.' };
+  if (DEMO_PUSH_NOISE_RE.test(combined) && !/(hai\s+speso|hai\s+pagato|pagamento\s+di|addebito\s+di|bonifico|paid|spent|ricevuto)/i.test(combined)) {
+    return { ok: false, reason: 'noise', account, message: 'Notifica non transazionale (OTP/promo/sicurezza) scartata.' };
+  }
+  if (/\b(rifiutat[oaie]|declined|fallit[oaie]|failed|annullat[oaie]|cancelled|canceled|non\s+riuscit[oa]|insufficient)\b/i.test(combined)) {
+    return { ok: false, reason: 'declined', account, message: 'Transazione rifiutata o annullata scartata.' };
+  }
+  const m1 = combined.match(/(?:€|\bEUR)\s*([+-]?\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|[+-]?\d+(?:[.,]\d{1,2})?)/i)
+    || combined.match(/([+-]?\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|[+-]?\d+(?:[.,]\d{1,2})?)\s*(?:€|EUR\b)/i);
+  const absAmt = m1 ? Math.round(Math.abs(parseDemoNumberEU(m1[1])) * 100) / 100 : 0;
+  if (absAmt <= 0) return { ok: false, reason: 'no_amount', account, message: 'Nessun importo in € rilevato nella notifica.' };
+
+  const lower = combined.toLowerCase();
+  const isRefund = /\b(rimborso|refund|storno|cashback)\b/i.test(lower);
+  const isIncomeWord = /\b(hai\s+ricevuto|ricevut|accredito|accreditat|stipendio|bonifico\s+in\s+ingresso|bonifico\s+ricevuto|received|added\s+money|ricarica\s+ricevuta|interessi|interest|dividendo)\b/i.test(lower);
+  const isOutgoingWord = /\b(hai\s+speso|hai\s+pagato|pagamento|acquisto|addebito|prelievo|bonifico\s+inviato|hai\s+inviato|paid|spent|purchase|sent|withdrew|card\s+payment)\b/i.test(lower);
+  const isPacWord = account === 'PAC' && /\b(piano\s+di\s+accumulo|savings\s+plan|pac|ordine\s+eseguito|versamento|eseguito|investit)\b/i.test(lower);
+
+  let Tipo = 'Uscita';
+  let signedAmt = -absAmt;
+  let Categoria = 'Altro';
+  let Fonte_Categoria = 'Da_Categorizzare';
+  let Conto_Destinazione = '';
+  if (isPacWord || (account === 'PAC' && !isIncomeWord)) {
+    Tipo = 'Versamento_PAC';
+    signedAmt = absAmt;
+    Categoria = 'Versamento PAC';
+    Fonte_Categoria = 'Regola_Push';
+    Conto_Destinazione = 'PAC';
+  } else if (isRefund) {
+    Tipo = 'Entrata_Rimborso';
+    signedAmt = absAmt;
+    Categoria = 'Rimborsi';
+    Fonte_Categoria = 'Regola_Push';
+  } else if (isIncomeWord && !isOutgoingWord) {
+    Tipo = 'Entrata';
+    signedAmt = absAmt;
+    Categoria = /\b(stipendio|emolument|salary)\b/i.test(lower) ? 'Stipendio Base' : 'Extra (Interessi/Cashback)';
+    Fonte_Categoria = 'Regola_Push';
+  }
+
+  const merchMatch = text.match(/(?:presso|da|a|su|in|at|to|from)\s+([A-Za-z0-9À-ÿ&'’.,\-\/ ]{2,60}?)(?:\s*(?:con\s+carta|con\s+la\s+carta|carta|card|saldo|balance|il\s+\d|\.|!|\(|$))/i);
+  const merchant = (merchMatch && merchMatch[1] && merchMatch[1].trim().length >= 2)
+    ? merchMatch[1].trim().replace(/[,.\-:;]+$/, '').slice(0, 80)
+    : (title && !/^(bbva|webank|revolut|trade\s*republic|pagamento|notifica)$/i.test(title) ? title.slice(0, 80) : `Movimento ${account}`);
+
+  const nowIso = new Date().toISOString();
+  const dataIso = (payload && payload.dateIso) || nowIso.slice(0, 10);
+  return {
+    ok: true,
+    parsed: {
+      Data: dataIso,
+      Timestamp: `${dataIso}T${nowIso.slice(11, 19)}Z`,
+      Conto: account,
+      Tipo,
+      Conto_Destinazione,
+      Descrizione: merchant,
+      Dettaglio_Raw: `[PUSH] ${combined}`.slice(0, 260),
+      Importo_Lordo: signedAmt,
+      Costo: 0,
+      Importo_Netto: signedAmt,
+      Saldo_Dopo: null,
+      Categoria,
+      Fonte_Categoria,
+      Flag_Verifica: 'Push',
+    },
+  };
+}
+
+export async function ingestNotification(settings, payload) {
+  if (settings.mode !== 'live') {
+    const state = loadDemoState();
+    const dryRun = Boolean(payload && payload.dryRun);
+    const parsedRes = parseDemoPushNotification(payload || {});
+    if (!parsedRes.ok) {
+      if (!dryRun) {
+        const log = parseDemoJsonArr(state.config.notifiche_push_log);
+        log.unshift({
+          at: new Date().toISOString(),
+          account: parsedRes.account || '',
+          title: String((payload && payload.title) || '').slice(0, 80),
+          text: String((payload && payload.text) || '').slice(0, 140),
+          status: (parsedRes.reason === 'noise' || parsedRes.reason === 'declined') ? 'ignored' : 'unparsed',
+          message: parsedRes.message,
+        });
+        state.config.notifiche_push_log = JSON.stringify(log.slice(0, 40));
+        saveDemoState(state);
+      }
+      return { ok: true, status: parsedRes.reason, skipped: true, dryRun, message: parsedRes.message };
+    }
+    const tx = parsedRes.parsed;
+    // Applica regole demo
+    if (tx.Tipo === 'Uscita') {
+      const rule = (state.rules || []).find((r) => {
+        try { return new RegExp(r.pattern, 'i').test(tx.Descrizione); } catch (_) { return false; }
+      });
+      if (rule && rule.categoria) {
+        tx.Categoria = rule.categoria;
+        tx.Fonte_Categoria = 'Regola';
+      }
+    }
+    if (dryRun) {
+      return { ok: true, status: 'preview', dryRun: true, parsed: tx };
+    }
+    // Dedup Push vs Push
+    const dup = (state.transactions || []).find((e) => (
+      String(e.ID_Hash || '').startsWith('push_')
+      && e.Conto === tx.Conto
+      && Math.abs(Math.abs(e.Importo_Netto) - Math.abs(tx.Importo_Netto)) <= 0.01
+      && (e.Importo_Netto >= 0) === (tx.Importo_Netto >= 0)
+      && e.Data === tx.Data
+      && normalizeDesc(e.Descrizione) === normalizeDesc(tx.Descrizione)
+    ));
+    if (dup) {
+      const log = parseDemoJsonArr(state.config.notifiche_push_log);
+      log.unshift({
+        at: new Date().toISOString(),
+        account: tx.Conto,
+        title: String((payload && payload.title) || '').slice(0, 80),
+        text: String((payload && payload.text) || '').slice(0, 140),
+        amount: tx.Importo_Netto,
+        status: 'duplicate',
+        message: 'Duplicato push scartato (già registrato).',
+      });
+      state.config.notifiche_push_log = JSON.stringify(log.slice(0, 40));
+      saveDemoState(state);
+      return { ok: true, status: 'duplicate', skipped: true, message: 'Notifica già registrata.' };
+    }
+    tx.ID_Hash = `push_demo_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    state.transactions.push(tx);
+    const log = parseDemoJsonArr(state.config.notifiche_push_log);
+    log.unshift({
+      at: new Date().toISOString(),
+      account: tx.Conto,
+      title: String((payload && payload.title) || '').slice(0, 80),
+      text: String((payload && payload.text) || '').slice(0, 140),
+      amount: tx.Importo_Netto,
+      merchant: tx.Descrizione,
+      category: tx.Categoria,
+      txId: tx.ID_Hash,
+      status: 'imported',
+      message: 'Movimento provvisorio inserito.',
+    });
+    state.config.notifiche_push_log = JSON.stringify(log.slice(0, 40));
+    saveDemoState(state);
+    return { ok: true, status: 'imported', transaction: tx, dashboard: computeDashboardFromState(state, 'demo') };
+  }
+  return callBackendPost(settings, 'ingestNotification', payload);
+}
+
+export async function resolvePushTransaction(settings, { idHash, action } = {}) {
+  if (settings.mode !== 'live') {
+    const state = loadDemoState();
+    const idx = (state.transactions || []).findIndex((t) => t.ID_Hash === idHash);
+    if (idx === -1) throw new Error('Movimento push non trovato.');
+    if (action === 'delete') {
+      state.transactions.splice(idx, 1);
+    } else if (action === 'promote') {
+      state.transactions[idx].ID_Hash = `man_${String(idHash).slice(5)}`;
+      state.transactions[idx].Flag_Verifica = '';
+    }
+    saveDemoState(state);
+    return { ok: true, idHash, action, dashboard: computeDashboardFromState(state, 'demo') };
+  }
+  return callBackendPost(settings, 'resolvePushTransaction', { idHash, action });
+}
+
+export async function clearPushLog(settings) {
+  if (settings.mode !== 'live') {
+    const state = loadDemoState();
+    state.config.notifiche_push_log = '[]';
+    saveDemoState(state);
+    return { ok: true, dashboard: computeDashboardFromState(state, 'demo') };
+  }
+  return callBackendPost(settings, 'clearPushLog', {});
+}
+

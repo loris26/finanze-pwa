@@ -1453,7 +1453,10 @@ export function computeDashboardFromState(state, mode = 'demo') {
       if (t.Saldo_Dopo !== null && t.Saldo_Dopo !== undefined) webankTip = t.Saldo_Dopo;
       else webankTip = round2(webankTip + (Number(t.Importo_Netto) || 0));
     }
-    if (t.Conto === 'Revolut' && t.Saldo_Dopo !== null && t.Saldo_Dopo !== undefined) revTip = t.Saldo_Dopo;
+    if (t.Conto === 'Revolut') {
+      if (t.Saldo_Dopo !== null && t.Saldo_Dopo !== undefined) revTip = t.Saldo_Dopo;
+      else if (String(t.ID_Hash || '').startsWith('push_')) revTip = round2(revTip + (Number(t.Importo_Netto) || 0));
+    }
     if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'Contanti') {
       cashEvents.push({ Data: t.Data, Timestamp: t.Timestamp, _cashDelta: Math.abs(t.Importo_Lordo) });
     } else if (t.Conto === 'Contanti') {
@@ -2114,6 +2117,65 @@ export function computeDashboardFromState(state, mode = 'demo') {
     try { lastSyncStats = JSON.parse(configMap.ultimo_sync_stats); } catch (_) {}
   }
 
+  const pushLog = parseJsonArrayConfig(configMap.notifiche_push_log);
+  const lastOfficialByAccount = {};
+  const pushRows = [];
+  sortedAll.forEach((t) => {
+    const isPush = String(t.ID_Hash || '').startsWith('push_');
+    if (isPush) {
+      pushRows.push(t);
+    } else if (t.Conto && t.Data) {
+      if (!lastOfficialByAccount[t.Conto] || t.Data > lastOfficialByAccount[t.Conto]) {
+        lastOfficialByAccount[t.Conto] = t.Data;
+      }
+    }
+  });
+  const pushByAccount = {
+    BBVA: { count: 0, delta: 0 },
+    Webank: { count: 0, delta: 0 },
+    Revolut: { count: 0, delta: 0 },
+    PAC: { count: 0, delta: 0 },
+  };
+  const pushPending = [];
+  const pushOrphans = [];
+  const pushAmbiguous = [];
+  pushRows.forEach((t) => {
+    const lastOff = lastOfficialByAccount[t.Conto] || '';
+    const isOrphan = Boolean(lastOff && t.Data && t.Data <= addDaysIso(lastOff, -3));
+    const isAmbiguous = String(t.Flag_Verifica || '') === 'Push_Ambiguo';
+    const item = {
+      id: t.ID_Hash,
+      date: t.Data,
+      timestamp: t.Timestamp,
+      account: t.Conto,
+      type: t.Tipo,
+      desc: t.Descrizione,
+      category: t.Categoria,
+      amount: round2(t.Importo_Netto),
+      isOrphan,
+      isAmbiguous,
+    };
+    pushPending.push(item);
+    if (isOrphan) pushOrphans.push(item);
+    if (isAmbiguous) pushAmbiguous.push(item);
+    if (pushByAccount[t.Conto]) {
+      pushByAccount[t.Conto].count += 1;
+      pushByAccount[t.Conto].delta = round2(pushByAccount[t.Conto].delta + (Number(t.Importo_Netto) || 0));
+    }
+  });
+  pushPending.sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)));
+  const pushStatus = {
+    totalPendingCount: pushPending.length,
+    orphanCount: pushOrphans.length,
+    ambiguousCount: pushAmbiguous.length,
+    pending: pushPending,
+    orphans: pushOrphans,
+    ambiguous: pushAmbiguous,
+    byAccount: pushByAccount,
+    log: pushLog,
+  };
+  silosBase.pushPending = pushByAccount;
+
   return {
     meta: {
       version: REQUIRED_BACKEND_VERSION,
@@ -2125,6 +2187,8 @@ export function computeDashboardFromState(state, mode = 'demo') {
       totalTransactions: sortedAll.length,
       pendingAICount: pendingAI,
       pendingRefundCount: refundMatching.pending.length,
+      pendingPushCount: pushStatus.totalPendingCount,
+      pushAttentionCount: pushStatus.orphanCount + pushStatus.ambiguousCount,
       reviewCount,
       verificaOnlyCount,
       forfaitInfo,
@@ -2135,6 +2199,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
         review: reviewCount,
         total: sortedAll.length,
         pendingRefunds: refundMatching.pending.length,
+        pendingPush: pushStatus.totalPendingCount,
       },
       categorizationProgress: {
         totalExpenses: totalExpensesCount,
@@ -2147,6 +2212,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
       lastSyncStats,
     },
     silosBase,
+    pushStatus,
     views,
     currentMonthBudget,
     currentMonthCoupleBalance,

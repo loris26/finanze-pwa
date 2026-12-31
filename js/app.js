@@ -52,6 +52,9 @@ import {
   resetDemoState,
   resolveCategoryProposal,
   resolveRefundMatch,
+  ingestNotification,
+  resolvePushTransaction,
+  clearPushLog,
   saveConfigValues,
   saveFutureExpense,
   saveLiveDashboardCache,
@@ -704,6 +707,12 @@ function renderSilosView() {
       const retBadge = isPac && pacUsingRet
         ? `<span class="silo-return-badge${pacRetPct < 0 ? ' neg' : ''}">TR ${escapeHtml(formatPct(pacRetPct, { signed: true }))}</span>`
         : '';
+      const pushAccKey = k === 'bbva' ? 'BBVA' : (k === 'webank' ? 'Webank' : (k === 'revolut' ? 'Revolut' : (k === 'pac' ? 'PAC' : '')));
+      const pushInfo = pushAccKey && dash.silosBase && dash.silosBase.pushPending ? dash.silosBase.pushPending[pushAccKey] : null;
+      const pushDeltaVal = pushInfo ? (k === 'revolut' && state.ui.shareMode === '50' ? pushInfo.delta * 0.5 : pushInfo.delta) : 0;
+      const pushBadge = (pushInfo && pushInfo.count > 0)
+        ? `<span class="silo-return-badge" title="Include ${pushInfo.count} moviment${pushInfo.count === 1 ? 'o' : 'i'} da notifica push (${formatEur(pushDeltaVal, { signed: true })}) in attesa di estratto conto">⚡ ${pushInfo.count} push</span>`
+        : '';
       const pacAttrs = isPac
         ? ' data-silo-action="pac-return" role="button" tabindex="0" title="Tocca per impostare il rendimento Trade Republic"'
         : '';
@@ -718,7 +727,7 @@ function renderSilosView() {
             <div class="silo-name">${escapeHtml(meta.label)}</div>
             <div class="silo-sub">${escapeHtml(sub)}</div>
             <div class="silo-val money" style="color:var(--${k});">${escapeHtml(formatEur(val, { compact: Math.abs(val) >= 1000 }))}</div>
-            ${retBadge}
+            ${retBadge}${pushBadge}
           </div>
         </div>
       `;
@@ -1133,6 +1142,9 @@ function renderDetailSection() {
           ? `<span class="badge refund">Netto (rimb. ${moneySpan(e.partialRefund)})</span>`
           : '';
         const sliceBadge = isSlice ? '<span class="badge ai">Quota forfait 1/12</span>' : '';
+        const pushBadge = String(e.id || '').startsWith('push_')
+          ? '<span class="badge ai" title="Inserito da notifica push Android — verrà riconciliato al prossimo Sync">⚡ Push</span>'
+          : '';
         const forfaitBtn = (!e.isFee && !isSlice)
           ? `<button type="button" class="btn btn-secondary btn-sm" style="padding:2px 7px;font-size:10.5px;min-height:22px;" data-toggle-forfait-tx="${escapeHtml(e.id)}" title="${isManualForfait ? 'Rimuovi etichetta rettifica/forfait' : 'Etichetta come rettifica storica / forfait annuale'}">${isManualForfait ? '✓ Forfait' : 'Forfait'}</button>`
           : '';
@@ -1144,6 +1156,7 @@ function renderDetailSection() {
                 <span class="mono">${escapeHtml(formatDateIT(e.date))}</span>
                 <span class="badge">${escapeHtml(e.account)}</span>
                 ${e.isFee ? '<span class="badge">Commissione</span>' : ''}
+                ${pushBadge}
                 ${sliceBadge}
                 ${partialBadge}
                 ${forfaitBtn}
@@ -3318,6 +3331,218 @@ function renderRefundVerificationCard() {
   });
 }
 
+function renderPushNotificationsCard() {
+  const dash = state.dashboard;
+  const card = document.getElementById('pushNotificationsCard');
+  if (!dash || !card) return;
+  const ps = dash.pushStatus || { totalPendingCount: 0, orphanCount: 0, ambiguousCount: 0, pending: [], orphans: [], ambiguous: [], byAccount: {}, log: [] };
+  const pending = ps.pending || [];
+  const log = ps.log || [];
+  const apiUrl = (state.settings && state.settings.apiUrl) || DEFAULT_LIVE_API_URL;
+  const macroJson = JSON.stringify({
+    action: 'ingestNotification',
+    token: 'IL_TUO_APP_TOKEN',
+    appPackage: '[not_app_package]',
+    title: '[not_title]',
+    text: '[notification]',
+    notificationKey: '[not_key]',
+  }, null, 2);
+
+  const pendingHtml = pending.length === 0
+    ? '<p class="helper-text" style="margin:0;">Nessun movimento push in attesa di estratto conto. Quando riceverai notifiche dalle app bancarie appariranno qui e verranno sostituite automaticamente al prossimo Sync Drive.</p>'
+    : pending.map((p) => {
+      const warnBadge = p.isAmbiguous
+        ? '<span class="badge verifica">Match ambiguo</span>'
+        : (p.isOrphan ? '<span class="badge verifica">Orfano (&gt;3gg da CSV)</span>' : '<span class="badge ai">In attesa di CSV</span>');
+      return `
+        <div class="tx-row">
+          <div class="tx-main">
+            <div class="tx-desc">${escapeHtml(p.desc)}</div>
+            <div class="tx-meta">
+              <span class="mono">${escapeHtml(formatDateIT(p.date))}</span>
+              <span class="badge">${escapeHtml(p.account)}</span>
+              <span class="badge">${escapeHtml(p.category)}</span>
+              ${warnBadge}
+            </div>
+          </div>
+          <div class="detail-tx-right">
+            <div class="tx-amt ${p.amount >= 0 ? 'pos' : 'neg'}">${moneySpan(p.amount, { signed: true })}</div>
+            <div style="display:flex;gap:4px;">
+              <button type="button" class="btn btn-secondary btn-sm" data-push-action="promote" data-push-id="${escapeHtml(p.id)}" title="Conferma come movimento definitivo">✓</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-push-action="delete" data-push-id="${escapeHtml(p.id)}" title="Elimina movimento push">✕</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+  const logHtml = log.length === 0
+    ? '<p class="helper-text" style="margin:0;">Nessuna notifica ricevuta nel log.</p>'
+    : log.slice(0, 20).map((l) => {
+      const stCls = l.status === 'imported' ? 'manuale' : (l.status === 'duplicate' || l.status === 'ignored' ? '' : 'verifica');
+      return `
+        <div class="tx-row">
+          <div class="tx-main">
+            <div class="tx-desc">${escapeHtml(l.title || l.merchant || l.account || 'Notifica')}</div>
+            <div class="tx-meta">
+              <span class="mono">${escapeHtml(String(l.at || '').slice(0, 16).replace('T', ' '))}</span>
+              ${l.account ? `<span class="badge">${escapeHtml(l.account)}</span>` : ''}
+              <span class="badge ${stCls}">${escapeHtml(l.status || '')}</span>
+            </div>
+            <div class="helper-text" style="margin-top:2px;">${escapeHtml(l.text || l.message || '')}</div>
+          </div>
+          ${l.amount ? `<div class="tx-amt ${l.amount >= 0 ? 'pos' : 'neg'}">${moneySpan(l.amount, { signed: true })}</div>` : ''}
+        </div>
+      `;
+    }).join('');
+
+  const attBadge = (ps.orphanCount + ps.ambiguousCount) > 0
+    ? `<span class="badge verifica">${ps.orphanCount + ps.ambiguousCount} da verificare</span>`
+    : '';
+
+  card.innerHTML = `
+    <div class="card-header" style="margin-bottom:10px;">
+      <div>
+        <h3 class="card-title">Notifiche Push Android (${pending.length} in attesa di CSV) ${attBadge}</h3>
+        <p class="card-subtitle">Aggiornano subito spese, budget e saldi silos · sostituite senza duplicati al Sync Drive</p>
+      </div>
+    </div>
+    <div class="tx-list" style="margin-bottom:10px;">${pendingHtml}</div>
+
+    <details class="settings-details">
+      <summary>Simulatore Notifica (testa parser senza acquisti reali)</summary>
+      <div class="settings-details-body">
+        <div class="form-grid">
+          <div class="field">
+            <label for="pushSimAccount">App bancaria</label>
+            <select id="pushSimAccount" class="select">
+              <option value="BBVA">BBVA</option>
+              <option value="Webank">Webank</option>
+              <option value="Revolut">Revolut</option>
+              <option value="PAC">Trade Republic (PAC)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="pushSimTitle">Titolo notifica</label>
+            <input id="pushSimTitle" class="input" type="text" placeholder="es. Pagamento con carta" value="Pagamento con carta" />
+          </div>
+          <div class="field full">
+            <label for="pushSimText">Testo notifica</label>
+            <input id="pushSimText" class="input" type="text" placeholder="es. Hai pagato 18,50 € presso Esselunga" value="Hai pagato 18,50 € presso Esselunga" />
+          </div>
+        </div>
+        <div class="btn-row" style="margin-top:8px;">
+          <button id="pushSimPreviewBtn" class="btn btn-secondary btn-sm" type="button">Testa parser (anteprima)</button>
+          <button id="pushSimSendBtn" class="btn btn-primary btn-sm" type="button">Simula invio reale</button>
+        </div>
+        <div id="pushSimResult" class="helper-text" style="margin-top:8px;"></div>
+      </div>
+    </details>
+
+    <details class="settings-details" style="margin-top:8px;">
+      <summary>Guida Setup MacroDroid (Android)</summary>
+      <div class="settings-details-body">
+        <ol class="helper-text" style="margin:0 0 8px;padding-left:18px;line-height:1.55;">
+          <li>Installa <strong>MacroDroid</strong> su Android e concedi <em>Accesso alle notifiche</em> (disattiva ottimizzazione batteria per MacroDroid).</li>
+          <li>Crea una Macro → Trigger: <strong>Notifica ricevuta</strong> → seleziona le app <code>BBVA</code>, <code>Webank</code>, <code>Revolut</code>, <code>Trade Republic</code>.</li>
+          <li>Azione: <strong>Richiesta HTTP</strong> → Metodo <code>POST</code> · Content-Type <code>application/json</code> · URL:<br/><code class="mono" style="word-break:break-all;">${escapeHtml(apiUrl)}</code></li>
+          <li>Incolla il corpo JSON qui sotto sostituendo <code>IL_TUO_APP_TOKEN</code> col tuo App Token:</li>
+        </ol>
+        <pre class="mono" style="font-size:11px;padding:8px;border-radius:8px;background:var(--bg);border:1px solid var(--border);overflow-x:auto;margin:0 0 8px;">${escapeHtml(macroJson)}</pre>
+        <button id="copyMacroJsonBtn" class="btn btn-secondary btn-sm" type="button">Copia JSON MacroDroid</button>
+      </div>
+    </details>
+
+    <details class="settings-details" style="margin-top:8px;">
+      <summary>Log ultime notifiche (${log.length})</summary>
+      <div class="settings-details-body">
+        <div class="tx-list">${logHtml}</div>
+        ${log.length > 0 ? '<button id="clearPushLogBtn" class="btn btn-secondary btn-sm" type="button" style="margin-top:8px;">Svuota log</button>' : ''}
+      </div>
+    </details>
+  `;
+
+  card.querySelectorAll('[data-push-action]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const idHash = btn.dataset.pushId;
+      const action = btn.dataset.pushAction;
+      btn.disabled = true;
+      try {
+        const res = await resolvePushTransaction(state.settings, { idHash, action });
+        applyFreshDashboard(res.dashboard);
+        renderAll();
+        loadDetailAccountData();
+        showToast(action === 'delete' ? 'Movimento push eliminato.' : 'Movimento push confermato come definitivo.', 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+        btn.disabled = false;
+      }
+    });
+  });
+
+  const runSim = async (dryRun, btn) => {
+    const acc = document.getElementById('pushSimAccount')?.value || 'BBVA';
+    const title = document.getElementById('pushSimTitle')?.value || '';
+    const text = document.getElementById('pushSimText')?.value || '';
+    const outEl = document.getElementById('pushSimResult');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await ingestNotification(state.settings, {
+        account: acc,
+        title,
+        text,
+        dryRun,
+        timestamp: new Date().toISOString(),
+        dateIso: (dash.meta && dash.meta.lastDate) || todayIso(),
+      });
+      if (dryRun) {
+        if (res.parsed) {
+          const p = res.parsed;
+          if (outEl) {
+            outEl.innerHTML = `<strong>Anteprima:</strong> ${escapeHtml(p.Conto)} · ${escapeHtml(p.Tipo)} · <strong>${escapeHtml(formatEur(p.Importo_Netto, { signed: true }))}</strong> · «${escapeHtml(p.Descrizione)}» · Cat. <em>${escapeHtml(p.Categoria)}</em>`;
+          }
+        } else if (outEl) {
+          outEl.textContent = `Scartata (${res.status}): ${res.message || ''}`;
+        }
+      } else {
+        if (res.dashboard) {
+          applyFreshDashboard(res.dashboard);
+          renderAll();
+          loadDetailAccountData();
+        }
+        showToast(res.status === 'imported' ? 'Notifica simulata inserita! Controlla silos e movimenti.' : (res.message || `Stato: ${res.status}`), res.status === 'imported' ? 'success' : 'info');
+      }
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  document.getElementById('pushSimPreviewBtn')?.addEventListener('click', (e) => runSim(true, e.currentTarget));
+  document.getElementById('pushSimSendBtn')?.addEventListener('click', (e) => runSim(false, e.currentTarget));
+  document.getElementById('copyMacroJsonBtn')?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(macroJson);
+      showToast('Template JSON MacroDroid copiato negli appunti.', 'success');
+    } catch (_) {
+      showToast('Copia manuale: seleziona il blocco JSON sopra.', 'info');
+    }
+  });
+  document.getElementById('clearPushLogBtn')?.addEventListener('click', async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const res = await clearPushLog(state.settings);
+      applyFreshDashboard(res.dashboard);
+      renderPushNotificationsCard();
+      showToast('Log notifiche svuotato.', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+      e.currentTarget.disabled = false;
+    }
+  });
+}
+
 function renderSyncView() {
   const dash = state.dashboard;
   if (!dash) return;
@@ -3337,6 +3562,7 @@ function renderSyncView() {
   }
 
   renderAiProgressBar();
+  renderPushNotificationsCard();
   renderRefundVerificationCard();
   renderCategoryProposals();
   renderSyncStatsBox(dash.meta.lastSyncStats, document.getElementById('syncFeedbackBox'));
