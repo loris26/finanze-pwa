@@ -169,7 +169,7 @@ export function loadUiPrefs() {
     detailCategory: 'all',
     detailSubTab: 'transactions',
     detailTopLimit: 5,
-    detailTrendMode: 'spending',
+    detailTrendMode: 'both',
     detailTrendChartType: 'bar',
     detailTxSort: 'date',
     detailStartDate: '',

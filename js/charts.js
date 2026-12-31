@@ -473,6 +473,9 @@ export function renderDetailTrendChart(el, {
   chartType = 'bar',
   granularity = 'month',
   series = [],
+  incomeSeries = [],
+  spendingSeries = [],
+  spendingLabel = 'Spese',
   avgLine = 0,
   color = '#f87171',
   label = '',
@@ -484,11 +487,128 @@ export function renderDetailTrendChart(el, {
     el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline.</div>';
     return;
   }
+  const t = getChartTheme();
+
+  if (mode === 'both') {
+    const keySet = new Set();
+    const incMap = {};
+    const spMap = {};
+    (incomeSeries || []).forEach((p) => { keySet.add(p.key); incMap[p.key] = Number(p.value) || 0; });
+    (spendingSeries || []).forEach((p) => { keySet.add(p.key); spMap[p.key] = Number(p.value) || 0; });
+    const keys = Array.from(keySet).sort();
+    if (keys.length === 0) {
+      chart.clear();
+      return;
+    }
+    const years = new Set(keys.map((k) => String(k || '').slice(0, 4)));
+    const multiYear = years.size > 1;
+    const labels = keys.map((k) => trendBucketLabel(k, granularity, multiYear));
+    const incVals = keys.map((k) => incMap[k] || 0);
+    const spVals = keys.map((k) => spMap[k] || 0);
+    const spName = spendingLabel || 'Spese';
+
+    chart.setOption({
+      backgroundColor: 'transparent',
+      legend: {
+        top: 0,
+        left: 'center',
+        itemWidth: 12,
+        itemHeight: 8,
+        textStyle: { color: t.axisLabel, fontSize: 11, fontFamily: 'Plus Jakarta Sans, sans-serif' },
+        data: ['Entrate', spName],
+      },
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        backgroundColor: t.tooltipBg,
+        borderColor: t.tooltipBorder,
+        textStyle: { color: t.tooltipText, fontFamily: 'Plus Jakarta Sans, sans-serif', fontSize: 12 },
+        formatter: (params) => {
+          const idx = params && params[0] ? params[0].dataIndex : 0;
+          const rawKey = keys[idx] || '';
+          let periodLabel = params && params[0] ? params[0].axisValue : '';
+          if (granularity === 'day') periodLabel = formatDateIT(rawKey);
+          else if (granularity === 'week') periodLabel = `Settimana dal ${formatDateIT(rawKey)}`;
+          const inc = incVals[idx] || 0;
+          const sp = spVals[idx] || 0;
+          const net = inc - sp;
+          const netColor = net >= 0 ? '#34d399' : '#f87171';
+          const netSign = net > 0 ? '+' : '';
+          return `<div>
+            <div style="color:${t.tooltipSub};font-size:11px;margin-bottom:4px;">${escapeHtml(periodLabel)}</div>
+            <div style="display:flex;justify-content:space-between;gap:14px;"><span style="color:#34d399;">● Entrate</span><strong style="font-family:JetBrains Mono,monospace;">${escapeHtml(moneyExactLabel(inc, privacyMode))}</strong></div>
+            <div style="display:flex;justify-content:space-between;gap:14px;"><span style="color:#f87171;">● ${escapeHtml(spName)}</span><strong style="font-family:JetBrains Mono,monospace;">${escapeHtml(moneyExactLabel(sp, privacyMode))}</strong></div>
+            <div style="display:flex;justify-content:space-between;gap:14px;margin-top:4px;padding-top:4px;border-top:1px solid ${t.tooltipBorder};"><span>Netto</span><strong style="color:${netColor};font-family:JetBrains Mono,monospace;">${privacyMode ? '•••• €' : `${netSign}${escapeHtml(moneyExactLabel(net, false))}`}</strong></div>
+          </div>`;
+        },
+      },
+      grid: { top: 30, left: 8, right: 10, bottom: 24, containLabel: true },
+      xAxis: {
+        type: 'category',
+        data: labels,
+        boundaryGap: true,
+        axisLine: { lineStyle: { color: t.axisLine } },
+        axisTick: { show: false },
+        axisLabel: { color: t.axisLabel, fontSize: 10, hideOverlap: true },
+      },
+      yAxis: {
+        type: 'value',
+        splitLine: { lineStyle: { color: t.splitLine } },
+        axisLabel: {
+          color: t.yAxisLabel,
+          fontSize: 10,
+          formatter: (v) => (privacyMode ? '••' : `${Math.round(v)}€`),
+        },
+      },
+      series: [
+        {
+          name: 'Entrate',
+          type: 'bar',
+          data: incVals,
+          barMaxWidth: 18,
+          barGap: '14%',
+          itemStyle: { color: 'rgba(52, 211, 153, 0.48)', borderColor: '#34d399', borderWidth: 1, borderRadius: [4, 4, 0, 0] },
+          z: 2,
+        },
+        {
+          name: spName,
+          type: 'bar',
+          data: spVals,
+          barMaxWidth: 18,
+          itemStyle: { color: 'rgba(248, 113, 113, 0.48)', borderColor: '#f87171', borderWidth: 1, borderRadius: [4, 4, 0, 0] },
+          z: 2,
+        },
+        {
+          name: 'Entrate',
+          type: 'line',
+          data: incVals,
+          smooth: 0.3,
+          showSymbol: keys.length <= 24,
+          symbolSize: 5,
+          lineStyle: { width: 2.3, color: '#10b981' },
+          itemStyle: { color: '#10b981' },
+          z: 5,
+        },
+        {
+          name: spName,
+          type: 'line',
+          data: spVals,
+          smooth: 0.3,
+          showSymbol: keys.length <= 24,
+          symbolSize: 5,
+          lineStyle: { width: 2.3, color: '#ef4444' },
+          itemStyle: { color: '#ef4444' },
+          z: 6,
+        },
+      ],
+    }, true);
+    return;
+  }
+
   if (!series || series.length === 0) {
     chart.clear();
     return;
   }
-  const t = getChartTheme();
   const isBalance = mode === 'balance';
   const useLine = isBalance || chartType === 'line';
   const keys = series.map((p) => (isBalance ? p.date : p.key));

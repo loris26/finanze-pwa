@@ -794,8 +794,10 @@ function renderSilosView() {
     if (chartEl && state.ui.activeTab === 'panoramica') {
       requestAnimationFrame(() => {
         if (state.ui.categoryChartType === 'sankey') {
-          const allLinks = buildSpendingSankeyLinks(view);
-          const accFilter = state.ui.detailAccount || 'all';
+          const isCouple100 = state.ui.detailAccount === 'couple100';
+          const sankeyView = isCouple100 && dash.views && dash.views['100'] ? dash.views['100'] : view;
+          const allLinks = buildSpendingSankeyLinks(sankeyView);
+          const accFilter = isCouple100 ? 'Revolut' : (state.ui.detailAccount || 'all');
           const links = accFilter === 'all' ? allLinks : allLinks.filter((l) => l.source === accFilter);
           renderSpendingSankeyChart(chartEl, links, state.ui.privacyMode, (cat) => drillDownToCategory(cat, null, { scroll: false }));
         } else {
@@ -932,6 +934,7 @@ function renderDetailSection() {
 
   const det = state.detailResult;
   const range = resolveDetailDateRange();
+  const isCouple100 = state.ui.detailAccount === 'couple100';
   const activeCat = state.ui.detailCategory || 'all';
   const isCustomFilter = state.ui.detailPreset !== '12m' || activeCat !== 'all';
   const dot = document.getElementById('detailFilterDot');
@@ -939,7 +942,10 @@ function renderDetailSection() {
 
   const subEl = document.getElementById('detailRangeSubtitle');
   if (subEl) {
-    subEl.textContent = `Dal ${formatDateIT(range.startDate)} al ${formatDateIT(range.endDate)} (${state.ui.shareMode === '50' ? '50% Mio' : '100% Coppia'})`;
+    const scopeLabel = isCouple100
+      ? 'Spese Coppia 100% · Solo Revolut cointestato'
+      : (state.ui.shareMode === '50' ? '50% Mio: personali + metà Revolut' : '100% Coppia: personali + 100% Revolut');
+    subEl.textContent = `Dal ${formatDateIT(range.startDate)} al ${formatDateIT(range.endDate)} (${scopeLabel})`;
   }
 
   // Active chips strip
@@ -949,13 +955,16 @@ function renderDetailSection() {
       ? `${formatDateIT(range.startDate)} – ${formatDateIT(range.endDate)}`
       : (/^year:/.test(state.ui.detailPreset) ? `Anno ${state.ui.detailPreset.slice(5)}` : state.ui.detailPreset.toUpperCase());
     const refExclCnt = det && det.refundedExcludedCount ? det.refundedExcludedCount : 0;
+    const coupleChip = isCouple100
+      ? '<span class="active-chip accent">💑 Coppia 100% (Solo Revolut)</span>'
+      : '';
     const catChip = activeCat !== 'all'
       ? `<span class="active-chip accent">${escapeHtml(activeCat)} <button type="button" id="chipClearCatBtn" aria-label="Rimuovi filtro categoria">×</button></span>`
       : '';
     const refChip = refExclCnt > 0
       ? `<span class="active-chip refund">✓ ${refExclCnt} ${refExclCnt === 1 ? 'spesa rimborsata esclusa' : 'spese rimborsate escluse'}</span>`
       : '';
-    chipsEl.innerHTML = `<span class="active-chip">📅 ${escapeHtml(presetLabel)}</span>${catChip}${refChip}`;
+    chipsEl.innerHTML = `<span class="active-chip">📅 ${escapeHtml(presetLabel)}</span>${coupleChip}${catChip}${refChip}`;
     document.getElementById('chipClearCatBtn')?.addEventListener('click', () => {
       state.ui.detailCategory = 'all';
       saveUiPrefs(state.ui);
@@ -964,7 +973,10 @@ function renderDetailSection() {
   }
 
   // Fallback immediato alla vista precalcolata mentre carica
-  const fallbackAcc = view.accountDetails[state.ui.detailAccount] || view.accountDetails.all;
+  const coupleView = dash.views && dash.views['100'] ? dash.views['100'] : view;
+  const fallbackAcc = isCouple100
+    ? (coupleView.accountDetails.Revolut || view.accountDetails.all)
+    : (view.accountDetails[state.ui.detailAccount] || view.accountDetails.all);
   const perAcc = det ? det.perAccountNet : {
     BBVA: { gross: view.accountDetails.BBVA.expenses, refunds: view.accountDetails.BBVA.refunds || 0, net: view.accountDetails.BBVA.netExpenses || view.accountDetails.BBVA.expenses, count: view.accountDetails.BBVA.txCount },
     Webank: view.accountDetails.Webank
@@ -1001,24 +1013,24 @@ function renderDetailSection() {
 
   const detSummary = document.getElementById('detailAccountSummary');
   if (detSummary) {
-    const netNote = refunds > 0
-      ? `<div class="kpi-note">Lordi ${moneySpan(grossExpenses)} − Rimb. non verif. ${moneySpan(refunds)}</div>`
-      : '';
+    const netNote = isCouple100
+      ? `<div class="kpi-note">50% a testa: <strong>${moneySpan(netExpenses / 2)}</strong>${refunds > 0 ? ` · Lordi ${moneySpan(grossExpenses)}` : ''}</div>`
+      : (refunds > 0 ? `<div class="kpi-note">Lordi ${moneySpan(grossExpenses)} − Rimb. non verif. ${moneySpan(refunds)}</div>` : '');
     detSummary.innerHTML = `
       <div class="mini-stat" title="Media giornaliera della liquidità presente sul conto nel periodo selezionato">
-        <div class="mini-stat-label">Saldo medio nel periodo</div>
+        <div class="mini-stat-label">${isCouple100 ? 'Saldo medio Revolut (100%)' : 'Saldo medio nel periodo'}</div>
         <div class="mini-stat-val">${moneySpan(avgBalance)}</div>
         <div class="kpi-note">Giacenza media giornaliera</div>
       </div>
       <div class="mini-stat" title="Totale delle uscite reali nel periodo, al netto di eventuali rimborsi">
-        <div class="mini-stat-label">Totale spese</div>
+        <div class="mini-stat-label">${isCouple100 ? 'Spese coppia (100%)' : 'Totale spese'}</div>
         <div class="mini-stat-val" style="color:var(--expense);">${moneySpan(netExpenses)}</div>
         ${netNote || '<div class="kpi-note">Al netto di rimborsi e giroconti</div>'}
       </div>
       <div class="mini-stat">
-        <div class="mini-stat-label">N. spese</div>
+        <div class="mini-stat-label">${isCouple100 ? 'N. spese coppia' : 'N. spese'}</div>
         <div class="mini-stat-val mono">${escapeHtml(String(txCount))}</div>
-        <div class="kpi-note">${state.ui.detailAccount === 'all' ? 'Tutti i conti' : escapeHtml(state.ui.detailAccount)}</div>
+        <div class="kpi-note">${isCouple100 ? 'Solo Revolut cointestato' : (state.ui.detailAccount === 'all' ? 'Tutti i conti' : escapeHtml(state.ui.detailAccount))}</div>
       </div>
     `;
   }
@@ -1175,14 +1187,15 @@ async function loadDetailAccountData() {
   if (!state.dashboard) return;
   const range = resolveDetailDateRange();
   const seq = ++state.detailSeq;
+  const isCouple100 = state.ui.detailAccount === 'couple100';
   state.detailLoading = true;
   renderDetailSection();
   try {
     const res = await fetchAccountDetail(state.settings, {
       startDate: range.startDate,
       endDate: range.endDate,
-      account: state.ui.detailAccount || 'all',
-      shareMode: state.ui.shareMode || '50',
+      account: isCouple100 ? 'Revolut' : (state.ui.detailAccount || 'all'),
+      shareMode: isCouple100 ? '100' : (state.ui.shareMode || '50'),
       category: state.ui.detailCategory || 'all',
     });
     if (seq !== state.detailSeq) return;
@@ -1205,18 +1218,18 @@ async function loadDetailAccountData() {
   }
 }
 
-const DETAIL_ACCOUNT_HEX = { all: '#a78bfa', BBVA: '#38bdf8', Webank: '#818cf8', Revolut: '#2dd4bf', Contanti: '#34d399' };
+const DETAIL_ACCOUNT_HEX = { all: '#a78bfa', couple100: '#2dd4bf', BBVA: '#38bdf8', Webank: '#818cf8', Revolut: '#2dd4bf', Contanti: '#34d399' };
 const GRANULARITY_LABEL = { day: 'giornaliero', week: 'settimanale', month: 'mensile' };
 const GRANULARITY_UNIT = { day: 'giorno', week: 'settimana', month: 'mese' };
 
 function renderDetailTrendChartSection(det) {
-  const mode = ['spending', 'income', 'balance'].includes(state.ui.detailTrendMode) ? state.ui.detailTrendMode : 'spending';
+  const mode = ['both', 'spending', 'income', 'balance'].includes(state.ui.detailTrendMode) ? state.ui.detailTrendMode : 'both';
   const chartType = state.ui.detailTrendChartType === 'line' ? 'line' : 'bar';
   document.querySelectorAll('[data-detail-trend]').forEach((b) => {
     b.classList.toggle('active', b.dataset.detailTrend === mode);
   });
   const typeToggle = document.getElementById('detailTrendTypeToggle');
-  if (typeToggle) typeToggle.style.display = mode === 'balance' ? 'none' : 'inline-flex';
+  if (typeToggle) typeToggle.style.display = (mode === 'balance' || mode === 'both') ? 'none' : 'inline-flex';
   document.querySelectorAll('[data-detail-trend-type]').forEach((b) => {
     b.classList.toggle('active', b.dataset.detailTrendType === chartType);
   });
@@ -1237,9 +1250,39 @@ function renderDetailTrendChartSection(det) {
   const tr = det.trends;
   const gran = tr.granularity || 'month';
   const cat = det.category && det.category !== 'all' ? det.category : 'all';
-  const accLbl = det.account === 'all' ? 'tutti i conti' : det.account;
+  const isCouple100 = state.ui.detailAccount === 'couple100';
+  const accLbl = isCouple100 ? 'Coppia 100% (Revolut)' : (det.account === 'all' ? 'tutti i conti' : det.account);
   const privacy = Boolean(state.ui.privacyMode);
   const eur = (v) => (privacy ? '•••• €' : formatEur(v));
+
+  if (mode === 'both') {
+    const incomeSeries = Array.isArray(tr.income) ? tr.income : [];
+    const spendingSeries = cat !== 'all' ? (tr.spendingCategory || []) : (tr.spendingOverall || []);
+    const totIn = incomeSeries.reduce((s, p) => s + (Number(p.value) || 0), 0);
+    const totOut = spendingSeries.reduce((s, p) => s + (Number(p.value) || 0), 0);
+    const nBuckets = Math.max(incomeSeries.length, spendingSeries.length, 1);
+    const net = totIn - totOut;
+    const unit = GRANULARITY_UNIT[gran] || gran;
+    const spLabel = cat !== 'all' ? `Spese «${cat}»` : 'Spese';
+    const hasData = incomeSeries.length > 0 || spendingSeries.length > 0;
+    if (metaEl) {
+      metaEl.textContent = hasData
+        ? `Entrate ${eur(totIn)} (media ${eur(totIn / nBuckets)}/${unit}) vs ${spLabel} ${eur(totOut)} (media ${eur(totOut / nBuckets)}/${unit}) · Netto ${privacy ? '••' : formatEur(net, { signed: true })} · ${accLbl}`
+        : 'Nessun dato nel periodo selezionato.';
+    }
+    requestAnimationFrame(() => {
+      renderDetailTrendChart(el, {
+        mode: 'both',
+        granularity: gran,
+        incomeSeries,
+        spendingSeries,
+        spendingLabel: cat !== 'all' ? cat : 'Spese',
+        privacyMode: privacy,
+      });
+    });
+    return;
+  }
+
   let series = [];
   let color = '#f87171';
   let label = '';
@@ -1248,7 +1291,7 @@ function renderDetailTrendChartSection(det) {
 
   if (mode === 'balance') {
     series = Array.isArray(tr.balance) ? tr.balance : [];
-    color = DETAIL_ACCOUNT_HEX[det.account] || DETAIL_ACCOUNT_HEX.all;
+    color = DETAIL_ACCOUNT_HEX[state.ui.detailAccount] || DETAIL_ACCOUNT_HEX[det.account] || DETAIL_ACCOUNT_HEX.all;
     label = 'Saldo';
     avgLine = Number(det.avgBalance) || 0;
     if (series.length > 0) {
@@ -1256,7 +1299,7 @@ function renderDetailTrendChartSection(det) {
       const last = series[series.length - 1].value;
       const vals = series.map((p) => p.value);
       const delta = last - first;
-      metaTxt = `Saldo ${accLbl === 'tutti i conti' ? 'liquido (BBVA + Webank + Revolut + Contanti)' : accLbl}: ${eur(first)} → ${eur(last)} (${privacy ? '••' : formatEur(delta, { signed: true })}) · Min ${eur(Math.min(...vals))} · Max ${eur(Math.max(...vals))} · Media ponderata ${eur(avgLine)}`;
+      metaTxt = `Saldo ${accLbl === 'tutti i conti' ? 'liquido (BBVA + Webank + Revolut + Contanti)' : accLbl}: ${eur(first)} → ${eur(last)} (${privacy ? '••' : formatEur(delta, { signed: true })}) · Min ${eur(Math.min(...vals))} · Max ${eur(Math.max(...vals))} · Media ${eur(avgLine)}`;
     }
   } else {
     const isIncome = mode === 'income';
@@ -1269,8 +1312,8 @@ function renderDetailTrendChartSection(det) {
     const total = series.reduce((s, p) => s + (Number(p.value) || 0), 0);
     avgLine = series.length > 0 ? total / series.length : 0;
     const subject = isIncome
-      ? `Entrate${state.ui.shareMode === '100' && (det.account === 'all' || det.account === 'Revolut') ? ' (incl. partner)' : ''}`
-      : (cat !== 'all' ? `Spese «${cat}»` : 'Spese lorde totali');
+      ? `Entrate${(state.ui.shareMode === '100' || isCouple100) && (det.account === 'all' || det.account === 'Revolut') ? ' (incl. partner)' : ''}`
+      : (cat !== 'all' ? `Spese «${cat}»` : 'Spese totali');
     metaTxt = `${subject} · ${accLbl} · trend ${GRANULARITY_LABEL[gran] || gran}: totale ${eur(total)} · media ${eur(avgLine)}/${GRANULARITY_UNIT[gran] || gran}`;
   }
 
@@ -1593,7 +1636,7 @@ function renderCurrentMonthBudgetCard() {
       const cat = row.dataset.budgetCat;
       const monthStart = `${budget.month}-01`;
       state.ui.detailCategory = cat;
-      state.ui.detailAccount = budget.coupleOnly ? 'Revolut' : 'all';
+      state.ui.detailAccount = budget.coupleOnly ? 'couple100' : 'all';
       state.ui.detailPreset = 'custom';
       state.ui.detailStartDate = monthStart;
       state.ui.detailEndDate = budget.referenceDate || todayIso();
