@@ -146,11 +146,13 @@ function activeAllCategories() {
   return [...activeOutCategories(), ...CATEGORIES_IN, ...CATEGORIES_INTERNAL];
 }
 
-function currentView() {
+function currentView(shareOverride = null) {
   if (!state.dashboard) return null;
-  const share = state.ui.shareMode === '100' ? '100' : '50';
-  const period = state.dashboard.views[share][state.ui.period] ? state.ui.period : '12m';
-  return state.dashboard.views[share][period];
+  const share = shareOverride || (state.ui.shareMode === '100' ? '100' : '50');
+  const byShare = state.dashboard.views && state.dashboard.views[share];
+  if (!byShare) return null;
+  const period = byShare[state.ui.period] ? state.ui.period : '12m';
+  return byShare[period];
 }
 
 function registerServiceWorker() {
@@ -795,7 +797,7 @@ function renderSilosView() {
       requestAnimationFrame(() => {
         if (state.ui.categoryChartType === 'sankey') {
           const isCouple100 = state.ui.detailAccount === 'couple100';
-          const sankeyView = isCouple100 && dash.views && dash.views['100'] ? dash.views['100'] : view;
+          const sankeyView = (isCouple100 && currentView('100')) || view;
           const allLinks = buildSpendingSankeyLinks(sankeyView);
           const accFilter = isCouple100 ? 'Revolut' : (state.ui.detailAccount || 'all');
           const links = accFilter === 'all' ? allLinks : allLinks.filter((l) => l.source === accFilter);
@@ -973,9 +975,9 @@ function renderDetailSection() {
   }
 
   // Fallback immediato alla vista precalcolata mentre carica
-  const coupleView = dash.views && dash.views['100'] ? dash.views['100'] : view;
+  const coupleView = currentView('100') || view;
   const fallbackAcc = isCouple100
-    ? (coupleView.accountDetails.Revolut || view.accountDetails.all)
+    ? ((coupleView.accountDetails && coupleView.accountDetails.Revolut) || view.accountDetails.all)
     : (view.accountDetails[state.ui.detailAccount] || view.accountDetails.all);
   const perAcc = det ? det.perAccountNet : {
     BBVA: { gross: view.accountDetails.BBVA.expenses, refunds: view.accountDetails.BBVA.refunds || 0, net: view.accountDetails.BBVA.netExpenses || view.accountDetails.BBVA.expenses, count: view.accountDetails.BBVA.txCount },
@@ -1635,6 +1637,7 @@ function renderCurrentMonthBudgetCard() {
     const activate = () => {
       const cat = row.dataset.budgetCat;
       const monthStart = `${budget.month}-01`;
+      state.ui.exploreMode = 'spending';
       state.ui.detailCategory = cat;
       state.ui.detailAccount = budget.coupleOnly ? 'couple100' : 'all';
       state.ui.detailPreset = 'custom';
@@ -1645,6 +1648,7 @@ function renderCurrentMonthBudgetCard() {
       if (isSectionCollapsed('detailConti')) setSectionCollapsed('detailConti', false);
       if (isSectionCollapsed('detailInspector')) setSectionCollapsed('detailInspector', false);
       state.scrollToDetailTx = true;
+      renderSilosView();
       loadDetailAccountData();
     };
     row.addEventListener('click', activate);
@@ -1843,7 +1847,7 @@ function renderCoupleBalanceCard() {
 function getCustomBudgetMapForMode(mode) {
   const cfg = (state.dashboard && state.dashboard.config) || {};
   if (mode === '100') return cfg.budget_mensili_custom_100 || {};
-  if (mode === '100_all') return cfg.budget_mensili_custom_100_all || cfg.budget_mensili_custom_100 || {};
+  if (mode === '100_all') return cfg.budget_mensili_custom_100_all || {};
   return cfg.budget_mensili_custom_50 || cfg.budget_mensili_custom || {};
 }
 

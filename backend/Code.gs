@@ -5456,12 +5456,11 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
   const pacePct = round2((dayOfMonth / daysInMonth) * 100);
 
   const has50 = configMap && Object.prototype.hasOwnProperty.call(configMap, 'budget_mensili_custom_50') && String(configMap.budget_mensili_custom_50 || '').trim() !== '';
-  const has100All = configMap && Object.prototype.hasOwnProperty.call(configMap, 'budget_mensili_custom_100_all') && String(configMap.budget_mensili_custom_100_all || '').trim() !== '';
   const customBudgets = mode === '50'
     ? parseJsonObjectConfig(has50 ? configMap.budget_mensili_custom_50 : (configMap && configMap.budget_mensili_custom))
     : (coupleOnly
       ? parseJsonObjectConfig(configMap && configMap.budget_mensili_custom_100)
-      : parseJsonObjectConfig(has100All ? configMap.budget_mensili_custom_100_all : (configMap && configMap.budget_mensili_custom_100)));
+      : parseJsonObjectConfig(configMap && configMap.budget_mensili_custom_100_all));
   const estByCat = {};
   (categoryEstimates || []).forEach((e) => {
     const key = normalizeDesc(e.category || e.titolo);
@@ -6953,11 +6952,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
           : configMap.budget_mensili_custom
       ),
       budget_mensili_custom_100: parseJsonObjectConfig(configMap.budget_mensili_custom_100),
-      budget_mensili_custom_100_all: parseJsonObjectConfig(
-        (Object.prototype.hasOwnProperty.call(configMap, 'budget_mensili_custom_100_all') && String(configMap.budget_mensili_custom_100_all || '').trim() !== '')
-          ? configMap.budget_mensili_custom_100_all
-          : configMap.budget_mensili_custom_100
-      ),
+      budget_mensili_custom_100_all: parseJsonObjectConfig(configMap.budget_mensili_custom_100_all),
       budget_100_include_personal: String(configMap.budget_100_include_personal || '').toLowerCase() === 'true',
       couple_transfer_month_overrides: parseJsonObjectConfig(configMap.couple_transfer_month_overrides),
     },
