@@ -464,14 +464,21 @@ function doGet() {
 
 function doPost(e) {
   try {
-    if (!e || !e.postData || !e.postData.contents) {
+    let body = null;
+    if (e && e.postData && e.postData.contents) {
+      try {
+        body = JSON.parse(e.postData.contents);
+      } catch (err) {
+        if (e.parameter && e.parameter.action) {
+          body = e.parameter;
+        } else {
+          return jsonResponse({ ok: false, error: 'JSON non valido.' });
+        }
+      }
+    } else if (e && e.parameter && e.parameter.action) {
+      body = e.parameter;
+    } else {
       return jsonResponse({ ok: false, error: 'Payload mancante.' });
-    }
-    let body;
-    try {
-      body = JSON.parse(e.postData.contents);
-    } catch (err) {
-      return jsonResponse({ ok: false, error: 'JSON non valido.' });
     }
 
     const cfg = getScriptConfig();
@@ -483,7 +490,9 @@ function doPost(e) {
     }
 
     const action = String(body.action || '').trim();
-    const payload = body.payload || {};
+    const payload = (body.payload && typeof body.payload === 'object')
+      ? body.payload
+      : (action === 'ingestNotification' ? body : {});
 
     const runLockedMut = (fn) => withScriptLock(() => {
       invalidateDashboardCache();

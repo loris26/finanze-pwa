@@ -3342,10 +3342,12 @@ function renderPushNotificationsCard() {
   const macroJson = JSON.stringify({
     action: 'ingestNotification',
     token: 'IL_TUO_APP_TOKEN',
-    appPackage: '[not_app_package]',
-    title: '[not_title]',
-    text: '[notification]',
-    notificationKey: '[not_key]',
+    payload: {
+      appPackage: '[not_app_package]',
+      title: '[not_title]',
+      text: '[notification]',
+      notificationKey: '[not_key]',
+    },
   }, null, 2);
 
   const pendingHtml = pending.length === 0
