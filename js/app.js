@@ -1146,7 +1146,7 @@ function renderDetailSection() {
           ? '<span class="badge ai" title="Inserito da notifica push Android — verrà riconciliato al prossimo Sync">⚡ Push</span>'
           : '';
         const forfaitBtn = (!e.isFee && !isSlice)
-          ? `<button type="button" class="btn btn-secondary btn-sm" style="padding:2px 7px;font-size:10.5px;min-height:22px;" data-toggle-forfait-tx="${escapeHtml(e.id)}" title="${isManualForfait ? 'Rimuovi etichetta rettifica/forfait' : 'Etichetta come rettifica storica / forfait annuale'}">${isManualForfait ? '✓ Forfait' : 'Forfait'}</button>`
+          ? `<button type="button" class="forfait-row-btn${isManualForfait ? ' active' : ''}" data-toggle-forfait-tx="${escapeHtml(e.id)}" title="${isManualForfait ? 'Rimuovi etichetta rettifica/forfait' : 'Aggiungi a rettifiche / forfait annuali'}">${isManualForfait ? '✓ Forfait' : '+ Forfait'}</button>`
           : '';
         return `
           <div class="tx-row">

@@ -3291,3 +3291,35 @@ body.privacy-mode .money {
   flex-wrap: wrap;
 }
 
+.forfait-row-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--text-muted);
+  background: transparent;
+  border: 1px dashed var(--border);
+  opacity: 0.55;
+  cursor: pointer;
+  transition: opacity 140ms ease, color 140ms ease, border-color 140ms ease, background 140ms ease;
+}
+
+.forfait-row-btn:hover {
+  opacity: 1;
+  color: var(--text);
+  border-color: var(--text-secondary);
+  background: var(--surface-soft);
+}
+
+.forfait-row-btn.active {
+  opacity: 1;
+  font-weight: 600;
+  color: var(--revolut);
+  border: 1px solid var(--revolut);
+  background: var(--surface-soft);
+}
+
+
