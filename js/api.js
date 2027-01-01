@@ -1244,21 +1244,22 @@ function parseDemoPushNotification(payload) {
   }
   if (!account) return { ok: false, reason: 'unknown_account', message: 'App bancaria non riconosciuta.' };
   if (!combined) return { ok: false, reason: 'empty', message: 'Testo notifica vuoto.' };
-  if (DEMO_PUSH_NOISE_RE.test(combined) && !/(hai\s+speso|hai\s+pagato|pagamento\s+di|addebito\s+di|bonifico|paid|spent|ricevuto)/i.test(combined)) {
+  if (DEMO_PUSH_NOISE_RE.test(combined) && !/(hai\s+speso|ha\s+speso|spesa\s+di|hai\s+pagato|ha\s+pagato|pagamento\s+di|addebito\s+di|bonifico|paid|spent|ricevuto)/i.test(combined)) {
     return { ok: false, reason: 'noise', account, message: 'Notifica non transazionale (OTP/promo/sicurezza) scartata.' };
   }
   if (/\b(rifiutat[oaie]|declined|fallit[oaie]|failed|annullat[oaie]|cancelled|canceled|non\s+riuscit[oa]|insufficient)\b/i.test(combined)) {
     return { ok: false, reason: 'declined', account, message: 'Transazione rifiutata o annullata scartata.' };
   }
-  const m1 = combined.match(/(?:€|\bEUR)\s*([+-]?\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|[+-]?\d+(?:[.,]\d{1,2})?)/i)
-    || combined.match(/([+-]?\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|[+-]?\d+(?:[.,]\d{1,2})?)\s*(?:€|EUR\b)/i);
+  const cleanForAmt = combined.replace(/(?:saldo(?:\s+del\s+pocket|\s+disponibile)?|balance)[^\r\n]*/gi, ' ');
+  const m1 = cleanForAmt.match(/(?:€|\bEUR)\s*([+-]?\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|[+-]?\d+(?:[.,]\d{1,2})?)/i)
+    || cleanForAmt.match(/([+-]?\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|[+-]?\d+(?:[.,]\d{1,2})?)\s*(?:€|EUR\b)/i);
   const absAmt = m1 ? Math.round(Math.abs(parseDemoNumberEU(m1[1])) * 100) / 100 : 0;
   if (absAmt <= 0) return { ok: false, reason: 'no_amount', account, message: 'Nessun importo in € rilevato nella notifica.' };
 
   const lower = combined.toLowerCase();
   const isRefund = /\b(rimborso|refund|storno|cashback)\b/i.test(lower);
-  const isIncomeWord = /\b(hai\s+ricevuto|ricevut|accredito|accreditat|stipendio|bonifico\s+in\s+ingresso|bonifico\s+ricevuto|received|added\s+money|ricarica\s+ricevuta|interessi|interest|dividendo)\b/i.test(lower);
-  const isOutgoingWord = /\b(hai\s+speso|hai\s+pagato|pagamento|acquisto|addebito|prelievo|bonifico\s+inviato|hai\s+inviato|paid|spent|purchase|sent|withdrew|card\s+payment)\b/i.test(lower);
+  const isIncomeWord = /\b(hai\s+ricevuto|ha\s+ricevuto|ricevut[oaie]|accredito|accreditat[oa]|stipendio|bonifico\s+in\s+ingresso|bonifico\s+ricevuto|received|added\s+money|ha\s+aggiunto|ricarica\s+ricevuta|interessi|interest|dividendo)\b/i.test(lower);
+  const isOutgoingWord = /\b(hai\s+speso|ha\s+speso|spesa\s+di|hai\s+pagato|ha\s+pagato|pagamento|acquisto|addebito|prelievo|bonifico\s+inviato|hai\s+inviato|paid|spent|purchase|sent|withdrew|card\s+payment)\b/i.test(lower);
   const isPacWord = account === 'PAC' && /\b(piano\s+di\s+accumulo|savings\s+plan|pac|ordine\s+eseguito|versamento|eseguito|investit)\b/i.test(lower);
 
   let Tipo = 'Uscita';
@@ -1284,10 +1285,14 @@ function parseDemoPushNotification(payload) {
     Fonte_Categoria = 'Regola_Push';
   }
 
-  const merchMatch = text.match(/(?:presso|da|a|su|in|at|to|from)\s+([A-Za-z0-9À-ÿ&'’.,\-\/ ]{2,60}?)(?:\s*(?:con\s+carta|con\s+la\s+carta|carta|card|saldo|balance|il\s+\d|\.|!|\(|$))/i);
-  const merchant = (merchMatch && merchMatch[1] && merchMatch[1].trim().length >= 2)
-    ? merchMatch[1].trim().replace(/[,.\-:;]+$/, '').slice(0, 80)
-    : (title && !/^(bbva|webank|revolut|trade\s*republic|pagamento|notifica)$/i.test(title) ? title.slice(0, 80) : `Movimento ${account}`);
+  const jointMatch = title.match(/^(?:conto\s+cointestato|joint\s+account)\s*[·•\-:|]\s*(.+)$/i);
+  const cleanTextForMerch = text.replace(/(?:saldo(?:\s+del\s+pocket|\s+disponibile)?|balance)[^\r\n]*/gi, ' ');
+  const merchMatch = cleanTextForMerch.match(/(?:presso|da|a|su|in|at|to|from)\s+([A-Za-z0-9À-ÿ&'’.,\-\/ ]{2,60}?)(?:\s*(?:con\s+carta|con\s+la\s+carta|carta|card|saldo|balance|il\s+\d|\.|!|\(|$))/i);
+  const merchant = (jointMatch && jointMatch[1] && jointMatch[1].trim().length >= 2)
+    ? jointMatch[1].trim().slice(0, 80)
+    : ((merchMatch && merchMatch[1] && merchMatch[1].trim().length >= 2)
+      ? merchMatch[1].trim().replace(/[,.\-:;]+$/, '').slice(0, 80)
+      : (title && !/^(bbva|webank|revolut|trade\s*republic|conto\s+cointestato|joint\s+account|pagamento|notifica)$/i.test(title) ? title.slice(0, 80) : `Movimento ${account}`));
 
   const nowIso = new Date().toISOString();
   const dataIso = (payload && payload.dateIso) || nowIso.slice(0, 10);

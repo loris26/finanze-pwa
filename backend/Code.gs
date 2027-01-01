@@ -466,13 +466,20 @@ function doPost(e) {
   try {
     let body = null;
     if (e && e.postData && e.postData.contents) {
+      const rawBody = String(e.postData.contents);
       try {
-        body = JSON.parse(e.postData.contents);
+        body = JSON.parse(rawBody);
       } catch (err) {
-        if (e.parameter && e.parameter.action) {
-          body = e.parameter;
-        } else {
-          return jsonResponse({ ok: false, error: 'JSON non valido.' });
+        try {
+          // MacroDroid può inserire a-capo reali dentro [notification]: li normalizziamo in spazio
+          const sanitized = rawBody.replace(/[\r\n\t]+/g, ' ');
+          body = JSON.parse(sanitized);
+        } catch (err2) {
+          if (e.parameter && e.parameter.action) {
+            body = e.parameter;
+          } else {
+            return jsonResponse({ ok: false, error: 'JSON non valido.' });
+          }
         }
       }
     } else if (e && e.parameter && e.parameter.action) {
@@ -3787,7 +3794,11 @@ function detectAccountFromPushPackage(appPackage, accountHint, title, text) {
 }
 
 function extractPushAmount(rawText) {
-  const s = String(rawText || '').replace(/\u00a0/g, ' ');
+  // Rimuove eventuale riga finale "Saldo del Pocket EUR: ..." / "Balance: ..." per non confondere saldo e importo
+  const s = String(rawText || '')
+    .replace(/\u00a0/g, ' ')
+    .replace(/(?:saldo(?:\s+del\s+pocket|\s+disponibile)?|balance)[^\r\n]*/gi, ' ')
+    .trim();
   const patterns = [
     /(?:€|\bEUR)\s*([+-]?\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|[+-]?\d+(?:[.,]\d{1,2})?)/i,
     /([+-]?\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|[+-]?\d+(?:[.,]\d{1,2})?)\s*(?:€|EUR\b)/i,
@@ -3805,8 +3816,16 @@ function extractPushAmount(rawText) {
 }
 
 function extractPushMerchant(title, text, account) {
-  const cleanText = String(text || '').replace(/\s+/g, ' ').trim();
+  const cleanText = String(text || '')
+    .replace(/(?:saldo(?:\s+del\s+pocket|\s+disponibile)?|balance)[^\r\n]*/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   const cleanTitle = String(title || '').replace(/\s+/g, ' ').trim();
+  // Revolut conto cointestato: "Conto cointestato · Esercente" / "Joint account · Merchant"
+  const jointMatch = cleanTitle.match(/^(?:conto\s+cointestato|joint\s+account)\s*[·•\-:|]\s*(.+)$/i);
+  if (jointMatch && jointMatch[1] && jointMatch[1].trim().length >= 2) {
+    return jointMatch[1].trim().slice(0, 80);
+  }
   const patterns = [
     /(?:presso|da|a|su|in|at|to|from)\s+([A-Za-z0-9À-ÿ&'’.,\-\/ ]{2,60}?)(?:\s*(?:con\s+carta|con\s+la\s+carta|carta|card|saldo|balance|il\s+\d|\.|!|\(|$))/i,
     /(?:pagamento|acquisto|spesa|paid|spent)\s+(?:di\s+)?(?:€|EUR)?\s*\d[\d.,]*\s*(?:€|EUR)?\s+(?:presso|da|a|su|at|in)\s+([A-Za-z0-9À-ÿ&'’.,\-\/ ]{2,60})/i,
@@ -3820,7 +3839,7 @@ function extractPushMerchant(title, text, account) {
       }
     }
   }
-  if (cleanTitle && !/^(bbva|webank|revolut|trade\s*republic|pagamento|notifica|avviso|nuovo movimento|transazione)$/i.test(cleanTitle)) {
+  if (cleanTitle && !/^(bbva|webank|revolut|trade\s*republic|conto\s+cointestato|joint\s+account|pagamento|notifica|avviso|nuovo movimento|transazione)$/i.test(cleanTitle)) {
     return cleanTitle.slice(0, 80);
   }
   const stripped = cleanText
@@ -3845,7 +3864,7 @@ function parsePushNotificationText(payload, cfg) {
   if (!combined) {
     return { ok: false, reason: 'empty', message: 'Testo notifica vuoto.' };
   }
-  if (PUSH_NOISE_RE.test(combined) && !/(hai\s+speso|hai\s+pagato|pagamento\s+di|addebito\s+di|bonifico|paid|spent|ricevuto)/i.test(combined)) {
+  if (PUSH_NOISE_RE.test(combined) && !/(hai\s+speso|ha\s+speso|spesa\s+di|hai\s+pagato|ha\s+pagato|pagamento\s+di|addebito\s+di|bonifico|paid|spent|ricevuto)/i.test(combined)) {
     return { ok: false, reason: 'noise', account: account, message: 'Notifica non transazionale (OTP/promo/sicurezza) scartata.' };
   }
   if (/\b(rifiutat[oaie]|declined|fallit[oaie]|failed|annullat[oaie]|cancelled|canceled|non\s+riuscit[oa]|insufficient)\b/i.test(combined)) {
@@ -3860,8 +3879,8 @@ function parsePushNotificationText(payload, cfg) {
 
   const lower = combined.toLowerCase();
   const isRefund = /\b(rimborso|refund|storno|cashback)\b/i.test(lower);
-  const isIncomeWord = /\b(hai\s+ricevuto|ricevut|accredito|accreditat|stipendio|bonifico\s+in\s+ingresso|bonifico\s+ricevuto|received|added\s+money|ricarica\s+ricevuta|interessi|interest|dividendo)\b/i.test(lower);
-  const isOutgoingWord = /\b(hai\s+speso|hai\s+pagato|pagamento|acquisto|addebito|prelievo|bonifico\s+inviato|hai\s+inviato|paid|spent|purchase|sent|withdrew|card\s+payment)\b/i.test(lower);
+  const isIncomeWord = /\b(hai\s+ricevuto|ha\s+ricevuto|ricevut[oaie]|accredito|accreditat[oa]|stipendio|bonifico\s+in\s+ingresso|bonifico\s+ricevuto|received|added\s+money|ha\s+aggiunto|ricarica\s+ricevuta|interessi|interest|dividendo)\b/i.test(lower);
+  const isOutgoingWord = /\b(hai\s+speso|ha\s+speso|spesa\s+di|hai\s+pagato|ha\s+pagato|pagamento|acquisto|addebito|prelievo|bonifico\s+inviato|hai\s+inviato|paid|spent|purchase|sent|withdrew|card\s+payment)\b/i.test(lower);
   const isPacWord = account === 'PAC' && /\b(piano\s+di\s+accumulo|savings\s+plan|pac|ordine\s+eseguito|versamento|eseguito|investit)\b/i.test(lower);
 
   let tipo = 'Uscita';
