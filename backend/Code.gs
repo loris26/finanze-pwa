@@ -3901,7 +3901,10 @@ function parsePushNotificationText(payload, cfg) {
     categoria = 'Rimborsi';
     fonte = 'Regola_Push';
   } else if (isIncomeWord && !isOutgoingWord) {
-    const partnerRe = cfg && cfg.PARTNER_NAME_MATCH ? new RegExp(escapeRegexLiteral(cfg.PARTNER_NAME_MATCH), 'i') : null;
+    const partnerMatchClean = cfg && cfg.PARTNER_NAME_MATCH
+      ? String(cfg.PARTNER_NAME_MATCH).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      : '';
+    const partnerRe = partnerMatchClean ? new RegExp(partnerMatchClean, 'i') : null;
     if (account === 'Revolut' && partnerRe && partnerRe.test(combined)) {
       tipo = 'Entrata_Partner';
       categoria = 'Versamento Partner';
@@ -3979,7 +3982,11 @@ function handleIngestNotification(payload) {
   const tx = res.parsed;
   const rules = readRules(ss);
   if (tx.Tipo === 'Uscita') {
-    applyRulesToTransaction(tx, rules);
+    const matchedRule = findRuleMatch(tx.Descrizione, rules);
+    if (matchedRule) {
+      applyRuleOverride(tx, matchedRule);
+      tx.Flag_Verifica = 'Push';
+    }
   }
 
   if (dryRun) {
