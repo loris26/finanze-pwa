@@ -174,20 +174,64 @@ const DEFAULT_RULES = [
 // 1. Configurazione e Sicurezza
 // ---------------------------------------------------------------------------
 
-function getScriptConfig() {
-  const props = PropertiesService.getScriptProperties();
-  return {
-    APP_TOKEN: (props.getProperty('APP_TOKEN') || '').trim(),
-    DRIVE_FOLDER_ID: (props.getProperty('DRIVE_FOLDER_ID') || '').trim(),
-    GEMINI_API_KEY: (props.getProperty('GEMINI_API_KEY') || '').trim(),
-    GEMINI_MODEL: (props.getProperty('GEMINI_MODEL') || 'gemini-2.5-flash').trim(),
-    USER_CARD_LAST4: (props.getProperty('USER_CARD_LAST4') || '').trim(),
-    PARTNER_CARD_LAST4: (props.getProperty('PARTNER_CARD_LAST4') || '').trim(),
-    USER_NAME_MATCH: (props.getProperty('USER_NAME_MATCH') || '').trim(),
-    PARTNER_NAME_MATCH: (props.getProperty('PARTNER_NAME_MATCH') || '').trim(),
-    RENT_MATCH: (props.getProperty('RENT_MATCH') || '').trim(),
-    GEMINI_ENABLE_SEARCH: (props.getProperty('GEMINI_ENABLE_SEARCH') || 'true').trim().toLowerCase() !== 'false',
+let _reqCache = null;
+
+function resetReqCache() {
+  _reqCache = {
+    scriptCfg: null,
+    txRaw: null,
+    tx: null,
+    rules: null,
+    future: null,
+    reports: null,
+    configMap: null,
+    configRows: null,
   };
+}
+
+function clearReqCache() {
+  _reqCache = null;
+}
+
+function invalidateReqCache(key) {
+  if (!_reqCache) return;
+  if (!key || key === 'all') {
+    resetReqCache();
+    return;
+  }
+  if (key === 'tx') {
+    _reqCache.txRaw = null;
+    _reqCache.tx = null;
+  } else if (key === 'config') {
+    _reqCache.configMap = null;
+    _reqCache.configRows = null;
+  } else {
+    _reqCache[key] = null;
+  }
+}
+
+function getScriptConfig() {
+  if (_reqCache && _reqCache.scriptCfg) return _reqCache.scriptCfg;
+  const props = PropertiesService.getScriptProperties();
+  const all = (props && typeof props.getProperties === 'function') ? (props.getProperties() || {}) : null;
+  const getP = (k, defVal) => {
+    const v = all ? all[k] : props.getProperty(k);
+    return (v === null || v === undefined ? (defVal || '') : String(v)).trim();
+  };
+  const cfg = {
+    APP_TOKEN: getP('APP_TOKEN', ''),
+    DRIVE_FOLDER_ID: getP('DRIVE_FOLDER_ID', ''),
+    GEMINI_API_KEY: getP('GEMINI_API_KEY', ''),
+    GEMINI_MODEL: getP('GEMINI_MODEL', 'gemini-2.5-flash') || 'gemini-2.5-flash',
+    USER_CARD_LAST4: getP('USER_CARD_LAST4', ''),
+    PARTNER_CARD_LAST4: getP('PARTNER_CARD_LAST4', ''),
+    USER_NAME_MATCH: getP('USER_NAME_MATCH', ''),
+    PARTNER_NAME_MATCH: getP('PARTNER_NAME_MATCH', ''),
+    RENT_MATCH: getP('RENT_MATCH', ''),
+    GEMINI_ENABLE_SEARCH: (getP('GEMINI_ENABLE_SEARCH', 'true') || 'true').toLowerCase() !== 'false',
+  };
+  if (_reqCache) _reqCache.scriptCfg = cfg;
+  return cfg;
 }
 
 function getCustomCategories(configMap) {
@@ -304,7 +348,9 @@ function recordTokenUsage(ss, source, usageMeta) {
   return current;
 }
 
-const DASH_CACHE_PREFIX = 'finanze_dash_v27_';
+const DASH_CACHE_PREFIX = 'finanze_dash_v28_';
+const DET_CACHE_PREFIX = 'finanze_det_v28_';
+const DASH_REV_KEY = 'finanze_dash_rev_v28';
 const DASH_CACHE_CHUNK_SIZE = 85000;
 const DASH_CACHE_TTL_SEC = 1800;
 
@@ -323,7 +369,76 @@ function withScriptLock(fn, waitMs) {
   }
 }
 
-function getCachedDashboard() {
+function getDashCacheRev() {
+  try {
+    if (typeof CacheService === 'undefined' || !CacheService.getScriptCache) return '0';
+    const cache = CacheService.getScriptCache();
+    let rev = cache.get(DASH_REV_KEY);
+    if (!rev) {
+      rev = String(Date.now());
+      cache.put(DASH_REV_KEY, rev, 21600);
+    }
+    return rev;
+  } catch (_) {
+    return '0';
+  }
+}
+
+function compactDashboardPayload(dashboard) {
+  if (!dashboard || !dashboard.views) return dashboard;
+  const sharedByMode = {};
+  const compactViews = {};
+  ['50', '100'].forEach((mode) => {
+    const modeViews = dashboard.views[mode];
+    if (!modeViews) return;
+    const sample = modeViews['12m'] || modeViews['all'] || modeViews['3m'] || modeViews['6m'];
+    if (sample) {
+      sharedByMode[mode] = {
+        alerts: sample.alerts,
+        weeklyComparison: sample.weeklyComparison,
+        categoryTrends: sample.categoryTrends,
+      };
+    }
+    compactViews[mode] = {};
+    Object.keys(modeViews).forEach((pk) => {
+      const v = modeViews[pk];
+      if (!v) return;
+      const copy = {};
+      Object.keys(v).forEach((k) => {
+        if (k === 'alerts' || k === 'weeklyComparison' || k === 'categoryTrends') return;
+        copy[k] = v[k];
+      });
+      compactViews[mode][pk] = copy;
+    });
+  });
+  const out = {};
+  Object.keys(dashboard).forEach((k) => {
+    out[k] = k === 'views' ? compactViews : dashboard[k];
+  });
+  out._sharedByMode = sharedByMode;
+  return out;
+}
+
+function hydrateCompactDashboard(dashboard) {
+  if (!dashboard || !dashboard._sharedByMode || !dashboard.views) return dashboard;
+  const shared = dashboard._sharedByMode;
+  ['50', '100'].forEach((mode) => {
+    const modeViews = dashboard.views[mode];
+    const s = shared[mode];
+    if (!modeViews || !s) return;
+    Object.keys(modeViews).forEach((pk) => {
+      const v = modeViews[pk];
+      if (!v) return;
+      if (v.alerts === undefined) v.alerts = s.alerts;
+      if (v.weeklyComparison === undefined) v.weeklyComparison = s.weeklyComparison;
+      if (v.categoryTrends === undefined) v.categoryTrends = s.categoryTrends;
+    });
+  });
+  delete dashboard._sharedByMode;
+  return dashboard;
+}
+
+function getCachedDashboard(keepCompact) {
   try {
     if (typeof CacheService === 'undefined' || !CacheService.getScriptCache) return null;
     const cache = CacheService.getScriptCache();
@@ -341,7 +456,8 @@ function getCachedDashboard() {
       if (typeof part !== 'string') return null;
       combined += part;
     }
-    return JSON.parse(combined);
+    const parsed = JSON.parse(combined);
+    return keepCompact ? parsed : hydrateCompactDashboard(parsed);
   } catch (_) {
     return null;
   }
@@ -350,7 +466,8 @@ function getCachedDashboard() {
 function putCachedDashboard(dashboard) {
   try {
     if (typeof CacheService === 'undefined' || !CacheService.getScriptCache || !dashboard) return;
-    const json = JSON.stringify(dashboard);
+    const compact = compactDashboardPayload(dashboard);
+    const json = JSON.stringify(compact);
     if (!json || json.length > 680000) return;
     const cache = CacheService.getScriptCache();
     const count = Math.ceil(json.length / DASH_CACHE_CHUNK_SIZE);
@@ -364,6 +481,47 @@ function putCachedDashboard(dashboard) {
   } catch (_) {}
 }
 
+function getCachedAccountDetail(cacheKey) {
+  try {
+    if (typeof CacheService === 'undefined' || !CacheService.getScriptCache || !cacheKey) return null;
+    const cache = CacheService.getScriptCache();
+    const metaRaw = cache.get(cacheKey + '_m');
+    if (!metaRaw) return null;
+    const meta = JSON.parse(metaRaw);
+    const count = Number(meta && meta.chunks) || 0;
+    if (count <= 0 || count > 4) return null;
+    const keys = [];
+    for (let i = 0; i < count; i++) keys.push(cacheKey + '_' + i);
+    const got = cache.getAll(keys);
+    let combined = '';
+    for (let i = 0; i < count; i++) {
+      const part = got[keys[i]];
+      if (typeof part !== 'string') return null;
+      combined += part;
+    }
+    return JSON.parse(combined);
+  } catch (_) {
+    return null;
+  }
+}
+
+function putCachedAccountDetail(cacheKey, detail) {
+  try {
+    if (typeof CacheService === 'undefined' || !CacheService.getScriptCache || !cacheKey || !detail) return;
+    const json = JSON.stringify(detail);
+    if (!json || json.length > 340000) return;
+    const cache = CacheService.getScriptCache();
+    const count = Math.ceil(json.length / DASH_CACHE_CHUNK_SIZE);
+    if (count <= 0 || count > 4) return;
+    const entries = {};
+    for (let i = 0; i < count; i++) {
+      entries[cacheKey + '_' + i] = json.slice(i * DASH_CACHE_CHUNK_SIZE, (i + 1) * DASH_CACHE_CHUNK_SIZE);
+    }
+    entries[cacheKey + '_m'] = JSON.stringify({ chunks: count });
+    cache.putAll(entries, DASH_CACHE_TTL_SEC);
+  } catch (_) {}
+}
+
 function invalidateDashboardCache() {
   try {
     if (typeof CacheService === 'undefined' || !CacheService.getScriptCache) return;
@@ -371,6 +529,8 @@ function invalidateDashboardCache() {
     const keys = [DASH_CACHE_PREFIX + 'meta'];
     for (let i = 0; i < 8; i++) keys.push(DASH_CACHE_PREFIX + 'c' + i);
     cache.removeAll(keys);
+    // Bump revision so cached getAccountDetail entries become stale immediately
+    cache.put(DASH_REV_KEY, String(Date.now()) + '_' + Math.floor(Math.random() * 1000), 21600);
   } catch (_) {}
 }
 
@@ -463,6 +623,7 @@ function doGet() {
 }
 
 function doPost(e) {
+  resetReqCache();
   try {
     let body = null;
     if (e && e.postData && e.postData.contents) {
@@ -500,6 +661,14 @@ function doPost(e) {
     const payload = (body.payload && typeof body.payload === 'object')
       ? body.payload
       : (action === 'ingestNotification' ? body : {});
+    const wantCompact = Boolean(body.compact || (payload && payload.compact));
+
+    const sendResp = (obj) => {
+      if (wantCompact && obj && obj.dashboard && !obj.dashboard._sharedByMode) {
+        obj.dashboard = compactDashboardPayload(obj.dashboard);
+      }
+      return jsonResponse(obj);
+    };
 
     const runLockedMut = (fn) => withScriptLock(() => {
       invalidateDashboardCache();
@@ -508,68 +677,68 @@ function doPost(e) {
 
     switch (action) {
       case 'getDashboard':
-        return jsonResponse(handleGetDashboard(payload));
+        return sendResp(handleGetDashboard(payload, wantCompact));
       case 'getAccountDetail':
-        return jsonResponse(handleGetAccountDetail(payload));
+        return sendResp(handleGetAccountDetail(payload));
       case 'syncDrive':
-        return jsonResponse(runLockedMut(() => handleSyncDrive()));
+        return sendResp(runLockedMut(() => handleSyncDrive()));
       case 'categorizePendingAI':
-        return jsonResponse(runLockedMut(() => handleCategorizePendingAI(payload)));
+        return sendResp(runLockedMut(() => handleCategorizePendingAI(payload)));
       case 'resolveCategoryProposal':
-        return jsonResponse(runLockedMut(() => handleResolveCategoryProposal(payload)));
+        return sendResp(runLockedMut(() => handleResolveCategoryProposal(payload)));
       case 'addCustomCategory':
-        return jsonResponse(runLockedMut(() => handleAddCustomCategory(payload)));
+        return sendResp(runLockedMut(() => handleAddCustomCategory(payload)));
       case 'renameCategory':
-        return jsonResponse(runLockedMut(() => handleRenameCategory(payload)));
+        return sendResp(runLockedMut(() => handleRenameCategory(payload)));
       case 'deleteCategory':
       case 'deleteCustomCategory':
-        return jsonResponse(runLockedMut(() => handleDeleteCategory(payload)));
+        return sendResp(runLockedMut(() => handleDeleteCategory(payload)));
       case 'resolveRefundMatch':
-        return jsonResponse(runLockedMut(() => handleResolveRefundMatch(payload)));
+        return sendResp(runLockedMut(() => handleResolveRefundMatch(payload)));
       case 'ingestNotification':
-        return jsonResponse(runLockedMut(() => handleIngestNotification(payload)));
+        return sendResp(runLockedMut(() => handleIngestNotification(payload)));
       case 'resolvePushTransaction':
-        return jsonResponse(runLockedMut(() => handleResolvePushTransaction(payload)));
+        return sendResp(runLockedMut(() => handleResolvePushTransaction(payload)));
       case 'clearPushLog':
-        return jsonResponse(runLockedMut(() => handleClearPushLog()));
+        return sendResp(runLockedMut(() => handleClearPushLog()));
       case 'generateWeeklyReport':
-        return jsonResponse(runLockedMut(() => handleGenerateWeeklyReport()));
+        return sendResp(runLockedMut(() => handleGenerateWeeklyReport()));
       case 'generateMonthlyReport':
-        return jsonResponse(runLockedMut(() => handleGenerateMonthlyReport(payload)));
+        return sendResp(runLockedMut(() => handleGenerateMonthlyReport(payload)));
       case 'reclassifyTransactions':
-        return jsonResponse(runLockedMut(() => handleReclassifyTransactions(payload)));
+        return sendResp(runLockedMut(() => handleReclassifyTransactions(payload)));
       case 'requeueAltroForSearch':
-        return jsonResponse(runLockedMut(() => handleRequeueAltroForSearch()));
+        return sendResp(runLockedMut(() => handleRequeueAltroForSearch()));
       case 'aiChat':
-        return jsonResponse(handleAiChat(payload));
+        return sendResp(handleAiChat(payload));
       case 'getTransactions':
-        return jsonResponse(handleGetTransactions(payload));
+        return sendResp(handleGetTransactions(payload));
       case 'addCashTransaction':
-        return jsonResponse(runLockedMut(() => handleAddCashTransaction(payload)));
+        return sendResp(runLockedMut(() => handleAddCashTransaction(payload)));
       case 'updateCashTransaction':
-        return jsonResponse(runLockedMut(() => handleUpdateCashTransaction(payload)));
+        return sendResp(runLockedMut(() => handleUpdateCashTransaction(payload)));
       case 'deleteCashTransaction':
-        return jsonResponse(runLockedMut(() => handleDeleteCashTransaction(payload)));
+        return sendResp(runLockedMut(() => handleDeleteCashTransaction(payload)));
       case 'reconcileCashBalance':
-        return jsonResponse(runLockedMut(() => handleReconcileCashBalance(payload)));
+        return sendResp(runLockedMut(() => handleReconcileCashBalance(payload)));
       case 'updateTransaction':
-        return jsonResponse(runLockedMut(() => handleUpdateTransaction(payload)));
+        return sendResp(runLockedMut(() => handleUpdateTransaction(payload)));
       case 'saveFutureExpense':
-        return jsonResponse(runLockedMut(() => handleSaveFutureExpense(payload)));
+        return sendResp(runLockedMut(() => handleSaveFutureExpense(payload)));
       case 'deleteFutureExpense':
-        return jsonResponse(runLockedMut(() => handleDeleteFutureExpense(payload)));
+        return sendResp(runLockedMut(() => handleDeleteFutureExpense(payload)));
       case 'confirmPredictedExpense':
-        return jsonResponse(runLockedMut(() => handleConfirmPredictedExpense(payload)));
+        return sendResp(runLockedMut(() => handleConfirmPredictedExpense(payload)));
       case 'dismissPredictedExpense':
-        return jsonResponse(runLockedMut(() => handleDismissPredictedExpense(payload)));
+        return sendResp(runLockedMut(() => handleDismissPredictedExpense(payload)));
       case 'reconcileFutureExpenses':
-        return jsonResponse(runLockedMut(() => handleReconcileFutureExpenses(payload)));
+        return sendResp(runLockedMut(() => handleReconcileFutureExpenses(payload)));
       case 'saveConfig':
-        return jsonResponse(runLockedMut(() => handleSaveConfig(payload)));
+        return sendResp(runLockedMut(() => handleSaveConfig(payload)));
       case 'saveRule':
-        return jsonResponse(runLockedMut(() => handleSaveRule(payload)));
+        return sendResp(runLockedMut(() => handleSaveRule(payload)));
       case 'deleteRule':
-        return jsonResponse(runLockedMut(() => handleDeleteRule(payload)));
+        return sendResp(runLockedMut(() => handleDeleteRule(payload)));
       default:
         return jsonResponse({ ok: false, error: 'Azione non riconosciuta: ' + action });
     }
@@ -578,12 +747,35 @@ function doPost(e) {
       ok: false,
       error: err && err.message ? err.message : String(err),
     });
+  } finally {
+    clearReqCache();
   }
 }
 
 // ---------------------------------------------------------------------------
 // 4. Lettura / Scrittura Fogli
 // ---------------------------------------------------------------------------
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_TS_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+
+function readSheetWithHeaders(sheet, headers) {
+  if (!sheet) return { headerRow: [], rows: [] };
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= 0) return { headerRow: [], rows: [] };
+  const allVals = sheet.getRange(1, 1, lastRow, headers.length).getValues();
+  const headerRow = allVals[0] || [];
+  const rows = [];
+  for (let idx = 1; idx < allVals.length; idx++) {
+    const row = allVals[idx];
+    const obj = { _row: idx + 1 };
+    for (let i = 0; i < headers.length; i++) {
+      obj[headers[i]] = row[i];
+    }
+    rows.push(obj);
+  }
+  return { headerRow: headerRow, rows: rows };
+}
 
 function readSheetObjects(sheet, headers) {
   const lastRow = sheet.getLastRow();
@@ -599,44 +791,83 @@ function readSheetObjects(sheet, headers) {
 }
 
 function readTransactionsRaw(ss) {
+  if (_reqCache && _reqCache.txRaw) return _reqCache.txRaw;
   const sheet = ss.getSheetByName(SHEET_NAMES.TX);
   const raw = readSheetObjects(sheet, HEADERS.TX);
-  return raw
-    .filter((r) => String(r.ID_Hash || '').trim() !== '')
-    .map((r) => {
+  const out = [];
+  for (let i = 0; i < raw.length; i++) {
+    const r = raw[i];
+    const idHash = String(r.ID_Hash || '').trim();
+    if (!idHash) continue;
+    let isoDate;
+    if (typeof r.Data === 'string' && ISO_DATE_RE.test(r.Data)) {
+      isoDate = r.Data;
+    } else {
       const dt = parseDateFlexible(r.Data);
-      const ts = parseDateFlexible(r.Timestamp || r.Data);
-      return {
-        _row: r._row,
-        ID_Hash: String(r.ID_Hash).trim(),
-        Data: dt ? dt.isoDate : String(r.Data || '').slice(0, 10),
-        Timestamp: ts ? ts.timestamp : String(r.Timestamp || r.Data || ''),
-        Conto: String(r.Conto || '').trim(),
-        Tipo: String(r.Tipo || '').trim(),
-        Conto_Destinazione: String(r.Conto_Destinazione || '').trim(),
-        Descrizione: String(r.Descrizione || '').trim(),
-        Dettaglio_Raw: String(r.Dettaglio_Raw || '').trim(),
-        Importo_Lordo: round2(parseNumberEU(r.Importo_Lordo)),
-        Costo: round2(Math.abs(parseNumberEU(r.Costo))),
-        Importo_Netto: round2(parseNumberEU(r.Importo_Netto)),
-        Saldo_Dopo: (r.Saldo_Dopo === '' || r.Saldo_Dopo === null || r.Saldo_Dopo === undefined)
-          ? null
-          : round2(parseNumberEU(r.Saldo_Dopo)),
-        Categoria: String(r.Categoria || 'Altro').trim(),
-        Fonte_Categoria: String(r.Fonte_Categoria || '').trim(),
-        Flag_Verifica: String(r.Flag_Verifica || '').trim(),
-      };
+      isoDate = dt ? dt.isoDate : String(r.Data || '').slice(0, 10);
+    }
+    let tsStr;
+    const rawTs = r.Timestamp || r.Data;
+    if (typeof rawTs === 'string' && ISO_TS_RE.test(rawTs)) {
+      tsStr = rawTs;
+    } else {
+      const ts = parseDateFlexible(rawTs);
+      tsStr = ts ? ts.timestamp : String(rawTs || '');
+    }
+    const lordo = typeof r.Importo_Lordo === 'number' ? round2(r.Importo_Lordo) : round2(parseNumberEU(r.Importo_Lordo));
+    const costo = typeof r.Costo === 'number' ? round2(Math.abs(r.Costo)) : round2(Math.abs(parseNumberEU(r.Costo)));
+    const netto = typeof r.Importo_Netto === 'number' ? round2(r.Importo_Netto) : round2(parseNumberEU(r.Importo_Netto));
+    const saldoDopo = (r.Saldo_Dopo === '' || r.Saldo_Dopo === null || r.Saldo_Dopo === undefined)
+      ? null
+      : (typeof r.Saldo_Dopo === 'number' ? round2(r.Saldo_Dopo) : round2(parseNumberEU(r.Saldo_Dopo)));
+    out.push({
+      _row: r._row,
+      ID_Hash: idHash,
+      Data: isoDate,
+      Timestamp: tsStr,
+      Conto: String(r.Conto || '').trim(),
+      Tipo: String(r.Tipo || '').trim(),
+      Conto_Destinazione: String(r.Conto_Destinazione || '').trim(),
+      Descrizione: String(r.Descrizione || '').trim(),
+      Dettaglio_Raw: String(r.Dettaglio_Raw || '').trim(),
+      Importo_Lordo: lordo,
+      Costo: costo,
+      Importo_Netto: netto,
+      Saldo_Dopo: saldoDopo,
+      Categoria: String(r.Categoria || 'Altro').trim(),
+      Fonte_Categoria: String(r.Fonte_Categoria || '').trim(),
+      Flag_Verifica: String(r.Flag_Verifica || '').trim(),
     });
+  }
+  if (_reqCache) _reqCache.txRaw = out;
+  return out;
 }
 
 function readTransactions(ss) {
+  if (_reqCache && _reqCache.tx) return _reqCache.tx;
   const scriptCfg = getScriptConfig();
-  return readTransactionsRaw(ss).map((tx) => {
-    if (tx.Categoria === 'Casa & Bollette') {
-      tx.Categoria = 'Casa';
-    } else if (tx.Categoria === 'Regali & Altro') {
-      tx.Categoria = 'Altro';
-    }
+  const raw = readTransactionsRaw(ss);
+  const out = new Array(raw.length);
+  for (let i = 0; i < raw.length; i++) {
+    const src = raw[i];
+    const tx = {
+      _row: src._row,
+      ID_Hash: src.ID_Hash,
+      Data: src.Data,
+      Timestamp: src.Timestamp,
+      Conto: src.Conto,
+      Tipo: src.Tipo,
+      Conto_Destinazione: src.Conto_Destinazione,
+      Descrizione: src.Descrizione,
+      Dettaglio_Raw: src.Dettaglio_Raw,
+      Importo_Lordo: src.Importo_Lordo,
+      Costo: src.Costo,
+      Importo_Netto: src.Importo_Netto,
+      Saldo_Dopo: src.Saldo_Dopo,
+      Categoria: src.Categoria === 'Casa & Bollette' ? 'Casa' : (src.Categoria === 'Regali & Altro' ? 'Altro' : src.Categoria),
+      Fonte_Categoria: src.Fonte_Categoria,
+      Flag_Verifica: src.Flag_Verifica,
+    };
     if (tx.Conto === 'Revolut' && tx.Importo_Netto > 0 && tx.Fonte_Categoria !== 'Manuale') {
       const healedType = classifyRevolutPositiveType(tx, scriptCfg);
       if (healedType === 'Entrata_Partner') {
@@ -651,8 +882,10 @@ function readTransactions(ss) {
         tx.Flag_Verifica = '';
       }
     }
-    return tx;
-  });
+    out[i] = tx;
+  }
+  if (_reqCache) _reqCache.tx = out;
+  return out;
 }
 
 function txToRow(tx) {
@@ -676,31 +909,39 @@ function txToRow(tx) {
 }
 
 function readRules(ss) {
+  if (_reqCache && _reqCache.rules) return _reqCache.rules;
   const sheet = ss.getSheetByName(SHEET_NAMES.RULES);
-  return readSheetObjects(sheet, HEADERS.RULES)
+  const out = readSheetObjects(sheet, HEADERS.RULES)
     .filter((r) => String(r.Pattern_Regex || '').trim() !== '')
-    .map((r) => ({
-      _row: r._row,
-      id: String(r.ID || '').trim(),
-      pattern: String(r.Pattern_Regex || '').trim(),
-      categoria: String(r.Categoria || '').trim(),
-      tipoOverride: String(r.Tipo_Override || '').trim(),
-      destOverride: String(r.Destinazione_Override || '').trim(),
-      origine: String(r.Origine || '').trim(),
-    }));
+    .map((r) => {
+      const pattern = String(r.Pattern_Regex || '').trim();
+      let compiled = null;
+      try { compiled = new RegExp(pattern, 'i'); } catch (_) {}
+      return {
+        _row: r._row,
+        _re: compiled,
+        id: String(r.ID || '').trim(),
+        pattern: pattern,
+        categoria: String(r.Categoria || '').trim(),
+        tipoOverride: String(r.Tipo_Override || '').trim(),
+        destOverride: String(r.Destinazione_Override || '').trim(),
+        origine: String(r.Origine || '').trim(),
+      };
+    });
+  if (_reqCache) _reqCache.rules = out;
+  return out;
 }
 
-function ensureFutureHeaders(sheet) {
+function ensureSheetHeadersFromRow(sheet, expectedHeaders, existingHdr) {
   if (!sheet) return;
-  if (sheet.getLastRow() === 0) {
-    sheet.getRange(1, 1, 1, HEADERS.FUTURE.length).setValues([HEADERS.FUTURE]);
-    sheet.getRange(1, 1, 1, HEADERS.FUTURE.length).setFontWeight('bold');
+  if (!existingHdr || existingHdr.length === 0) {
+    sheet.getRange(1, 1, 1, expectedHeaders.length).setValues([expectedHeaders]);
+    sheet.getRange(1, 1, 1, expectedHeaders.length).setFontWeight('bold');
     sheet.setFrozenRows(1);
     return;
   }
-  const existingHdr = sheet.getRange(1, 1, 1, HEADERS.FUTURE.length).getValues()[0];
   let changed = false;
-  const merged = HEADERS.FUTURE.map((h, i) => {
+  const merged = expectedHeaders.map((h, i) => {
     const cur = String(existingHdr[i] || '').trim();
     if (!cur) {
       changed = true;
@@ -709,9 +950,19 @@ function ensureFutureHeaders(sheet) {
     return cur;
   });
   if (changed) {
-    sheet.getRange(1, 1, 1, HEADERS.FUTURE.length).setValues([merged]);
-    sheet.getRange(1, 1, 1, HEADERS.FUTURE.length).setFontWeight('bold');
+    sheet.getRange(1, 1, 1, expectedHeaders.length).setValues([merged]);
+    sheet.getRange(1, 1, 1, expectedHeaders.length).setFontWeight('bold');
   }
+}
+
+function ensureFutureHeaders(sheet) {
+  if (!sheet) return;
+  if (sheet.getLastRow() === 0) {
+    ensureSheetHeadersFromRow(sheet, HEADERS.FUTURE, []);
+    return;
+  }
+  const existingHdr = sheet.getRange(1, 1, 1, HEADERS.FUTURE.length).getValues()[0];
+  ensureSheetHeadersFromRow(sheet, HEADERS.FUTURE, existingHdr);
 }
 
 function normalizeRecurrence(raw) {
@@ -721,12 +972,20 @@ function normalizeRecurrence(raw) {
 }
 
 function readFutureExpenses(ss) {
+  if (_reqCache && _reqCache.future) return _reqCache.future;
   const sheet = ss.getSheetByName(SHEET_NAMES.FUTURE);
-  ensureFutureHeaders(sheet);
-  return readSheetObjects(sheet, HEADERS.FUTURE)
+  const { headerRow, rows } = readSheetWithHeaders(sheet, HEADERS.FUTURE);
+  ensureSheetHeadersFromRow(sheet, HEADERS.FUTURE, headerRow);
+  const out = rows
     .filter((r) => String(r.ID || '').trim() !== '')
     .map((r) => {
-      const dt = parseDateFlexible(r.Data_Prevista);
+      let isoDate;
+      if (typeof r.Data_Prevista === 'string' && ISO_DATE_RE.test(r.Data_Prevista)) {
+        isoDate = r.Data_Prevista;
+      } else {
+        const dt = parseDateFlexible(r.Data_Prevista);
+        isoDate = dt ? dt.isoDate : String(r.Data_Prevista || '').slice(0, 10);
+      }
       const attivaRaw = r.Attiva;
       const attiva = attivaRaw === '' ? true : (attivaRaw === true || String(attivaRaw).toLowerCase() !== 'false');
       const origine = String(r.Origine || '').trim() || 'Manuale';
@@ -735,8 +994,8 @@ function readFutureExpenses(ss) {
         _row: r._row,
         id: String(r.ID).trim(),
         titolo: String(r.Titolo || '').trim(),
-        importo: round2(Math.abs(parseNumberEU(r.Importo))),
-        dataPrevista: dt ? dt.isoDate : String(r.Data_Prevista || '').slice(0, 10),
+        importo: round2(Math.abs(typeof r.Importo === 'number' ? r.Importo : parseNumberEU(r.Importo))),
+        dataPrevista: isoDate,
         ricorrenza: normalizeRecurrence(r.Ricorrenza),
         note: String(r.Note || '').trim(),
         attiva: attiva,
@@ -746,39 +1005,35 @@ function readFutureExpenses(ss) {
         contoPrevisto: String(r.Conto_Previsto || '').trim(),
       };
     });
+  if (_reqCache) _reqCache.future = out;
+  return out;
 }
 
 function ensureReportHeaders(sheet) {
   if (!sheet) return;
   if (sheet.getLastRow() === 0) {
-    sheet.getRange(1, 1, 1, HEADERS.REPORTS.length).setValues([HEADERS.REPORTS]);
-    sheet.getRange(1, 1, 1, HEADERS.REPORTS.length).setFontWeight('bold');
-    sheet.setFrozenRows(1);
+    ensureSheetHeadersFromRow(sheet, HEADERS.REPORTS, []);
     return;
   }
   const existingHdr = sheet.getRange(1, 1, 1, HEADERS.REPORTS.length).getValues()[0];
-  let changed = false;
-  const merged = HEADERS.REPORTS.map((h, i) => {
-    const cur = String(existingHdr[i] || '').trim();
-    if (!cur) {
-      changed = true;
-      return h;
-    }
-    return cur;
-  });
-  if (changed) {
-    sheet.getRange(1, 1, 1, HEADERS.REPORTS.length).setValues([merged]);
-    sheet.getRange(1, 1, 1, HEADERS.REPORTS.length).setFontWeight('bold');
-  }
+  ensureSheetHeadersFromRow(sheet, HEADERS.REPORTS, existingHdr);
 }
 
 function readReports(ss) {
+  if (_reqCache && _reqCache.reports) return _reqCache.reports;
   const sheet = ss.getSheetByName(SHEET_NAMES.REPORTS);
-  ensureReportHeaders(sheet);
-  return readSheetObjects(sheet, HEADERS.REPORTS)
+  const { headerRow, rows } = readSheetWithHeaders(sheet, HEADERS.REPORTS);
+  ensureSheetHeadersFromRow(sheet, HEADERS.REPORTS, headerRow);
+  const out = rows
     .filter((r) => String(r.ID || '').trim() !== '')
     .map((r) => {
-      const dt = parseDateFlexible(r.Data_Generazione);
+      let tsStr;
+      if (typeof r.Data_Generazione === 'string' && ISO_TS_RE.test(r.Data_Generazione)) {
+        tsStr = r.Data_Generazione;
+      } else {
+        const dt = parseDateFlexible(r.Data_Generazione);
+        tsStr = dt ? dt.timestamp : String(r.Data_Generazione || '');
+      }
       let consigli = [];
       let alertAi = [];
       try { consigli = JSON.parse(String(r.Consigli_JSON || '[]')); } catch (_) {}
@@ -788,7 +1043,7 @@ function readReports(ss) {
       return {
         id: String(r.ID).trim(),
         tipoReport: tipoReport,
-        dataGenerazione: dt ? dt.timestamp : String(r.Data_Generazione || ''),
+        dataGenerazione: tsStr,
         periodoDa: String(r.Periodo_Da || '').slice(0, 10),
         periodoA: String(r.Periodo_A || '').slice(0, 10),
         riepilogo: String(r.Riepilogo || ''),
@@ -796,11 +1051,14 @@ function readReports(ss) {
         alertAi: Array.isArray(alertAi) ? alertAi : [],
       };
     })
-    .sort((a, b) => b.dataGenerazione.localeCompare(a.dataGenerazione))
+    .sort((a, b) => (a.dataGenerazione > b.dataGenerazione ? -1 : (a.dataGenerazione < b.dataGenerazione ? 1 : 0)))
     .slice(0, 40);
+  if (_reqCache) _reqCache.reports = out;
+  return out;
 }
 
 function readConfigMap(ss) {
+  if (_reqCache && _reqCache.configMap) return _reqCache.configMap;
   const sheet = ss.getSheetByName(SHEET_NAMES.CONFIG);
   const rows = readSheetObjects(sheet, HEADERS.CONFIG);
   const map = {};
@@ -808,25 +1066,82 @@ function readConfigMap(ss) {
     const k = String(r.Chiave || '').trim();
     if (k) map[k] = r.Valore === null || r.Valore === undefined ? '' : String(r.Valore).trim();
   });
+  if (_reqCache) {
+    _reqCache.configRows = rows;
+    _reqCache.configMap = map;
+  }
   return map;
 }
 
 function setConfigValues(ss, updates) {
+  const keys = Object.keys(updates || {});
+  if (keys.length === 0) return;
   const sheet = ss.getSheetByName(SHEET_NAMES.CONFIG);
-  const rows = readSheetObjects(sheet, HEADERS.CONFIG);
-  const keyToRow = {};
-  rows.forEach((r) => {
-    keyToRow[String(r.Chiave || '').trim()] = r._row;
-  });
-
-  Object.keys(updates).forEach((key) => {
-    const val = updates[key] === null || updates[key] === undefined ? '' : String(updates[key]);
-    if (keyToRow[key]) {
-      sheet.getRange(keyToRow[key], 2).setValue(val);
-    } else {
-      sheet.appendRow([key, val, '']);
+  let rows;
+  if (_reqCache && _reqCache.configRows) {
+    rows = _reqCache.configRows;
+  } else {
+    rows = readSheetObjects(sheet, HEADERS.CONFIG);
+    if (_reqCache) {
+      _reqCache.configRows = rows;
+      if (!_reqCache.configMap) {
+        const m = {};
+        for (let i = 0; i < rows.length; i++) {
+          const k = String(rows[i].Chiave || '').trim();
+          if (k) m[k] = rows[i].Valore === null || rows[i].Valore === undefined ? '' : String(rows[i].Valore).trim();
+        }
+        _reqCache.configMap = m;
+      }
     }
-  });
+  }
+  const keyToIdx = {};
+  for (let i = 0; i < rows.length; i++) {
+    keyToIdx[String(rows[i].Chiave || '').trim()] = i;
+  }
+
+  let existingDirty = false;
+  let dirtyCount = 0;
+  let lastDirtyIdx = -1;
+  const newRows = [];
+
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    const val = updates[key] === null || updates[key] === undefined ? '' : String(updates[key]);
+    if (keyToIdx[key] !== undefined) {
+      const idx = keyToIdx[key];
+      if (String(rows[idx].Valore ?? '') !== val) {
+        rows[idx].Valore = val;
+        existingDirty = true;
+        dirtyCount++;
+        lastDirtyIdx = idx;
+      }
+    } else {
+      const nextRowNum = rows.length + newRows.length + 2;
+      rows.push({ _row: nextRowNum, Chiave: key, Valore: val, Descrizione: '' });
+      keyToIdx[key] = rows.length - 1;
+      newRows.push([key, val, '']);
+    }
+    if (_reqCache && _reqCache.configMap) {
+      _reqCache.configMap[key] = val.trim();
+    }
+  }
+
+  if (existingDirty) {
+    if (dirtyCount === 1 && lastDirtyIdx >= 0) {
+      sheet.getRange(rows[lastDirtyIdx]._row, 2).setValue(rows[lastDirtyIdx].Valore);
+    } else {
+      const existingCount = rows.length - newRows.length;
+      const valCol = new Array(existingCount);
+      for (let i = 0; i < existingCount; i++) {
+        valCol[i] = [rows[i].Valore === null || rows[i].Valore === undefined ? '' : rows[i].Valore];
+      }
+      sheet.getRange(2, 2, existingCount, 1).setValues(valCol);
+    }
+  }
+  if (newRows.length > 0) {
+    const startRow = sheet.getLastRow() + 1;
+    sheet.getRange(startRow, 1, newRows.length, 3).setValues(newRows);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1038,6 +1353,24 @@ function parseCsvRfc4180(csvText) {
   return rows;
 }
 
+function cmpStrAsc(a, b) {
+  const sa = String(a || '');
+  const sb = String(b || '');
+  return sa < sb ? -1 : (sa > sb ? 1 : 0);
+}
+
+function cmpStrDesc(a, b) {
+  const sa = String(a || '');
+  const sb = String(b || '');
+  return sa > sb ? -1 : (sa < sb ? 1 : 0);
+}
+
+function cmpTxAsc(a, b) {
+  const sa = String(a.Timestamp || a.Data || '');
+  const sb = String(b.Timestamp || b.Data || '');
+  return sa < sb ? -1 : (sa > sb ? 1 : 0);
+}
+
 function findRuleMatch(text, rules) {
   const s = String(text || '').trim();
   if (!s || !rules || rules.length === 0) return null;
@@ -1045,7 +1378,11 @@ function findRuleMatch(text, rules) {
     const r = rules[i];
     if (!r.pattern) continue;
     try {
-      const re = new RegExp(r.pattern, 'i');
+      let re = r._re;
+      if (!re) {
+        re = new RegExp(r.pattern, 'i');
+        r._re = re;
+      }
       if (re.test(s)) return r;
     } catch (_) {
       // Ignora regex invalide inserite manualmente
@@ -2044,6 +2381,7 @@ function handleSyncDrive() {
     saldoBackfills.forEach((bf) => {
       txSheet.getRange(bf.row, 12).setValue(bf.saldo);
     });
+    invalidateReqCache('tx');
   }
   // Persisti eventuali righe Revolut Partner / Giroconto_In auto-guarite sullo storico
   try {
@@ -2073,6 +2411,7 @@ function handleSyncDrive() {
       const col1315 = rawExisting.map((tx) => [tx.Categoria, tx.Fonte_Categoria, tx.Flag_Verifica || '']);
       txSheet.getRange(2, 13, col1315.length, 3).setValues(col1315);
       stats.partnerFixed = healedCount;
+      invalidateReqCache('tx');
     }
   } catch (_) {}
 
@@ -2084,10 +2423,11 @@ function handleSyncDrive() {
     } catch (pushErr) {
       stats.warnings.push('Riconciliazione Push: ' + (pushErr && pushErr.message ? pushErr.message : String(pushErr)));
     }
-    newRows.sort((a, b) => a.Timestamp.localeCompare(b.Timestamp));
+    newRows.sort((a, b) => cmpStrAsc(a.Timestamp, b.Timestamp));
     const values = newRows.map(txToRow);
     txSheet.getRange(txSheet.getLastRow() + 1, 1, values.length, HEADERS.TX.length).setValues(values);
     stats.imported = newRows.length;
+    invalidateReqCache('tx');
   }
 
   // Riconciliazione incrociata giroconti BBVA -> Webank (auto-guarigione se uno dei due era arrivato prima)
@@ -2125,6 +2465,7 @@ function handleSyncDrive() {
         txSheet.getRange(2, 5, col56w.length, 2).setValues(col56w);
         txSheet.getRange(2, 13, col1315w.length, 3).setValues(col1315w);
         stats.webankTransfersHealed = webankHealed;
+        invalidateReqCache('tx');
       }
     }
   } catch (_) {}
@@ -2508,6 +2849,7 @@ function runGeminiCategorizationChunks(ss, cfg, startMs, maxChunks) {
         }
       });
       colRange.setValues(colValues);
+      invalidateReqCache('tx');
     }
   }
 
@@ -2613,6 +2955,7 @@ function generateAndSaveWeeklyReport(ss, cfg) {
     JSON.stringify(report.alertAi),
     'settimanale',
   ]);
+  invalidateReqCache('reports');
 
   return report;
 }
@@ -2738,6 +3081,7 @@ function generateAndSaveMonthlyReport(ss, cfg, targetMonth) {
     JSON.stringify(report.alertAi),
     'mensile',
   ]);
+  invalidateReqCache('reports');
 
   return report;
 }
@@ -2780,6 +3124,7 @@ function handleReclassifyTransactions(payload) {
   if (mergedRuleRows.length > 0) {
     rulesSheet.getRange(2, 1, mergedRuleRows.length, HEADERS.RULES.length).setValues(mergedRuleRows);
   }
+  invalidateReqCache('rules');
 
   // Ordine ricerca: prima regole Manuale, poi Default
   const activeRules = mergedRuleRows.map((r) => ({
@@ -2872,6 +3217,7 @@ function handleReclassifyTransactions(payload) {
     txSheet.getRange(2, 5, col56.length, 2).setValues(col56);
     const col1315 = allTx.map((tx) => [tx.Categoria, tx.Fonte_Categoria, tx.Flag_Verifica || '']);
     txSheet.getRange(2, 13, col1315.length, 3).setValues(col1315);
+    invalidateReqCache('tx');
   }
 
   setConfigValues(ss, { proposte_categorie_ai: '[]' });
@@ -2890,10 +3236,10 @@ function handleReclassifyTransactions(payload) {
 // 10. Azioni CRUD (Transazioni, Contanti, Regole, Spese Future, Config)
 // ---------------------------------------------------------------------------
 
-function handleGetDashboard(payload) {
+function handleGetDashboard(payload, wantCompact) {
   const force = Boolean(payload && payload.forceRefresh);
   if (!force) {
-    const cached = getCachedDashboard();
+    const cached = getCachedDashboard(Boolean(wantCompact));
     if (cached) return { ok: true, dashboard: cached, cached: true };
   }
   const ss = getSpreadsheet();
@@ -2958,7 +3304,7 @@ function handleGetTransactions(payload) {
     );
   }
 
-  txs.sort((a, b) => b.Timestamp.localeCompare(a.Timestamp));
+  txs = txs.slice().sort((a, b) => cmpStrDesc(a.Timestamp, b.Timestamp));
   const total = txs.length;
   const start = (page - 1) * pageSize;
   const items = txs.slice(start, start + pageSize).map((t) => ({
@@ -3011,6 +3357,7 @@ function handleAddCashTransaction(payload) {
   };
 
   ss.getSheetByName(SHEET_NAMES.TX).appendRow(txToRow(tx));
+  invalidateReqCache('tx');
   return {
     ok: true,
     idHash: tx.ID_Hash,
@@ -3073,7 +3420,11 @@ function handleReconcileCashBalance(payload) {
     Flag_Verifica: '',
   };
 
-  ss.getSheetByName(SHEET_NAMES.TX).appendRow(txToRow(tx));
+  const txSheet = ss.getSheetByName(SHEET_NAMES.TX);
+  txSheet.appendRow(txToRow(tx));
+  tx._row = txSheet.getLastRow();
+  allTx.push(tx);
+  if (_reqCache) _reqCache.txRaw = null;
   return {
     ok: true,
     idHash: tx.ID_Hash,
@@ -3148,6 +3499,7 @@ function handleUpdateCashTransaction(payload) {
   target.Flag_Verifica = '';
 
   txSheet.getRange(target._row, 1, 1, HEADERS.TX.length).setValues([txToRow(target)]);
+  if (_reqCache) _reqCache.txRaw = null;
   return {
     ok: true,
     idHash: target.ID_Hash,
@@ -3161,17 +3513,48 @@ function handleDeleteCashTransaction(payload) {
   if (!idHash) throw new Error('ID movimento contanti mancante.');
   const txSheet = ss.getSheetByName(SHEET_NAMES.TX);
   const allTx = readTransactions(ss);
-  const target = allTx.find((t) => t.ID_Hash === idHash);
-  if (!target) throw new Error('Movimento non trovato.');
+  const idx = allTx.findIndex((t) => t.ID_Hash === idHash);
+  if (idx === -1) throw new Error('Movimento non trovato.');
+  const target = allTx[idx];
   if (target.Conto !== 'Contanti') {
     throw new Error('Solo i movimenti Contanti possono essere eliminati.');
   }
   txSheet.deleteRow(target._row);
+  allTx.splice(idx, 1);
+  if (_reqCache) _reqCache.txRaw = null;
   return {
     ok: true,
     deleted: true,
     dashboard: buildDashboardResponse(ss).dashboard,
   };
+}
+
+function batchWriteTxCategoryUpdates(txSheet, allTx, modifiedRows) {
+  if (!modifiedRows || modifiedRows.length === 0) return;
+  if (modifiedRows.length <= 3) {
+    for (let i = 0; i < modifiedRows.length; i++) {
+      const tx = modifiedRows[i];
+      txSheet.getRange(tx._row, 5, 1, 2).setValues([[tx.Tipo, tx.Conto_Destinazione]]);
+      txSheet.getRange(tx._row, 13, 1, 3).setValues([[tx.Categoria, tx.Fonte_Categoria, tx.Flag_Verifica]]);
+    }
+    return;
+  }
+  // Batch write entire columns 5..6 and 13..15 in 2 RPCs instead of 2*N RPCs
+  const lastRow = txSheet.getLastRow();
+  if (lastRow <= 1) return;
+  const numRows = lastRow - 1;
+  const col56 = txSheet.getRange(2, 5, numRows, 2).getValues();
+  const col1315 = txSheet.getRange(2, 13, numRows, 3).getValues();
+  for (let i = 0; i < modifiedRows.length; i++) {
+    const tx = modifiedRows[i];
+    const rIdx = tx._row - 2;
+    if (rIdx >= 0 && rIdx < numRows) {
+      col56[rIdx] = [tx.Tipo, tx.Conto_Destinazione];
+      col1315[rIdx] = [tx.Categoria, tx.Fonte_Categoria, tx.Flag_Verifica];
+    }
+  }
+  txSheet.getRange(2, 5, numRows, 2).setValues(col56);
+  txSheet.getRange(2, 13, numRows, 3).setValues(col1315);
 }
 
 function handleUpdateTransaction(payload) {
@@ -3186,15 +3569,13 @@ function handleUpdateTransaction(payload) {
   if (!target) throw new Error('Movimento non trovato.');
 
   applyCategoryChange(target, newCat);
-  txSheet.getRange(target._row, 5, 1, 2).setValues([[target.Tipo, target.Conto_Destinazione]]);
-  txSheet.getRange(target._row, 13, 1, 3).setValues([[target.Categoria, target.Fonte_Categoria, target.Flag_Verifica]]);
-
+  const modifiedRows = [target];
   let updatedCount = 1;
 
   if (payload.saveRule && String(payload.saveRule.pattern || '').trim() !== '') {
     const rawPattern = String(payload.saveRule.pattern).trim();
     // Verifica validità regex
-    new RegExp(rawPattern, 'i');
+    const re = new RegExp(rawPattern, 'i');
     const ruleId = 'M_' + Date.now();
     const isInternalCat = (
       newCat === 'Versamento PAC' ||
@@ -3213,20 +3594,23 @@ function handleUpdateTransaction(payload) {
     ss.getSheetByName(SHEET_NAMES.RULES).appendRow([
       ruleId, rawPattern, newCat, tipoOverride, destOverride, 'Manuale',
     ]);
+    invalidateReqCache('rules');
 
     if (payload.saveRule.applyExisting) {
-      const re = new RegExp(rawPattern, 'i');
-      allTx.forEach((tx) => {
-        if (tx.ID_Hash === target.ID_Hash || tx.Fonte_Categoria === 'Manuale') return;
+      for (let i = 0; i < allTx.length; i++) {
+        const tx = allTx[i];
+        if (tx.ID_Hash === target.ID_Hash || tx.Fonte_Categoria === 'Manuale') continue;
         if (re.test(tx.Descrizione) || re.test(tx.Dettaglio_Raw)) {
           applyCategoryChange(tx, newCat);
-          txSheet.getRange(tx._row, 5, 1, 2).setValues([[tx.Tipo, tx.Conto_Destinazione]]);
-          txSheet.getRange(tx._row, 13, 1, 3).setValues([[tx.Categoria, tx.Fonte_Categoria, tx.Flag_Verifica]]);
+          modifiedRows.push(tx);
           updatedCount++;
         }
-      });
+      }
     }
   }
+
+  batchWriteTxCategoryUpdates(txSheet, allTx, modifiedRows);
+  if (_reqCache) _reqCache.txRaw = null;
 
   return {
     ok: true,
@@ -3238,7 +3622,6 @@ function handleUpdateTransaction(payload) {
 function handleSaveFutureExpense(payload) {
   const ss = getSpreadsheet();
   const sheet = ss.getSheetByName(SHEET_NAMES.FUTURE);
-  ensureFutureHeaders(sheet);
   const titolo = String(payload.titolo || '').trim();
   const importo = round2(Math.abs(parseNumberEU(payload.importo)));
   const parsedDate = parseDateFlexible(payload.dataPrevista || todayIso());
@@ -3254,23 +3637,29 @@ function handleSaveFutureExpense(payload) {
   if (importo <= 0) throw new Error('Inserisci un importo valido.');
   if (!parsedDate) throw new Error('Inserisci una data valida.');
 
+  const futureList = readFutureExpenses(ss);
   const id = String(payload.id || '').trim();
   if (id) {
-    const existing = readFutureExpenses(ss).find((x) => x.id === id);
+    const existing = futureList.find((x) => x.id === id);
     if (existing) {
+      const nextOrig = payload.origine !== undefined ? origine : existing.origine;
+      const nextStato = payload.stato !== undefined ? stato : existing.stato;
+      const nextPat = payload.patternMatch !== undefined ? patternMatch : existing.patternMatch;
+      const nextConto = payload.contoPrevisto !== undefined ? contoPrevisto : existing.contoPrevisto;
       sheet.getRange(existing._row, 1, 1, HEADERS.FUTURE.length).setValues([[
-        id,
-        titolo,
-        importo,
-        parsedDate.isoDate,
-        ricorrenza,
-        note,
-        attiva,
-        payload.origine !== undefined ? origine : existing.origine,
-        payload.stato !== undefined ? stato : existing.stato,
-        payload.patternMatch !== undefined ? patternMatch : existing.patternMatch,
-        payload.contoPrevisto !== undefined ? contoPrevisto : existing.contoPrevisto,
+        id, titolo, importo, parsedDate.isoDate, ricorrenza, note, attiva,
+        nextOrig, nextStato, nextPat, nextConto,
       ]]);
+      existing.titolo = titolo;
+      existing.importo = importo;
+      existing.dataPrevista = parsedDate.isoDate;
+      existing.ricorrenza = ricorrenza;
+      existing.note = note;
+      existing.attiva = attiva;
+      existing.origine = nextOrig;
+      existing.stato = nextStato;
+      existing.patternMatch = nextPat;
+      existing.contoPrevisto = nextConto;
       return { ok: true, id: id, dashboard: buildDashboardResponse(ss).dashboard };
     }
   }
@@ -3280,15 +3669,22 @@ function handleSaveFutureExpense(payload) {
     newId, titolo, importo, parsedDate.isoDate, ricorrenza, note, attiva,
     origine, stato, patternMatch, contoPrevisto,
   ]);
+  futureList.push({
+    _row: sheet.getLastRow(),
+    id: newId, titolo, importo, dataPrevista: parsedDate.isoDate, ricorrenza, note, attiva,
+    origine, stato, patternMatch, contoPrevisto,
+  });
   return { ok: true, id: newId, dashboard: buildDashboardResponse(ss).dashboard };
 }
 
 function handleDeleteFutureExpense(payload) {
   const ss = getSpreadsheet();
   const id = String(payload.id || '').trim();
-  const existing = readFutureExpenses(ss).find((x) => x.id === id);
-  if (existing) {
-    ss.getSheetByName(SHEET_NAMES.FUTURE).deleteRow(existing._row);
+  const futureList = readFutureExpenses(ss);
+  const idx = futureList.findIndex((x) => x.id === id);
+  if (idx !== -1) {
+    ss.getSheetByName(SHEET_NAMES.FUTURE).deleteRow(futureList[idx]._row);
+    futureList.splice(idx, 1);
   }
   return { ok: true, dashboard: buildDashboardResponse(ss).dashboard };
 }
@@ -3296,7 +3692,6 @@ function handleDeleteFutureExpense(payload) {
 function handleConfirmPredictedExpense(payload) {
   const ss = getSpreadsheet();
   const sheet = ss.getSheetByName(SHEET_NAMES.FUTURE);
-  ensureFutureHeaders(sheet);
   const titolo = String(payload.titolo || '').trim();
   const importo = round2(Math.abs(parseNumberEU(payload.importo)));
   const parsedDate = parseDateFlexible(payload.dataPrevista || todayIso());
@@ -3316,7 +3711,8 @@ function handleConfirmPredictedExpense(payload) {
   }
 
   // Evita duplicati sulla stessa chiave ricorrente
-  const existing = readFutureExpenses(ss).find((x) =>
+  const futureList = readFutureExpenses(ss);
+  const existing = futureList.find((x) =>
     x.stato !== 'Scartata' && normalizeDesc(x.patternMatch || x.titolo) === normalizeDesc(patternMatch)
   );
   if (existing) {
@@ -3328,6 +3724,11 @@ function handleConfirmPredictedExpense(payload) {
     newId, titolo, importo, parsedDate.isoDate, ricorrenza, note, true,
     origine, 'Confermata', patternMatch, contoPrevisto,
   ]);
+  futureList.push({
+    _row: sheet.getLastRow(),
+    id: newId, titolo, importo, dataPrevista: parsedDate.isoDate, ricorrenza, note, attiva: true,
+    origine, stato: 'Confermata', patternMatch, contoPrevisto,
+  });
   return { ok: true, id: newId, dashboard: buildDashboardResponse(ss).dashboard };
 }
 
@@ -3465,6 +3866,7 @@ function reconcileFutureExpenses(ss, opts) {
   rowsToDelete.sort((a, b) => b - a).forEach((rowIdx) => {
     sheet.deleteRow(rowIdx);
   });
+  if (verifiedCount > 0 || removedCount > 0) invalidateReqCache('future');
 
   return { verifiedCount: verifiedCount, removedCount: removedCount, missedManualCount: missedManualCount };
 }
@@ -3545,12 +3947,16 @@ function handleRenameCategory(payload) {
         const idx = tx._row - 2;
         if (idx >= 0 && idx < colVals.length) {
           colVals[idx][0] = newName;
+          tx.Categoria = newName;
           dirty = true;
           updatedTx++;
         }
       }
     });
-    if (dirty) colRange.setValues(colVals);
+    if (dirty) {
+      colRange.setValues(colVals);
+      if (_reqCache) _reqCache.txRaw = null;
+    }
   }
 
   // 2) Aggiorna Regole (col 3 = Categoria)
@@ -3566,6 +3972,7 @@ function handleRenameCategory(payload) {
         const idx = r._row - 2;
         if (idx >= 0 && idx < colVals.length) {
           colVals[idx][0] = newName;
+          r.categoria = newName;
           dirty = true;
           updatedRules++;
         }
@@ -3592,6 +3999,9 @@ function handleRenameCategory(payload) {
         futVals[idx][1] = newName;
         futVals[idx][5] = 'Budget mensile stimato per categoria (' + newName + ')';
         futVals[idx][9] = newPattern;
+        f.titolo = newName;
+        f.note = 'Budget mensile stimato per categoria (' + newName + ')';
+        f.patternMatch = newPattern;
         dirty = true;
         updatedFuture++;
       }
@@ -3655,12 +4065,16 @@ function handleDeleteCategory(payload) {
         const idx = tx._row - 2;
         if (idx >= 0 && idx < colVals.length) {
           colVals[idx][0] = reassignTo;
+          tx.Categoria = reassignTo;
           dirty = true;
           reassignedCount++;
         }
       }
     });
-    if (dirty) colRange.setValues(colVals);
+    if (dirty) {
+      colRange.setValues(colVals);
+      if (_reqCache) _reqCache.txRaw = null;
+    }
   }
 
   // 2) Riassegna Regole (col 3)
@@ -3676,6 +4090,7 @@ function handleDeleteCategory(payload) {
         const idx = r._row - 2;
         if (idx >= 0 && idx < colVals.length) {
           colVals[idx][0] = reassignTo;
+          r.categoria = reassignTo;
           dirty = true;
           updatedRules++;
         }
@@ -3699,6 +4114,7 @@ function handleDeleteCategory(payload) {
       futSheet.deleteRow(rIdx);
       deletedFuture++;
     });
+    if (deletedFuture > 0) invalidateReqCache('future');
   }
 
   return {
@@ -4036,6 +4452,7 @@ function handleIngestNotification(payload) {
 
   const txSheet = ss.getSheetByName(SHEET_NAMES.TX);
   txSheet.appendRow(txToRow(tx));
+  invalidateReqCache('tx');
   appendPushLog(ss, {
     at: new Date().toISOString(),
     account: tx.Conto,
@@ -4049,14 +4466,16 @@ function handleIngestNotification(payload) {
     status: 'imported',
     message: 'Movimento provvisorio inserito.',
   });
-  SpreadsheetApp.flush();
 
-  return {
+  const resp = {
     ok: true,
     status: 'imported',
     transaction: tx,
-    dashboard: buildDashboardResponse(ss).dashboard,
   };
+  if (!(payload && payload.skipDashboard === true)) {
+    resp.dashboard = buildDashboardResponse(ss).dashboard;
+  }
+  return resp;
 }
 
 function reconcilePushWithOfficialRows(ss, newRows) {
@@ -4148,6 +4567,7 @@ function reconcilePushWithOfficialRows(ss, newRows) {
       if (rowNum >= 2) txSheet.deleteRow(rowNum);
     });
   }
+  if (ambIds.length > 0 || rowsToDelete.length > 0) invalidateReqCache('tx');
   if (forfaitChanged) {
     setConfigValues(ss, { forfait_tx_ids: JSON.stringify(forfaitIds) });
   }
@@ -4177,7 +4597,7 @@ function handleResolvePushTransaction(payload) {
     txSheet.getRange(target._row, 1).setValue(newId);
     txSheet.getRange(target._row, 15).setValue('');
   }
-  SpreadsheetApp.flush();
+  invalidateReqCache('tx');
   return {
     ok: true,
     idHash: idHash,
@@ -4305,7 +4725,10 @@ function handleResolveCategoryProposal(payload) {
             }
           }
         });
-        if (dirty) colRange.setValues(colValues);
+        if (dirty) {
+          colRange.setValues(colValues);
+          invalidateReqCache('tx');
+        }
       }
     }
   }
@@ -4323,44 +4746,59 @@ function handleResolveCategoryProposal(payload) {
 }
 
 function handleGetAccountDetail(payload) {
+  const rawStart = payload && payload.startDate ? String(payload.startDate).slice(0, 10) : '';
+  const rawEnd = payload && payload.endDate ? String(payload.endDate).slice(0, 10) : '';
+  const account = String((payload && payload.account) || 'all');
+  const category = String((payload && payload.category) || 'all');
+  const shareMode = String((payload && payload.shareMode) || '50') === '100' ? '100' : '50';
+  const cacheRev = getDashCacheRev();
+  const detCacheKey = DET_CACHE_PREFIX + cacheRev + '_' + sha256Hex([rawStart, rawEnd, account, category, shareMode].join('|')).slice(0, 16);
+  const cachedDetail = getCachedAccountDetail(detCacheKey);
+  if (cachedDetail) {
+    return { ok: true, detail: cachedDetail, cached: true };
+  }
+
   const ss = getSpreadsheet();
   const allTx = readTransactions(ss);
   const configMap = readConfigMap(ss);
   const cashInit = round2(parseNumberEU(configMap.contanti_iniziali || 0));
-  const sortedAll = allTx.slice().sort((a, b) => String(a.Timestamp || a.Data).localeCompare(String(b.Timestamp || b.Data)));
+  const sortedAll = allTx.slice().sort(cmpTxAsc);
   const earliestDate = sortedAll.length > 0 ? sortedAll[0].Data : todayIso();
   const lastDate = sortedAll.length > 0 ? sortedAll[sortedAll.length - 1].Data : todayIso();
 
-  let startIso = payload.startDate ? String(payload.startDate).slice(0, 10) : earliestDate;
-  let endIso = payload.endDate ? String(payload.endDate).slice(0, 10) : lastDate;
+  let startIso = rawStart || earliestDate;
+  let endIso = rawEnd || lastDate;
   if (startIso > endIso) {
     const tmp = startIso;
     startIso = endIso;
     endIso = tmp;
   }
-  const account = String(payload.account || 'all');
-  const category = String(payload.category || 'all');
-  const shareMode = String(payload.shareMode || '50') === '100' ? '100' : '50';
   const revFactor = shareMode === '50' ? 0.5 : 1.0;
   const refundLinks = getRefundLinks(configMap);
-  const refundMatching = computeRefundMatching(sortedAll, refundLinks, shareMode);
+  const refundMatching = computeRefundMatching(sortedAll, refundLinks);
 
-  const sMs = parseIsoToUtcMs(startIso);
-  const eMs = parseIsoToUtcMs(endIso);
+  const range = buildIsoDayRange(startIso, endIso);
+  const sMs = range.startMs;
+  const eMs = range.endMs;
+  const isoDays = range.isoDays;
   const daysSpan = (!isNaN(sMs) && !isNaN(eMs))
-    ? Math.max(1, Math.round((eMs - sMs) / 86400000) + 1)
+    ? Math.max(1, isoDays.length)
     : 1;
   const granularity = daysSpan <= 45 ? 'day' : (daysSpan <= 130 ? 'week' : 'month');
 
+  const weekBucketCache = granularity === 'week' ? {} : null;
   function bucketKeyForDate(iso) {
     const clean = String(iso || '').slice(0, 10);
     if (granularity === 'day') return clean;
     if (granularity === 'month') return clean.slice(0, 7);
+    if (weekBucketCache[clean] !== undefined) return weekBucketCache[clean];
     const ms = parseIsoToUtcMs(clean);
     if (isNaN(ms)) return clean;
     const d = new Date(ms);
     const dow = (d.getUTCDay() + 6) % 7;
-    return msToIsoUtc(ms - dow * 86400000);
+    const res = msToIsoUtc(ms - dow * 86400000);
+    weekBucketCache[clean] = res;
+    return res;
   }
 
   const bucketKeys = [];
@@ -4389,94 +4827,80 @@ function handleGetAccountDetail(payload) {
         curYm = addMonthsIso(curYm + '-01', 1).slice(0, 7);
         guard++;
       }
+    } else if (granularity === 'day') {
+      for (let i = 0; i < isoDays.length; i++) ensureBucket(isoDays[i]);
     } else {
-      for (let ms = sMs; ms <= eMs; ms += 86400000) {
-        ensureBucket(bucketKeyForDate(msToIsoUtc(ms)));
-      }
+      for (let i = 0; i < isoDays.length; i++) ensureBucket(bucketKeyForDate(isoDays[i]));
     }
   }
 
   const webankInit = round2(parseNumberEU(configMap.webank_iniziale || 0));
-  const bbvaTxAll = sortedAll.filter((t) => t.Conto === 'BBVA');
-  const webankTxAll = sortedAll.filter((t) => t.Conto === 'Webank');
-  const revTxAll = sortedAll.filter((t) => t.Conto === 'Revolut');
-  const cashEvents = [];
-  sortedAll.forEach((t) => {
-    if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'Contanti') {
-      cashEvents.push({ Data: t.Data, Timestamp: t.Timestamp, _cashDelta: Math.abs(t.Importo_Lordo) });
-    } else if (t.Conto === 'Contanti') {
-      cashEvents.push({ Data: t.Data, Timestamp: t.Timestamp, _cashDelta: t.Importo_Netto });
-    }
-  });
-
-  const bbvaDaily = computeAccountDailySeries(bbvaTxAll, startIso, endIso, false, 0);
-  const webankDaily = computeAccountDailySeries(webankTxAll, startIso, endIso, false, webankInit);
-  const revDaily = computeAccountDailySeries(revTxAll, startIso, endIso, false, 0);
-  const cashDaily = computeAccountDailySeries(cashEvents, startIso, endIso, true, cashInit);
-
   let avgBalance = 0;
   let balanceSeriesRaw = [];
-  if (account === 'BBVA') {
-    avgBalance = bbvaDaily.avgBalance;
-    if (!isNaN(sMs) && !isNaN(eMs)) {
-      for (let ms = sMs; ms <= eMs; ms += 86400000) {
-        const iso = msToIsoUtc(ms);
-        if (bbvaDaily.dailyMap[iso] !== undefined) {
-          balanceSeriesRaw.push({ date: iso, value: round2(bbvaDaily.dailyMap[iso]) });
+
+  if (account === 'BBVA' || account === 'Webank' || account === 'Revolut' || account === 'Contanti') {
+    let accTx;
+    let isCash = false;
+    let initBal = 0;
+    let scale = 1.0;
+    if (account === 'Contanti') {
+      isCash = true;
+      initBal = cashInit;
+      accTx = [];
+      for (let i = 0; i < sortedAll.length; i++) {
+        const t = sortedAll[i];
+        if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'Contanti') {
+          accTx.push({ Data: t.Data, Timestamp: t.Timestamp, _cashDelta: Math.abs(t.Importo_Lordo) });
+        } else if (t.Conto === 'Contanti') {
+          accTx.push({ Data: t.Data, Timestamp: t.Timestamp, _cashDelta: t.Importo_Netto });
         }
       }
+    } else {
+      if (account === 'Webank') initBal = webankInit;
+      if (account === 'Revolut') scale = revFactor;
+      accTx = sortedAll.filter((t) => t.Conto === account);
     }
-  } else if (account === 'Webank') {
-    avgBalance = webankDaily.avgBalance;
-    if (!isNaN(sMs) && !isNaN(eMs)) {
-      for (let ms = sMs; ms <= eMs; ms += 86400000) {
-        const iso = msToIsoUtc(ms);
-        if (webankDaily.dailyMap[iso] !== undefined) {
-          balanceSeriesRaw.push({ date: iso, value: round2(webankDaily.dailyMap[iso]) });
-        }
-      }
-    }
-  } else if (account === 'Revolut') {
-    avgBalance = round2(revDaily.avgBalance * revFactor);
-    if (!isNaN(sMs) && !isNaN(eMs)) {
-      for (let ms = sMs; ms <= eMs; ms += 86400000) {
-        const iso = msToIsoUtc(ms);
-        if (revDaily.dailyMap[iso] !== undefined) {
-          balanceSeriesRaw.push({ date: iso, value: round2(revDaily.dailyMap[iso] * revFactor) });
-        }
-      }
-    }
-  } else if (account === 'Contanti') {
-    avgBalance = cashDaily.avgBalance;
-    if (!isNaN(sMs) && !isNaN(eMs)) {
-      for (let ms = sMs; ms <= eMs; ms += 86400000) {
-        const iso = msToIsoUtc(ms);
-        if (cashDaily.dailyMap[iso] !== undefined) {
-          balanceSeriesRaw.push({ date: iso, value: round2(cashDaily.dailyMap[iso]) });
-        }
+    const daily = computeDailyValuesArray(accTx, isoDays, isCash, initBal, true);
+    avgBalance = scale !== 1.0 ? round2(daily.avgBalance * scale) : daily.avgBalance;
+    const vals = daily.values;
+    for (let i = 0; i < isoDays.length; i++) {
+      const v = vals[i];
+      if (v !== null) {
+        balanceSeriesRaw.push({ date: isoDays[i], value: scale !== 1.0 ? round2(v * scale) : round2(v) });
       }
     }
   } else {
+    const bbvaTxAll = [];
+    const webankTxAll = [];
+    const revTxAll = [];
+    const cashEvents = [];
+    for (let i = 0; i < sortedAll.length; i++) {
+      const t = sortedAll[i];
+      if (t.Conto === 'BBVA') bbvaTxAll.push(t);
+      else if (t.Conto === 'Webank') webankTxAll.push(t);
+      else if (t.Conto === 'Revolut') revTxAll.push(t);
+      if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'Contanti') {
+        cashEvents.push({ Data: t.Data, Timestamp: t.Timestamp, _cashDelta: Math.abs(t.Importo_Lordo) });
+      } else if (t.Conto === 'Contanti') {
+        cashEvents.push({ Data: t.Data, Timestamp: t.Timestamp, _cashDelta: t.Importo_Netto });
+      }
+    }
+    const bbvaVals = computeDailyValuesArray(bbvaTxAll, isoDays, false, 0, true).values;
+    const webankVals = computeDailyValuesArray(webankTxAll, isoDays, false, webankInit, true).values;
+    const revVals = computeDailyValuesArray(revTxAll, isoDays, false, 0, true).values;
+    const cashVals = computeDailyValuesArray(cashEvents, isoDays, true, cashInit, true).values;
     let sum = 0;
     let days = 0;
-    if (!isNaN(sMs) && !isNaN(eMs)) {
-      for (let ms = sMs; ms <= eMs; ms += 86400000) {
-        const iso = msToIsoUtc(ms);
-        if (
-          bbvaDaily.dailyMap[iso] === undefined
-          && webankDaily.dailyMap[iso] === undefined
-          && revDaily.dailyMap[iso] === undefined
-        ) continue;
-        const val = round2(
-          (bbvaDaily.dailyMap[iso] || 0)
-          + (webankDaily.dailyMap[iso] || 0)
-          + ((revDaily.dailyMap[iso] || 0) * revFactor)
-          + (cashDaily.dailyMap[iso] !== undefined ? cashDaily.dailyMap[iso] : cashInit)
-        );
-        balanceSeriesRaw.push({ date: iso, value: val });
-        sum += val;
-        days++;
-      }
+    for (let i = 0; i < isoDays.length; i++) {
+      const bv = bbvaVals[i];
+      const wv = webankVals[i];
+      const rv = revVals[i];
+      if (bv === null && wv === null && rv === null) continue;
+      const cv = cashVals[i];
+      const val = round2((bv || 0) + (wv || 0) + ((rv || 0) * revFactor) + (cv !== null ? cv : cashInit));
+      balanceSeriesRaw.push({ date: isoDays[i], value: val });
+      sum += val;
+      days++;
     }
     avgBalance = days > 0 ? round2(sum / days) : 0;
   }
@@ -4620,43 +5044,42 @@ function handleGetAccountDetail(payload) {
   const totalTransactionsCount = matchingTx.length;
   const txLimit = category !== 'all' ? 5000 : 500;
   const topExpenses = matchingTx.slice().sort((a, b) => b.amount - a.amount).slice(0, 100);
-  const transactions = matchingTx.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, txLimit);
+  const transactions = matchingTx.slice().sort((a, b) => cmpStrDesc(a.date, b.date)).slice(0, txLimit);
 
-  return {
-    ok: true,
-    detail: {
-      startDate: startIso,
-      endDate: endIso,
-      account: account,
-      category: category,
-      shareMode: shareMode,
-      avgBalance: avgBalance,
-      totalIncome: totalIncome,
-      grossExpenses: grossExpenses,
-      refunds: refunds,
-      netExpenses: netExpenses,
-      txCount: txCount,
-      totalTransactionsCount: totalTransactionsCount,
-      refundedExcludedCount: refundedExcludedCount,
-      perAccountNet: perAccountNet,
-      categories: categories,
-      topExpenses: topExpenses,
-      transactions: transactions,
-      trends: {
-        granularity: granularity,
-        spendingOverall: bucketKeys.map((k) => ({ key: k, value: round2(spendOverallMap[k] || 0) })),
-        spendingCategory: bucketKeys.map((k) => ({ key: k, value: round2(spendCatMap[k] || 0) })),
-        income: bucketKeys.map((k) => ({ key: k, value: round2(incomeMap[k] || 0) })),
-        balance: balanceSeries,
-      },
+  const detailObj = {
+    startDate: startIso,
+    endDate: endIso,
+    account: account,
+    category: category,
+    shareMode: shareMode,
+    avgBalance: avgBalance,
+    totalIncome: totalIncome,
+    grossExpenses: grossExpenses,
+    refunds: refunds,
+    netExpenses: netExpenses,
+    txCount: txCount,
+    totalTransactionsCount: totalTransactionsCount,
+    refundedExcludedCount: refundedExcludedCount,
+    perAccountNet: perAccountNet,
+    categories: categories,
+    topExpenses: topExpenses,
+    transactions: transactions,
+    trends: {
+      granularity: granularity,
+      spendingOverall: bucketKeys.map((k) => ({ key: k, value: round2(spendOverallMap[k] || 0) })),
+      spendingCategory: bucketKeys.map((k) => ({ key: k, value: round2(spendCatMap[k] || 0) })),
+      income: bucketKeys.map((k) => ({ key: k, value: round2(incomeMap[k] || 0) })),
+      balance: balanceSeries,
     },
   };
+  putCachedAccountDetail(detCacheKey, detailObj);
+  return { ok: true, detail: detailObj };
 }
 
 function buildAiChatContext(allTx, analytics, shareMode, userMessage) {
   const mode = String(shareMode) === '100' ? '100' : '50';
   const revFactor = mode === '50' ? 0.5 : 1.0;
-  const sortedDesc = allTx.slice().sort((a, b) => String(b.Timestamp || b.Data).localeCompare(String(a.Timestamp || a.Data)));
+  const sortedDesc = allTx.slice().sort((a, b) => cmpStrDesc(a.Timestamp || a.Data, b.Timestamp || b.Data));
 
   // Spese nette per anno e per conto
   const yearlyByAccount = {};
@@ -4809,6 +5232,7 @@ function handleRequeueAltroForSearch() {
   if (queuedForAI > 0 && allTx.length > 0 && txSheet.getLastRow() >= 2) {
     const col1315 = allTx.map((tx) => [tx.Categoria, tx.Fonte_Categoria, tx.Flag_Verifica || '']);
     txSheet.getRange(2, 13, col1315.length, 3).setValues(col1315);
+    invalidateReqCache('tx');
   }
 
   return {
@@ -5101,11 +5525,14 @@ function handleAiChat(payload) {
   const ss = getSpreadsheet();
   const allTx = readTransactions(ss);
   const configMap = readConfigMap(ss);
-  const futureExpenses = readFutureExpenses(ss);
-  const analytics = computeDashboardPayload(allTx, configMap, futureExpenses, [], [], null);
+  let analytics = getCachedDashboard(false);
+  if (!analytics) {
+    const futureExpenses = readFutureExpenses(ss);
+    analytics = computeDashboardPayload(allTx, configMap, futureExpenses, [], [], null);
+  }
   const refundLinks = getRefundLinks(configMap);
   const refundMatching = computeRefundMatching(
-    allTx.slice().sort((a, b) => a.Timestamp.localeCompare(b.Timestamp)),
+    allTx.slice().sort(cmpTxAsc),
     refundLinks
   );
 
@@ -5284,16 +5711,17 @@ function handleSaveConfig(payload) {
     }
   });
   setConfigValues(ss, updates);
-  SpreadsheetApp.flush();
   return { ok: true, dashboard: buildDashboardResponse(ss).dashboard };
 }
 
 function handleDeleteRule(payload) {
   const ss = getSpreadsheet();
   const id = String(payload.id || '').trim();
-  const existing = readRules(ss).find((r) => r.id === id);
-  if (existing) {
-    ss.getSheetByName(SHEET_NAMES.RULES).deleteRow(existing._row);
+  const rules = readRules(ss);
+  const idx = rules.findIndex((r) => r.id === id);
+  if (idx !== -1) {
+    ss.getSheetByName(SHEET_NAMES.RULES).deleteRow(rules[idx]._row);
+    rules.splice(idx, 1);
   }
   return { ok: true, dashboard: buildDashboardResponse(ss).dashboard };
 }
@@ -5307,8 +5735,9 @@ function handleSaveRule(payload) {
   if (!rawPattern) throw new Error('Inserisci un pattern regex valido.');
   if (!categoria) throw new Error('Seleziona una categoria.');
 
+  let compiledRe;
   try {
-    new RegExp(rawPattern, 'i');
+    compiledRe = new RegExp(rawPattern, 'i');
   } catch (err) {
     throw new Error('Pattern regex non valido: ' + (err && err.message ? err.message : String(err)));
   }
@@ -5332,25 +5761,44 @@ function handleSaveRule(payload) {
   let ruleId = id;
   if (existing) {
     sheet.getRange(existing._row, 2, 1, 4).setValues([[rawPattern, categoria, tipoOverride, destOverride]]);
+    existing.pattern = rawPattern;
+    existing.categoria = categoria;
+    existing.tipoOverride = tipoOverride;
+    existing.destOverride = destOverride;
+    existing._re = compiledRe;
   } else {
     ruleId = 'M_' + Date.now();
     sheet.appendRow([ruleId, rawPattern, categoria, tipoOverride, destOverride, 'Manuale']);
+    rules.push({
+      _row: sheet.getLastRow(),
+      _re: compiledRe,
+      id: ruleId,
+      pattern: rawPattern,
+      categoria: categoria,
+      tipoOverride: tipoOverride,
+      destOverride: destOverride,
+      origine: 'Manuale',
+    });
   }
 
   let updatedCount = 0;
   if (payload.applyExisting) {
-    const re = new RegExp(rawPattern, 'i');
     const txSheet = ss.getSheetByName(SHEET_NAMES.TX);
     const allTx = readTransactions(ss);
-    allTx.forEach((tx) => {
-      if (tx.Fonte_Categoria === 'Manuale') return;
-      if (re.test(tx.Descrizione) || re.test(tx.Dettaglio_Raw)) {
+    const modifiedRows = [];
+    for (let i = 0; i < allTx.length; i++) {
+      const tx = allTx[i];
+      if (tx.Fonte_Categoria === 'Manuale') continue;
+      if (compiledRe.test(tx.Descrizione) || compiledRe.test(tx.Dettaglio_Raw)) {
         applyCategoryChange(tx, categoria);
-        txSheet.getRange(tx._row, 5, 1, 2).setValues([[tx.Tipo, tx.Conto_Destinazione]]);
-        txSheet.getRange(tx._row, 13, 1, 3).setValues([[tx.Categoria, tx.Fonte_Categoria, tx.Flag_Verifica]]);
+        modifiedRows.push(tx);
         updatedCount++;
       }
-    });
+    }
+    if (modifiedRows.length > 0) {
+      batchWriteTxCategoryUpdates(txSheet, allTx, modifiedRows);
+      if (_reqCache) _reqCache.txRaw = null;
+    }
   }
 
   return {
@@ -5403,7 +5851,7 @@ function median(arr) {
 function computeSalarySplit(allTx) {
   const salaryTx = allTx
     .filter((t) => t.Tipo === 'Entrata' && t.Categoria === 'Stipendio Base' && t.Importo_Netto > 0)
-    .sort((a, b) => String(a.Data || '').localeCompare(String(b.Data || '')));
+    .sort((a, b) => cmpStrAsc(a.Data, b.Data));
   if (salaryTx.length === 0) {
     return { baseMonthly: 0, lastBaseSalary: 0, extraByHash: {}, totalBaseByHash: {} };
   }
@@ -5438,19 +5886,31 @@ function computeSalarySplit(allTx) {
   return { baseMonthly: baseMonthly, lastBaseSalary: lastBaseSalary, extraByHash: extraByHash, totalBaseByHash: totalBaseByHash };
 }
 
-function computeAccountDailySeries(accountTx, startIso, endIso, isCumulativeCash, initialBal) {
-  const endMs = parseIsoToUtcMs(endIso);
+function buildIsoDayRange(startIso, endIso) {
   const startMs = parseIsoToUtcMs(startIso);
-  const initNum = round2(initialBal || 0);
+  const endMs = parseIsoToUtcMs(endIso);
   if (isNaN(startMs) || isNaN(endMs) || startMs > endMs) {
-    return { avgBalance: isCumulativeCash || initNum !== 0 ? initNum : 0, dailyMap: {}, endBalance: isCumulativeCash || initNum !== 0 ? initNum : 0 };
+    return { startMs: NaN, endMs: NaN, isoDays: [] };
   }
+  const totalDays = Math.round((endMs - startMs) / 86400000) + 1;
+  const isoDays = new Array(totalDays);
+  for (let i = 0, ms = startMs; i < totalDays; i++, ms += 86400000) {
+    isoDays[i] = msToIsoUtc(ms);
+  }
+  return { startMs: startMs, endMs: endMs, isoDays: isoDays };
+}
 
-  const sorted = accountTx.slice().sort((a, b) => a.Timestamp.localeCompare(b.Timestamp));
+function computeDailyValuesArray(accountTx, isoDays, isCumulativeCash, initialBal, alreadySorted) {
+  const initNum = round2(initialBal || 0);
+  const n = isoDays.length;
+  if (n === 0) {
+    return { values: [], avgBalance: (isCumulativeCash || initNum !== 0) ? initNum : 0 };
+  }
+  const sorted = alreadySorted ? accountTx : accountTx.slice().sort(cmpTxAsc);
+  const startIso = isoDays[0];
   let ptr = 0;
   let currentBal = (isCumulativeCash || initNum !== 0) ? initNum : null;
 
-  // Avanza prima di startIso per trovare il saldo iniziale al giorno startIso - 1
   while (ptr < sorted.length && sorted[ptr].Data < startIso) {
     const t = sorted[ptr];
     if (isCumulativeCash) {
@@ -5463,12 +5923,11 @@ function computeAccountDailySeries(accountTx, startIso, endIso, isCumulativeCash
     ptr++;
   }
 
+  const values = new Array(n);
   let sumBal = 0;
   let countDays = 0;
-  const dailyMap = {};
-
-  for (let ms = startMs; ms <= endMs; ms += 86400000) {
-    const iso = msToIsoUtc(ms);
+  for (let i = 0; i < n; i++) {
+    const iso = isoDays[i];
     while (ptr < sorted.length && sorted[ptr].Data === iso) {
       const t = sorted[ptr];
       if (isCumulativeCash) {
@@ -5480,25 +5939,38 @@ function computeAccountDailySeries(accountTx, startIso, endIso, isCumulativeCash
       }
       ptr++;
     }
+    values[i] = currentBal;
     if (currentBal !== null) {
-      dailyMap[iso] = currentBal;
       sumBal += currentBal;
       countDays++;
     }
   }
-
   return {
+    values: values,
     avgBalance: countDays > 0 ? round2(sumBal / countDays) : 0,
-    dailyMap: dailyMap,
-    endBalance: currentBal === null ? 0 : round2(currentBal),
   };
+}
+
+function avgDailyValuesSlice(values, startIdx) {
+  let sum = 0;
+  let count = 0;
+  for (let i = startIdx; i < values.length; i++) {
+    const v = values[i];
+    if (v !== null) {
+      sum += v;
+      count++;
+    }
+  }
+  return count > 0 ? round2(sum / count) : 0;
 }
 
 function computeCanonicalPacTransfers(sortedAll) {
   const trEvents = [];
+  const trMs = [];
   const bbvaPacEvents = [];
 
-  sortedAll.forEach((t) => {
+  for (let i = 0; i < sortedAll.length; i++) {
+    const t = sortedAll[i];
     if (t.Conto === 'PAC' && t.Tipo === 'Versamento_PAC') {
       trEvents.push({
         ID_Hash: t.ID_Hash,
@@ -5507,6 +5979,7 @@ function computeCanonicalPacTransfers(sortedAll) {
         amount: round2(t.Importo_Netto),
         source: 'TR',
       });
+      trMs.push(parseIsoToUtcMs(t.Data));
     } else if (t.Conto !== 'PAC' && t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'PAC') {
       bbvaPacEvents.push({
         ID_Hash: t.ID_Hash,
@@ -5516,20 +5989,21 @@ function computeCanonicalPacTransfers(sortedAll) {
         source: t.Conto,
       });
     }
-  });
+  }
 
   const usedTr = {};
   const pairedBbvaHashes = {};
   const unmatchedBbva = [];
 
-  bbvaPacEvents.forEach((b) => {
+  for (let bi = 0; bi < bbvaPacEvents.length; bi++) {
+    const b = bbvaPacEvents[bi];
     const bMs = parseIsoToUtcMs(b.Data);
     let bestIdx = -1;
     let bestDelta = 999;
     for (let i = 0; i < trEvents.length; i++) {
       if (usedTr[i] || trEvents[i].amount <= 0) continue;
       if (Math.abs(trEvents[i].amount - b.amount) >= 0.02) continue;
-      const deltaDays = Math.round((parseIsoToUtcMs(trEvents[i].Data) - bMs) / 86400000);
+      const deltaDays = Math.round((trMs[i] - bMs) / 86400000);
       if (deltaDays >= -2 && deltaDays <= 5 && Math.abs(deltaDays) < Math.abs(bestDelta)) {
         bestDelta = deltaDays;
         bestIdx = i;
@@ -5541,11 +6015,9 @@ function computeCanonicalPacTransfers(sortedAll) {
     } else {
       unmatchedBbva.push(b);
     }
-  });
+  }
 
-  const canonicalEvents = trEvents.concat(unmatchedBbva).sort((a, b) =>
-    String(a.Timestamp || a.Data).localeCompare(String(b.Timestamp || b.Data))
-  );
+  const canonicalEvents = trEvents.concat(unmatchedBbva).sort(cmpTxAsc);
   return { canonicalEvents: canonicalEvents, pairedBbvaHashes: pairedBbvaHashes };
 }
 
@@ -5564,7 +6036,7 @@ function detectRecurringPatterns(sortedAll) {
   const lastGlobalDate = sortedAll.length > 0 ? sortedAll[sortedAll.length - 1].Data : todayIso();
 
   Object.keys(groups).forEach((key) => {
-    const items = groups[key].slice().sort((a, b) => a.Data.localeCompare(b.Data));
+    const items = groups[key]; // already chronologically sorted via sortedAll
     const byMonth = {};
     items.forEach((x) => {
       const ym = x.Data.slice(0, 7);
@@ -5955,7 +6427,9 @@ function applyForfaitAdjustment(sortedAll, configMap) {
     }
   });
 
-  adjusted.sort((a, b) => String(a.Timestamp || a.Data).localeCompare(String(b.Timestamp || b.Data)));
+  if (mode === 'spread' && detectedItems.length > 0) {
+    adjusted.sort(cmpTxAsc);
+  }
   return {
     analyticsTx: adjusted,
     forfaitInfo: {
@@ -6306,8 +6780,7 @@ const REFUND_STOP_WORDS = {
   reso: true, storno: true, accredito: true, transfer: true, from: true,
 };
 
-function refundMerchantTokens(str) {
-  const clean = normalizeDesc(str || '');
+function refundMerchantTokensFromNorm(clean) {
   const raw = clean.split(/[^a-z0-9]+/);
   const seen = {};
   const out = [];
@@ -6321,20 +6794,16 @@ function refundMerchantTokens(str) {
   return out;
 }
 
-function refundMerchantsMatch(descA, descB) {
-  const a = normalizeDesc(descA || '');
-  const b = normalizeDesc(descB || '');
-  if (!a || !b) return { exact: false, shared: 0 };
-  if (a === b) return { exact: true, shared: 2 };
-  if (a.length >= 4 && b.length >= 4 && (a.indexOf(b) !== -1 || b.indexOf(a) !== -1)) {
+function refundMerchantsMatchPre(aNorm, aTokens, bNorm, bTokenSet) {
+  if (!aNorm || !bNorm) return { exact: false, shared: 0 };
+  if (aNorm === bNorm) return { exact: true, shared: 2 };
+  if (aNorm.length >= 4 && bNorm.length >= 4 && (aNorm.indexOf(bNorm) !== -1 || bNorm.indexOf(aNorm) !== -1)) {
     return { exact: false, shared: 2 };
   }
-  const ta = refundMerchantTokens(a);
-  const tb = refundMerchantTokens(b);
-  const tbSet = {};
-  tb.forEach((w) => { tbSet[w] = true; });
   let shared = 0;
-  ta.forEach((w) => { if (tbSet[w]) shared++; });
+  for (let i = 0; i < aTokens.length; i++) {
+    if (bTokenSet[aTokens[i]]) shared++;
+  }
   return { exact: false, shared: shared };
 }
 
@@ -6367,14 +6836,16 @@ function computeRefundMatching(sortedAll, refundLinks) {
   const txById = {};
   const expenses = [];
   const refunds = [];
-  (sortedAll || []).forEach((t) => {
+  const list = sortedAll || [];
+  for (let i = 0; i < list.length; i++) {
+    const t = list[i];
     txById[t.ID_Hash] = t;
     if (t.Tipo === 'Uscita' && t.Importo_Netto < 0) {
       expenses.push(t);
     } else if ((t.Tipo === 'Entrata_Rimborso' || (t.Tipo === 'Entrata' && t.Categoria === 'Rimborsi')) && t.Importo_Netto > 0) {
       refunds.push(t);
     }
-  });
+  }
 
   const expenseRefundedMap = {};
   const verifiedRefundIdSet = {};
@@ -6407,7 +6878,8 @@ function computeRefundMatching(sortedAll, refundLinks) {
 
   // Fase 1: decisioni esplicite dell'utente
   const undecidedRefunds = [];
-  refunds.forEach((r) => {
+  for (let i = 0; i < refunds.length; i++) {
+    const r = refunds[i];
     const refAmt = round2(Math.abs(r.Importo_Netto));
     const lnk = linksByRefund[r.ID_Hash];
     if (lnk && lnk.status === 'ignored') {
@@ -6420,15 +6892,16 @@ function computeRefundMatching(sortedAll, refundLinks) {
         status: 'ignored',
         autoVerified: false,
       });
-      return;
+      continue;
     }
     if (lnk && lnk.status === 'verified') {
       verifiedRefundIdSet[r.ID_Hash] = true;
       let remToAlloc = refAmt;
       const linkedExpenses = [];
-      (lnk.expenseIds || []).forEach((eid) => {
-        const expTx = txById[String(eid)];
-        if (!expTx || remToAlloc <= 0.009) return;
+      const eids = lnk.expenseIds || [];
+      for (let j = 0; j < eids.length; j++) {
+        const expTx = txById[String(eids[j])];
+        if (!expTx || remToAlloc <= 0.009) continue;
         const avail = getRemainingRaw(expTx);
         const alloc = Math.min(remToAlloc, avail > 0 ? avail : Math.abs(expTx.Importo_Netto));
         registerRefundAlloc(r, expTx, round2(alloc));
@@ -6442,7 +6915,7 @@ function computeRefundMatching(sortedAll, refundLinks) {
           amount: round2(Math.abs(expTx.Importo_Netto)),
           allocated: round2(alloc),
         });
-      });
+      }
       verified.push({
         refundId: r.ID_Hash,
         date: r.Data,
@@ -6453,121 +6926,167 @@ function computeRefundMatching(sortedAll, refundLinks) {
         autoVerified: false,
         expenses: linkedExpenses,
       });
-      return;
+      continue;
     }
     undecidedRefunds.push(r);
-  });
+  }
 
-  // Fase 2: matching automatico esatto + candidati ambigui
-  undecidedRefunds.forEach((r) => {
-    const refAmt = round2(Math.abs(r.Importo_Netto));
-    const rMs = parseIsoToUtcMs(r.Data);
-    const minDate = addDaysIso(r.Data, -60);
-    const maxDate = addDaysIso(r.Data, 7);
+  // Fase 2: matching automatico esatto + candidati ambigui (con pre-tokenizzazione e binary search)
+  if (undecidedRefunds.length > 0 && expenses.length > 0) {
+    const expMeta = new Array(expenses.length);
+    for (let i = 0; i < expenses.length; i++) {
+      const e = expenses[i];
+      const norm = normalizeDesc(e.Descrizione || '');
+      expMeta[i] = {
+        e: e,
+        date: e.Data,
+        ms: parseIsoToUtcMs(e.Data),
+        absAmt: round2(Math.abs(e.Importo_Netto)),
+        norm: norm,
+        tokens: refundMerchantTokensFromNorm(norm),
+      };
+    }
 
-    const exactMatches = [];
-    const scoredCandidates = [];
+    const lowerBoundDate = (target) => {
+      let lo = 0;
+      let hi = expMeta.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (expMeta[mid].date < target) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
 
-    expenses.forEach((e) => {
-      if (e.Data < minDate || e.Data > maxDate) return;
-      const rem = getRemainingRaw(e);
-      if (rem <= 0.01) return;
-      const eAmt = round2(Math.abs(e.Importo_Netto));
-      const sameAcc = e.Conto === r.Conto;
-      const mInfo = refundMerchantsMatch(e.Descrizione, r.Descrizione);
-      const rawDiff = Math.abs(rem - refAmt);
-      const eMs = parseIsoToUtcMs(e.Data);
-      const dayDist = Math.round((rMs - eMs) / 86400000); // positivo se spesa prima del rimborso
+    for (let ri = 0; ri < undecidedRefunds.length; ri++) {
+      const r = undecidedRefunds[ri];
+      const refAmt = round2(Math.abs(r.Importo_Netto));
+      const rMs = parseIsoToUtcMs(r.Data);
+      const minDate = addDaysIso(r.Data, -60);
+      const maxDate = addDaysIso(r.Data, 7);
+      const rNorm = normalizeDesc(r.Descrizione || '');
+      const rTokens = refundMerchantTokensFromNorm(rNorm);
+      const rTokenSet = {};
+      for (let k = 0; k < rTokens.length; k++) rTokenSet[rTokens[k]] = true;
 
-      if (sameAcc && (mInfo.exact || mInfo.shared >= 1) && rawDiff <= 0.02) {
-        exactMatches.push({ exp: e, dayDist: Math.abs(dayDist), exactDesc: mInfo.exact });
+      const exactMatches = [];
+      const scoredCandidates = [];
+
+      const startIdx = lowerBoundDate(minDate);
+      for (let ei = startIdx; ei < expMeta.length; ei++) {
+        const em = expMeta[ei];
+        if (em.date > maxDate) break;
+        const e = em.e;
+        const rem = getRemainingRaw(e);
+        if (rem <= 0.01) continue;
+        const sameAcc = e.Conto === r.Conto;
+        const mInfo = refundMerchantsMatchPre(em.norm, em.tokens, rNorm, rTokenSet);
+        const rawDiff = Math.abs(rem - refAmt);
+        const dayDist = Math.round((rMs - em.ms) / 86400000);
+
+        if (sameAcc && (mInfo.exact || mInfo.shared >= 1) && rawDiff <= 0.02) {
+          exactMatches.push({ exp: e, dayDist: Math.abs(dayDist), exactDesc: mInfo.exact });
+        }
+
+        let score = 0;
+        if (mInfo.exact) score += 60;
+        else if (mInfo.shared >= 2) score += 45;
+        else if (mInfo.shared >= 1) score += 32;
+        if (rawDiff <= 0.05) score += 45;
+        else if (rem >= refAmt && (mInfo.exact || mInfo.shared >= 1)) score += 20;
+        if (sameAcc) score += 10;
+        if (dayDist >= 0 && dayDist <= 30) score += 10;
+        else if (dayDist >= -3 && dayDist <= 60) score += 4;
+
+        if ((mInfo.exact || mInfo.shared >= 1 || rawDiff <= 0.05) && score >= 35) {
+          scoredCandidates.push({
+            id: e.ID_Hash,
+            date: e.Data,
+            account: e.Conto,
+            desc: e.Descrizione,
+            category: e.Categoria,
+            amount: em.absAmt,
+            remaining: rem,
+            sameAccount: sameAcc,
+            exactAmount: rawDiff <= 0.05,
+            sameMerchant: mInfo.exact || mInfo.shared >= 1,
+            score: score,
+            dayDist: dayDist,
+          });
+        }
       }
 
-      let score = 0;
-      if (mInfo.exact) score += 60;
-      else if (mInfo.shared >= 2) score += 45;
-      else if (mInfo.shared >= 1) score += 32;
-      if (rawDiff <= 0.05) score += 45;
-      else if (rem >= refAmt && (mInfo.exact || mInfo.shared >= 1)) score += 20;
-      if (sameAcc) score += 10;
-      if (dayDist >= 0 && dayDist <= 30) score += 10;
-      else if (dayDist >= -3 && dayDist <= 60) score += 4;
-
-      if ((mInfo.exact || mInfo.shared >= 1 || rawDiff <= 0.05) && score >= 35) {
-        scoredCandidates.push({
-          id: e.ID_Hash,
-          date: e.Data,
-          account: e.Conto,
-          desc: e.Descrizione,
-          category: e.Categoria,
-          amount: eAmt,
-          remaining: rem,
-          sameAccount: sameAcc,
-          exactAmount: rawDiff <= 0.05,
-          sameMerchant: mInfo.exact || mInfo.shared >= 1,
-          score: score,
-          dayDist: dayDist,
+      if (exactMatches.length === 1) {
+        const winner = exactMatches[0].exp;
+        const alloc = round2(Math.min(refAmt, getRemainingRaw(winner)));
+        verifiedRefundIdSet[r.ID_Hash] = true;
+        registerRefundAlloc(r, winner, alloc);
+        verified.push({
+          refundId: r.ID_Hash,
+          date: r.Data,
+          account: r.Conto,
+          desc: r.Descrizione,
+          amount: refAmt,
+          status: 'verified',
+          autoVerified: true,
+          expenses: [{
+            id: winner.ID_Hash,
+            date: winner.Data,
+            account: winner.Conto,
+            desc: winner.Descrizione,
+            category: winner.Categoria,
+            amount: round2(Math.abs(winner.Importo_Netto)),
+            allocated: alloc,
+          }],
         });
+        continue;
       }
-    });
 
-    if (exactMatches.length === 1) {
-      const winner = exactMatches[0].exp;
-      const alloc = round2(Math.min(refAmt, getRemainingRaw(winner)));
-      verifiedRefundIdSet[r.ID_Hash] = true;
-      registerRefundAlloc(r, winner, alloc);
-      verified.push({
+      scoredCandidates.sort((a, b) => (b.score - a.score) || (Math.abs(a.dayDist) - Math.abs(b.dayDist)));
+      const topCandidates = scoredCandidates.slice(0, 8);
+
+      let suggestedIds = [];
+      for (let i = 0; i < topCandidates.length && suggestedIds.length === 0; i++) {
+        const aMs = parseIsoToUtcMs(topCandidates[i].date);
+        for (let j = i + 1; j < topCandidates.length; j++) {
+          const a = topCandidates[i];
+          const b = topCandidates[j];
+          if (!a.sameMerchant || !b.sameMerchant) continue;
+          const dGap = Math.abs(aMs - parseIsoToUtcMs(b.date)) / 86400000;
+          if (dGap <= 14 && Math.abs((a.remaining + b.remaining) - refAmt) <= 0.05) {
+            suggestedIds = [a.id, b.id];
+            break;
+          }
+        }
+      }
+      if (suggestedIds.length === 0 && topCandidates.length > 0 && topCandidates[0].exactAmount && topCandidates[0].sameMerchant) {
+        suggestedIds = [topCandidates[0].id];
+      }
+
+      pending.push({
         refundId: r.ID_Hash,
         date: r.Data,
         account: r.Conto,
         desc: r.Descrizione,
         amount: refAmt,
-        status: 'verified',
-        autoVerified: true,
-        expenses: [{
-          id: winner.ID_Hash,
-          date: winner.Data,
-          account: winner.Conto,
-          desc: winner.Descrizione,
-          category: winner.Categoria,
-          amount: round2(Math.abs(winner.Importo_Netto)),
-          allocated: alloc,
-        }],
+        suggestedIds: suggestedIds,
+        candidates: topCandidates,
       });
-      return;
     }
-
-    scoredCandidates.sort((a, b) => (b.score - a.score) || (Math.abs(a.dayDist) - Math.abs(b.dayDist)));
-    const topCandidates = scoredCandidates.slice(0, 8);
-
-    // Controlla coppia dello stesso esercente entro ±14gg la cui somma coincide con il rimborso
-    let suggestedIds = [];
-    for (let i = 0; i < topCandidates.length && suggestedIds.length === 0; i++) {
-      for (let j = i + 1; j < topCandidates.length; j++) {
-        const a = topCandidates[i];
-        const b = topCandidates[j];
-        if (!a.sameMerchant || !b.sameMerchant) continue;
-        const dGap = Math.abs(parseIsoToUtcMs(a.date) - parseIsoToUtcMs(b.date)) / 86400000;
-        if (dGap <= 14 && Math.abs((a.remaining + b.remaining) - refAmt) <= 0.05) {
-          suggestedIds = [a.id, b.id];
-          break;
-        }
-      }
+  } else {
+    for (let ri = 0; ri < undecidedRefunds.length; ri++) {
+      const r = undecidedRefunds[ri];
+      pending.push({
+        refundId: r.ID_Hash,
+        date: r.Data,
+        account: r.Conto,
+        desc: r.Descrizione,
+        amount: round2(Math.abs(r.Importo_Netto)),
+        suggestedIds: [],
+        candidates: [],
+      });
     }
-    if (suggestedIds.length === 0 && topCandidates.length > 0 && topCandidates[0].exactAmount && topCandidates[0].sameMerchant) {
-      suggestedIds = [topCandidates[0].id];
-    }
-
-    pending.push({
-      refundId: r.ID_Hash,
-      date: r.Data,
-      account: r.Conto,
-      desc: r.Descrizione,
-      amount: refAmt,
-      suggestedIds: suggestedIds,
-      candidates: topCandidates,
-    });
-  });
+  }
 
   let totalExcludedEur50 = 0;
   let totalExcludedEur100 = 0;
@@ -6587,9 +7106,9 @@ function computeRefundMatching(sortedAll, refundLinks) {
     }
   });
 
-  pending.sort((a, b) => String(b.date).localeCompare(String(a.date)));
-  verified.sort((a, b) => String(b.date).localeCompare(String(a.date)));
-  ignored.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  pending.sort((a, b) => cmpStrDesc(a.date, b.date));
+  verified.sort((a, b) => cmpStrDesc(a.date, b.date));
+  ignored.sort((a, b) => cmpStrDesc(a.date, b.date));
 
   return {
     expenseRefundedMap: expenseRefundedMap,
@@ -6706,7 +7225,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     ? round2(parseNumberEU(configMap.override_saldo_revolut))
     : null;
 
-  const sortedAll = allTx.slice().sort((a, b) => a.Timestamp.localeCompare(b.Timestamp));
+  const sortedAll = allTx.slice().sort(cmpTxAsc);
   const earliestDate = sortedAll.length > 0 ? sortedAll[0].Data : todayIso();
   const lastDate = sortedAll.length > 0 ? sortedAll[sortedAll.length - 1].Data : todayIso();
 
@@ -6779,9 +7298,15 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
   };
 
   const salaryInfo = computeSalarySplit(sortedAll);
-  const bbvaTxAll = sortedAll.filter((t) => t.Conto === 'BBVA');
-  const webankTxAll = sortedAll.filter((t) => t.Conto === 'Webank');
-  const revTxAll = sortedAll.filter((t) => t.Conto === 'Revolut');
+  const bbvaTxAll = [];
+  const webankTxAll = [];
+  const revTxAll = [];
+  for (let i = 0; i < sortedAll.length; i++) {
+    const t = sortedAll[i];
+    if (t.Conto === 'BBVA') bbvaTxAll.push(t);
+    else if (t.Conto === 'Webank') webankTxAll.push(t);
+    else if (t.Conto === 'Revolut') revTxAll.push(t);
+  }
   const latestYear = lastDate.slice(0, 4);
 
   // Extra annuale (anno più recente nei dati) + elenco completo entrate
@@ -6820,12 +7345,105 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       extraAnnualOther = round2(extraAnnualOther + Math.max(0, t.Importo_Netto));
     }
   });
-  incomeItems.sort((a, b) => b.date.localeCompare(a.date));
+  incomeItems.sort((a, b) => cmpStrDesc(a.date, b.date));
   const extraAnnualTotal = round2(extraAnnual13_14 + extraAnnualOther);
 
   const forfaitRes = applyForfaitAdjustment(sortedAll, configMap);
   const analyticsTx = forfaitRes.analyticsTx;
   const forfaitInfo = forfaitRes.forfaitInfo;
+
+  // Precalcola le serie giornaliere UNA sola volta su [earliestDate..lastDate] per tutte le 8 viste
+  const fullRange = buildIsoDayRange(earliestDate, lastDate);
+  const bbvaFullVals = computeDailyValuesArray(bbvaTxAll, fullRange.isoDays, false, 0, true).values;
+  const webankFullVals = computeDailyValuesArray(webankTxAll, fullRange.isoDays, false, webankInit, true).values;
+  const revFullVals = computeDailyValuesArray(revTxAll, fullRange.isoDays, false, 0, true).values;
+  const cashFullVals = computeDailyValuesArray(cashEvents, fullRange.isoDays, true, cashInit, true).values;
+  const lastDateMs = fullRange.endMs;
+  const earliestMs = fullRange.startMs;
+
+  // Hoist alert settimanali/outlier e categoryTrends (indipendenti dal periodo: 2x invece di 8x)
+  function computeModeShared(shareMode) {
+    const revFactor = shareMode === '50' ? 0.5 : 1.0;
+    const weekStart = addDaysIso(lastDate, -6);
+    const prev8Start = addDaysIso(weekStart, -56);
+    const prev8End = addDaysIso(weekStart, -1);
+    const last7ByCat = {};
+    const prev8ByCat = {};
+    const recent14Tx = [];
+    const recent14Start = addDaysIso(lastDate, -13);
+    const allAmountsByCat = {};
+
+    for (let i = 0; i < sortedAll.length; i++) {
+      const t = sortedAll[i];
+      if (t.Tipo !== 'Uscita') continue;
+      const eff = getEffectiveExpenseAmount(t, shareMode, refundMatching);
+      if (eff.fullyRefunded) continue;
+      const amt = eff.amount;
+      if (!allAmountsByCat[t.Categoria]) allAmountsByCat[t.Categoria] = [];
+      allAmountsByCat[t.Categoria].push(amt);
+
+      if (t.Data >= weekStart && t.Data <= lastDate) {
+        last7ByCat[t.Categoria] = round2((last7ByCat[t.Categoria] || 0) + amt);
+      } else if (t.Data >= prev8Start && t.Data <= prev8End) {
+        prev8ByCat[t.Categoria] = round2((prev8ByCat[t.Categoria] || 0) + amt);
+      }
+      if (t.Data >= recent14Start && t.Data <= lastDate) {
+        recent14Tx.push({ tx: t, amt: amt });
+      }
+    }
+
+    const weeklyComparison = [];
+    const alerts = [];
+    const allCats = {};
+    Object.keys(last7ByCat).forEach((c) => { allCats[c] = true; });
+    Object.keys(prev8ByCat).forEach((c) => { allCats[c] = true; });
+
+    Object.keys(allCats).forEach((cat) => {
+      const w7 = round2(last7ByCat[cat] || 0);
+      const avgW = round2((prev8ByCat[cat] || 0) / 8);
+      const deltaPct = avgW > 0 ? round2(((w7 - avgW) / avgW) * 100) : (w7 > 0 ? 100 : 0);
+      weeklyComparison.push({ category: cat, last7: w7, weeklyAvg8: avgW, deltaPct: deltaPct });
+      if (avgW > 0 && w7 >= 15 && deltaPct >= 25 && cat !== 'Casa') {
+        alerts.push({
+          type: 'spike',
+          severity: deltaPct >= 60 ? 'high' : 'medium',
+          category: cat,
+          message: `${cat}: +${Math.round(deltaPct)}% negli ultimi 7 giorni rispetto alla media (${w7.toFixed(0)}€ vs ${avgW.toFixed(0)}€/sett)`,
+        });
+      }
+    });
+    weeklyComparison.sort((a, b) => b.last7 - a.last7);
+
+    const catMedianCache = {};
+    for (let i = 0; i < recent14Tx.length; i++) {
+      const { tx, amt } = recent14Tx[i];
+      const pKey = normalizeDesc(tx.Descrizione);
+      if (recurringInfo.recurringKeySet[pKey] || tx.Categoria === 'Casa') continue;
+      if (catMedianCache[tx.Categoria] === undefined) {
+        catMedianCache[tx.Categoria] = median(allAmountsByCat[tx.Categoria] || []);
+      }
+      const medCat = catMedianCache[tx.Categoria];
+      if (amt >= 100 && ((medCat > 0 && amt >= medCat * 2.5) || amt >= 250)) {
+        alerts.push({
+          type: 'outlier',
+          severity: amt >= 250 ? 'high' : 'medium',
+          category: tx.Categoria,
+          message: `Spesa elevata: ${tx.Descrizione} (${amt.toFixed(2)}€ il ${tx.Data}, ${tx.Conto})`,
+        });
+      }
+    }
+
+    return {
+      alerts: alerts.slice(0, 6),
+      weeklyComparison: weeklyComparison,
+      categoryTrends: computeCategoryTrendsAndMonthlyAlerts(analyticsTx, lastDate, revFactor, refundMatching),
+    };
+  }
+
+  const sharedByMode = {
+    '50': computeModeShared('50'),
+    '100': computeModeShared('100'),
+  };
 
   function buildPeriodView(shareMode, periodKey) {
     const revFactor = shareMode === '50' ? 0.5 : 1.0;
@@ -6836,31 +7454,28 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     if (startIso < earliestDate) startIso = earliestDate;
 
     const pTx = analyticsTx.filter((t) => t.Data >= startIso && t.Data <= lastDate);
-    const daysSpan = Math.max(1, Math.round((parseIsoToUtcMs(lastDate) - parseIsoToUtcMs(startIso)) / 86400000) + 1);
+    const startMs = parseIsoToUtcMs(startIso);
+    const daysSpan = Math.max(1, Math.round((lastDateMs - startMs) / 86400000) + 1);
     const monthsSpan = Math.max(1, daysSpan / 30.4375);
 
-    // Serie giornaliere per saldo medio ponderato
-    const bbvaDaily = computeAccountDailySeries(bbvaTxAll, startIso, lastDate, false, 0);
-    const webankDaily = computeAccountDailySeries(webankTxAll, startIso, lastDate, false, webankInit);
-    const revDaily = computeAccountDailySeries(revTxAll, startIso, lastDate, false, 0);
-    const cashDaily = computeAccountDailySeries(cashEvents, startIso, lastDate, true, cashInit);
+    const startIdx = (!isNaN(earliestMs) && !isNaN(startMs))
+      ? Math.max(0, Math.round((startMs - earliestMs) / 86400000))
+      : 0;
+    const bbvaAvgBal = avgDailyValuesSlice(bbvaFullVals, startIdx);
+    const webankAvgBal = avgDailyValuesSlice(webankFullVals, startIdx);
+    const revAvgBal = avgDailyValuesSlice(revFullVals, startIdx);
+    const cashAvgBal = avgDailyValuesSlice(cashFullVals, startIdx);
 
-    // Saldo medio combinato "Tutti"
     let sumCombined = 0;
     let daysCombined = 0;
-    const sMs = parseIsoToUtcMs(startIso);
-    const eMs = parseIsoToUtcMs(lastDate);
-    for (let ms = sMs; ms <= eMs; ms += 86400000) {
-      const iso = msToIsoUtc(ms);
-      const hasAny = (bbvaDaily.dailyMap[iso] !== undefined)
-        || (webankDaily.dailyMap[iso] !== undefined)
-        || (revDaily.dailyMap[iso] !== undefined);
-      if (!hasAny) continue;
-      const bVal = bbvaDaily.dailyMap[iso] !== undefined ? bbvaDaily.dailyMap[iso] : 0;
-      const wVal = webankDaily.dailyMap[iso] !== undefined ? webankDaily.dailyMap[iso] : 0;
-      const rVal = revDaily.dailyMap[iso] !== undefined ? revDaily.dailyMap[iso] * revFactor : 0;
-      const cVal = cashDaily.dailyMap[iso] !== undefined ? cashDaily.dailyMap[iso] : cashInit;
-      sumCombined += (bVal + wVal + rVal + cVal);
+    const totalLen = fullRange.isoDays.length;
+    for (let i = startIdx; i < totalLen; i++) {
+      const bv = bbvaFullVals[i];
+      const wv = webankFullVals[i];
+      const rv = revFullVals[i];
+      if (bv === null && wv === null && rv === null) continue;
+      const cv = cashFullVals[i];
+      sumCombined += (bv || 0) + (wv || 0) + ((rv || 0) * revFactor) + (cv !== null ? cv : cashInit);
       daysCombined++;
     }
     const avgAll = daysCombined > 0 ? round2(sumCombined / daysCombined) : 0;
@@ -6905,10 +7520,10 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
 
     const accountStats = {
       all: { avgBalance: avgAll, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
-      BBVA: { avgBalance: bbvaDaily.avgBalance, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
-      Webank: { avgBalance: webankDaily.avgBalance, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
-      Revolut: { avgBalance: round2(revDaily.avgBalance * revFactor), expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
-      Contanti: { avgBalance: cashDaily.avgBalance, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
+      BBVA: { avgBalance: bbvaAvgBal, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
+      Webank: { avgBalance: webankAvgBal, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
+      Revolut: { avgBalance: round2(revAvgBal * revFactor), expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
+      Contanti: { avgBalance: cashAvgBal, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
     };
 
     pTx.forEach((t) => {
@@ -7086,71 +7701,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     if (bbvaDirectOut > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Spese dirette BBVA', value: bbvaDirectOut });
     if (bbvaRetained > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Risparmio su BBVA', value: bbvaRetained });
 
-    // Alert automatici: esclude spese ricorrenti (es. affitto), categoria Casa e rimborsi verificati
-    const weekStart = addDaysIso(lastDate, -6);
-    const prev8Start = addDaysIso(weekStart, -56);
-    const prev8End = addDaysIso(weekStart, -1);
-    const last7ByCat = {};
-    const prev8ByCat = {};
-    const recent14Tx = [];
-    const recent14Start = addDaysIso(lastDate, -13);
-    const allAmountsByCat = {};
-
-    sortedAll.forEach((t) => {
-      if (t.Tipo !== 'Uscita') return;
-      const eff = getEffectiveExpenseAmount(t, shareMode, refundMatching);
-      if (eff.fullyRefunded) return;
-      const amt = eff.amount;
-      if (!allAmountsByCat[t.Categoria]) allAmountsByCat[t.Categoria] = [];
-      allAmountsByCat[t.Categoria].push(amt);
-
-      if (t.Data >= weekStart && t.Data <= lastDate) {
-        last7ByCat[t.Categoria] = round2((last7ByCat[t.Categoria] || 0) + amt);
-      } else if (t.Data >= prev8Start && t.Data <= prev8End) {
-        prev8ByCat[t.Categoria] = round2((prev8ByCat[t.Categoria] || 0) + amt);
-      }
-      if (t.Data >= recent14Start && t.Data <= lastDate) {
-        recent14Tx.push({ tx: t, amt: amt });
-      }
-    });
-
-    const weeklyComparison = [];
-    const alerts = [];
-    const allCats = {};
-    Object.keys(last7ByCat).forEach((c) => { allCats[c] = true; });
-    Object.keys(prev8ByCat).forEach((c) => { allCats[c] = true; });
-
-    Object.keys(allCats).forEach((cat) => {
-      const w7 = round2(last7ByCat[cat] || 0);
-      const avgW = round2((prev8ByCat[cat] || 0) / 8);
-      const deltaPct = avgW > 0 ? round2(((w7 - avgW) / avgW) * 100) : (w7 > 0 ? 100 : 0);
-      weeklyComparison.push({ category: cat, last7: w7, weeklyAvg8: avgW, deltaPct: deltaPct });
-      if (avgW > 0 && w7 >= 15 && deltaPct >= 25 && cat !== 'Casa') {
-        alerts.push({
-          type: 'spike',
-          severity: deltaPct >= 60 ? 'high' : 'medium',
-          category: cat,
-          message: `${cat}: +${Math.round(deltaPct)}% negli ultimi 7 giorni rispetto alla media (${w7.toFixed(0)}€ vs ${avgW.toFixed(0)}€/sett)`,
-        });
-      }
-    });
-    weeklyComparison.sort((a, b) => b.last7 - a.last7);
-
-    // Alert spese singole anomale ultimi 14gg (sopprime ricorrenze come affitto e categoria Casa)
-    recent14Tx.forEach(({ tx, amt }) => {
-      const pKey = normalizeDesc(tx.Descrizione);
-      if (recurringInfo.recurringKeySet[pKey] || tx.Categoria === 'Casa') return;
-      const medCat = median(allAmountsByCat[tx.Categoria] || []);
-      if (amt >= 100 && ((medCat > 0 && amt >= medCat * 2.5) || amt >= 250)) {
-        alerts.push({
-          type: 'outlier',
-          severity: amt >= 250 ? 'high' : 'medium',
-          category: tx.Categoria,
-          message: `Spesa elevata: ${tx.Descrizione} (${amt.toFixed(2)}€ il ${tx.Data}, ${tx.Conto})`,
-        });
-      }
-    });
-
+    const modeShared = sharedByMode[shareMode];
     const revBal = round2(silosBase.revolut100 * revFactor);
     const netWorth = round2(silosBase.bbva + silosBase.webank + revBal + silosBase.pac + silosBase.contanti);
 
@@ -7224,9 +7775,9 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
       coupleBalance: coupleBalance,
       categories: categoriesSorted,
       accountDetails: accountStats,
-      alerts: alerts.slice(0, 6),
-      weeklyComparison: weeklyComparison,
-      categoryTrends: computeCategoryTrendsAndMonthlyAlerts(analyticsTx, lastDate, revFactor, refundMatching),
+      alerts: modeShared.alerts,
+      weeklyComparison: modeShared.weeklyComparison,
+      categoryTrends: modeShared.categoryTrends,
     };
   }
 

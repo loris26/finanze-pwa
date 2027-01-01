@@ -2,25 +2,56 @@ import { getCategoryColor } from './constants.js';
 import { escapeHtml, formatDateIT, formatEur, formatMonthLabel, formatPct } from './utils.js';
 
 const chartInstances = new Map();
+const chartLastSig = new WeakMap();
+const pendingResizeEls = new Set();
 let resizeObserver = null;
+let resizeRafId = 0;
+
+function isElementVisible(el) {
+  return Boolean(el && el.isConnected && el.offsetParent !== null && el.clientWidth > 0 && el.clientHeight > 0);
+}
+
+function flushPendingResizes() {
+  resizeRafId = 0;
+  pendingResizeEls.forEach((el) => {
+    if (!isElementVisible(el)) return;
+    const chart = chartInstances.get(el);
+    if (chart && !chart.isDisposed()) chart.resize();
+  });
+  pendingResizeEls.clear();
+}
 
 function ensureInstance(el) {
   if (!el || typeof window.echarts === 'undefined') return null;
+  if (!isElementVisible(el)) return null;
   let inst = chartInstances.get(el);
   if (!inst || inst.isDisposed()) {
     inst = window.echarts.init(el, null, { renderer: 'canvas' });
     chartInstances.set(el, inst);
     if (!resizeObserver && typeof ResizeObserver !== 'undefined') {
       resizeObserver = new ResizeObserver((entries) => {
-        entries.forEach((entry) => {
-          const chart = chartInstances.get(entry.target);
-          if (chart && !chart.isDisposed()) chart.resize();
-        });
+        for (let i = 0; i < entries.length; i++) {
+          pendingResizeEls.add(entries[i].target);
+        }
+        if (!resizeRafId) {
+          resizeRafId = requestAnimationFrame(flushPendingResizes);
+        }
       });
     }
     if (resizeObserver) resizeObserver.observe(el);
   }
   return inst;
+}
+
+function applyChartOption(el, chart, sig, optionBuilder, notMerge = true) {
+  if (sig && chartLastSig.get(el) === sig) return;
+  const opt = optionBuilder();
+  if (opt.animation === undefined) {
+    opt.animationDuration = opt.animationDuration !== undefined ? Math.min(opt.animationDuration, 220) : 180;
+    opt.animationDurationUpdate = opt.animationDurationUpdate !== undefined ? Math.min(opt.animationDurationUpdate, 160) : 140;
+  }
+  chart.setOption(opt, notMerge);
+  if (sig) chartLastSig.set(el, sig);
 }
 
 function moneyLabel(val, privacyMode) {
@@ -35,6 +66,7 @@ function getChartTheme() {
   const isLight = document.documentElement.dataset.theme === 'light';
   return isLight
     ? {
+        themeKey: 'light',
         tooltipBg: '#ffffff',
         tooltipBorder: 'rgba(15,23,42,0.12)',
         tooltipText: '#0f172a',
@@ -52,6 +84,7 @@ function getChartTheme() {
         hbarPct: '#475569',
       }
     : {
+        themeKey: 'dark',
         tooltipBg: '#131922',
         tooltipBorder: 'rgba(255,255,255,0.1)',
         tooltipText: '#e6edf3',
@@ -71,24 +104,28 @@ function getChartTheme() {
 }
 
 export function renderFlowsBarChart(el, monthlySeries, privacyMode) {
+  if (!el || !isElementVisible(el)) return;
   const chart = ensureInstance(el);
   if (!chart) {
-    el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline.</div>';
+    if (typeof window.echarts === 'undefined') el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline.</div>';
     return;
   }
   if (!monthlySeries || monthlySeries.length === 0) {
+    chartLastSig.delete(el);
     chart.clear();
     return;
   }
 
   const t = getChartTheme();
+  const sig = `flowsBar|${t.themeKey}|${privacyMode ? 1 : 0}|${monthlySeries.length}|${monthlySeries[0].month}|${monthlySeries[monthlySeries.length - 1].month}|${monthlySeries.reduce((s, m) => s + (m.toRevolut || 0) + (m.toWebank || 0) + (m.toPac || 0) + (m.toCash || 0), 0)}`;
+  if (chartLastSig.get(el) === sig) return;
   const labels = monthlySeries.map((m) => formatMonthLabel(m.month));
   const revData = monthlySeries.map((m) => m.toRevolut);
   const webankData = monthlySeries.map((m) => m.toWebank || 0);
   const pacData = monthlySeries.map((m) => m.toPac);
   const cashData = monthlySeries.map((m) => m.toCash);
 
-  chart.setOption({
+  applyChartOption(el, chart, sig, () => ({
     backgroundColor: 'transparent',
     tooltip: {
       trigger: 'axis',
@@ -165,21 +202,27 @@ export function renderFlowsBarChart(el, monthlySeries, privacyMode) {
         itemStyle: { color: '#34d399', borderRadius: [4, 4, 0, 0] },
       },
     ],
-  }, true);
+  }), true);
 }
 
 export function renderFlowsSankeyChart(el, sankeyLinks, privacyMode) {
+  if (!el || !isElementVisible(el)) return;
   const chart = ensureInstance(el);
   if (!chart) {
-    el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline.</div>';
+    if (typeof window.echarts === 'undefined') el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline.</div>';
     return;
   }
   if (!sankeyLinks || sankeyLinks.length === 0) {
+    chartLastSig.delete(el);
     chart.clear();
     return;
   }
 
   const t = getChartTheme();
+  const totalIn = sankeyLinks.reduce((s, l) => s + l.value, 0);
+  const sig = `flowsSankey|${t.themeKey}|${privacyMode ? 1 : 0}|${sankeyLinks.length}|${totalIn.toFixed(2)}|${sankeyLinks.map((l) => `${l.target}:${l.value}`).join(',')}`;
+  if (chartLastSig.get(el) === sig) return;
+
   const nodeColors = {
     'Entrate BBVA': '#38bdf8',
     'Revolut': '#2dd4bf',
@@ -200,9 +243,7 @@ export function renderFlowsSankeyChart(el, sankeyLinks, privacyMode) {
     itemStyle: { color: nodeColors[name] || '#94a3b8', borderColor: 'transparent' },
   }));
 
-  const totalIn = sankeyLinks.reduce((s, l) => s + l.value, 0);
-
-  chart.setOption({
+  applyChartOption(el, chart, sig, () => ({
     backgroundColor: 'transparent',
     tooltip: {
       trigger: 'item',
@@ -230,7 +271,7 @@ export function renderFlowsSankeyChart(el, sankeyLinks, privacyMode) {
       nodeGap: 14,
       nodeAlign: 'justify',
       draggable: false,
-      animationDuration: 320,
+      animationDuration: 200,
       emphasis: { focus: 'adjacency' },
       lineStyle: { color: 'source', curveness: 0.5, opacity: 0.42 },
       label: {
@@ -245,16 +286,18 @@ export function renderFlowsSankeyChart(el, sankeyLinks, privacyMode) {
       data: nodes,
       links: sankeyLinks,
     }],
-  }, true);
+  }), true);
 }
 
 export function renderCategoriesChart(el, categories, chartType, privacyMode, onCategoryClick) {
+  if (!el || !isElementVisible(el)) return;
   const chart = ensureInstance(el);
   if (!chart) {
-    el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline.</div>';
+    if (typeof window.echarts === 'undefined') el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline.</div>';
     return;
   }
   if (!categories || categories.length === 0) {
+    chartLastSig.delete(el);
     chart.clear();
     return;
   }
@@ -262,10 +305,12 @@ export function renderCategoriesChart(el, categories, chartType, privacyMode, on
   const t = getChartTheme();
   const total = categories.reduce((s, c) => s + c.amount, 0);
   const clickable = typeof onCategoryClick === 'function';
+  const sig = `cats|${chartType}|${t.themeKey}|${privacyMode ? 1 : 0}|${clickable ? 1 : 0}|${categories.length}|${total.toFixed(2)}|${categories[0]?.name}:${categories[0]?.amount}`;
+  if (chartLastSig.get(el) === sig) return;
 
   if (chartType === 'hbar') {
     const revCats = categories.slice(0, 10).reverse();
-    chart.setOption({
+    applyChartOption(el, chart, sig, () => ({
       backgroundColor: 'transparent',
       tooltip: {
         trigger: 'axis',
@@ -311,7 +356,7 @@ export function renderCategoriesChart(el, categories, chartType, privacyMode, on
           formatter: (p) => formatPct(revCats[p.dataIndex].pct, { decimals: 0 }),
         },
       }],
-    }, true);
+    }), true);
     chart.off('click');
     if (clickable) {
       chart.on('click', (p) => {
@@ -323,7 +368,7 @@ export function renderCategoriesChart(el, categories, chartType, privacyMode, on
   }
 
   // Donut interattivo
-  chart.setOption({
+  applyChartOption(el, chart, sig, () => ({
     backgroundColor: 'transparent',
     tooltip: {
       trigger: 'item',
@@ -385,14 +430,14 @@ export function renderCategoriesChart(el, categories, chartType, privacyMode, on
           style: {
             text: 'Totale uscite',
             fill: t.donutSub,
-            font: '500 11px "Plus Jakarta Sans", sans-serif',
+            font: '500 11px "Plus Jakarta Sans, sans-serif',
             textAlign: 'center',
           },
           top: 14,
         },
       ],
     }],
-  }, true);
+  }), true);
   chart.off('click');
   if (clickable) {
     chart.on('click', (p) => {
@@ -402,20 +447,24 @@ export function renderCategoriesChart(el, categories, chartType, privacyMode, on
 }
 
 export function renderIncomeBarChart(el, monthlySeries, privacyMode) {
+  if (!el || !isElementVisible(el)) return;
   const chart = ensureInstance(el);
   if (!chart) {
-    el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline.</div>';
+    if (typeof window.echarts === 'undefined') el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline.</div>';
     return;
   }
   if (!monthlySeries || monthlySeries.length === 0) {
+    chartLastSig.delete(el);
     chart.clear();
     return;
   }
   const t = getChartTheme();
-  const labels = monthlySeries.map((m) => formatMonthLabel(m.month));
   const vals = monthlySeries.map((m) => m.amount);
+  const sig = `incBar|${t.themeKey}|${privacyMode ? 1 : 0}|${monthlySeries.length}|${monthlySeries[0].month}|${monthlySeries[monthlySeries.length - 1].month}|${vals.reduce((s, v) => s + v, 0).toFixed(2)}`;
+  if (chartLastSig.get(el) === sig) return;
+  const labels = monthlySeries.map((m) => formatMonthLabel(m.month));
 
-  chart.setOption({
+  applyChartOption(el, chart, sig, () => ({
     backgroundColor: 'transparent',
     tooltip: {
       trigger: 'axis',
@@ -453,7 +502,7 @@ export function renderIncomeBarChart(el, monthlySeries, privacyMode) {
       barMaxWidth: 26,
       itemStyle: { color: '#34d399', borderRadius: [4, 4, 0, 0] },
     }],
-  }, true);
+  }), true);
 }
 
 function trendBucketLabel(key, granularity, multiYear) {
@@ -481,10 +530,10 @@ export function renderDetailTrendChart(el, {
   label = '',
   privacyMode = false,
 } = {}) {
-  if (!el) return;
+  if (!el || !isElementVisible(el)) return;
   const chart = ensureInstance(el);
   if (!chart) {
-    el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline.</div>';
+    if (typeof window.echarts === 'undefined') el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline.</div>';
     return;
   }
   const t = getChartTheme();
@@ -497,17 +546,20 @@ export function renderDetailTrendChart(el, {
     (spendingSeries || []).forEach((p) => { keySet.add(p.key); spMap[p.key] = Number(p.value) || 0; });
     const keys = Array.from(keySet).sort();
     if (keys.length === 0) {
+      chartLastSig.delete(el);
       chart.clear();
       return;
     }
-    const years = new Set(keys.map((k) => String(k || '').slice(0, 4)));
-    const multiYear = years.size > 1;
-    const labels = keys.map((k) => trendBucketLabel(k, granularity, multiYear));
     const incVals = keys.map((k) => incMap[k] || 0);
     const spVals = keys.map((k) => spMap[k] || 0);
     const spName = spendingLabel || 'Spese';
+    const sig = `detBoth|${granularity}|${t.themeKey}|${privacyMode ? 1 : 0}|${spName}|${keys.length}|${keys[0]}|${keys[keys.length - 1]}|${incVals.reduce((s, v) => s + v, 0).toFixed(2)}|${spVals.reduce((s, v) => s + v, 0).toFixed(2)}`;
+    if (chartLastSig.get(el) === sig) return;
+    const years = new Set(keys.map((k) => String(k || '').slice(0, 4)));
+    const multiYear = years.size > 1;
+    const labels = keys.map((k) => trendBucketLabel(k, granularity, multiYear));
 
-    chart.setOption({
+    applyChartOption(el, chart, sig, () => ({
       backgroundColor: 'transparent',
       legend: {
         top: 0,
@@ -601,21 +653,24 @@ export function renderDetailTrendChart(el, {
           z: 6,
         },
       ],
-    }, true);
+    }), true);
     return;
   }
 
   if (!series || series.length === 0) {
+    chartLastSig.delete(el);
     chart.clear();
     return;
   }
   const isBalance = mode === 'balance';
   const useLine = isBalance || chartType === 'line';
   const keys = series.map((p) => (isBalance ? p.date : p.key));
+  const vals = series.map((p) => p.value);
+  const sig = `det|${mode}|${chartType}|${granularity}|${t.themeKey}|${privacyMode ? 1 : 0}|${color}|${label}|${avgLine}|${keys.length}|${keys[0]}|${keys[keys.length - 1]}|${vals.reduce((s, v) => s + (Number(v) || 0), 0).toFixed(2)}`;
+  if (chartLastSig.get(el) === sig) return;
   const years = new Set(keys.map((k) => String(k || '').slice(0, 4)));
   const multiYear = years.size > 1;
   const labels = keys.map((k) => trendBucketLabel(k, isBalance ? 'day' : granularity, multiYear));
-  const vals = series.map((p) => p.value);
 
   const markLine = (avgLine && (isBalance || avgLine > 0)) ? {
     silent: true,
@@ -655,7 +710,7 @@ export function renderDetailTrendChart(el, {
     markLine,
   };
 
-  chart.setOption({
+  applyChartOption(el, chart, sig, () => ({
     backgroundColor: 'transparent',
     tooltip: {
       trigger: 'axis',
@@ -694,31 +749,35 @@ export function renderDetailTrendChart(el, {
       },
     },
     series: [baseSeries],
-  }, true);
+  }), true);
 }
 
 /**
  * Grafico storico ad area impilata del Patrimonio Netto (Liquidità + PAC versato).
  */
 export function renderNetWorthHistoryChart(el, points, shareMode = '50', privacyMode = false) {
-  if (!el) return;
+  if (!el || !isElementVisible(el)) return;
   const chart = ensureInstance(el);
   if (!chart) {
-    el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline.</div>';
+    if (typeof window.echarts === 'undefined') el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline.</div>';
     return;
   }
   if (!points || points.length === 0) {
+    chartLastSig.delete(el);
     chart.clear();
     return;
   }
   const t = getChartTheme();
   const is100 = String(shareMode) === '100';
+  const lastPt = points[points.length - 1];
+  const sig = `nw|${t.themeKey}|${is100 ? '100' : '50'}|${privacyMode ? 1 : 0}|${points.length}|${points[0].month}|${lastPt.month}|${is100 ? lastPt.netWorth100 : lastPt.netWorth50}|${lastPt.pac}`;
+  if (chartLastSig.get(el) === sig) return;
   const labels = points.map((p) => formatMonthLabel(p.month));
   const liqVals = points.map((p) => (is100 ? p.liquidity100 : p.liquidity50));
   const pacVals = points.map((p) => p.pac);
   const totVals = points.map((p) => (is100 ? p.netWorth100 : p.netWorth50));
 
-  chart.setOption({
+  applyChartOption(el, chart, sig, () => ({
     backgroundColor: 'transparent',
     legend: {
       bottom: 0,
@@ -794,21 +853,28 @@ export function renderNetWorthHistoryChart(el, points, shareMode = '50', privacy
         areaStyle: { color: 'rgba(245,196,81,0.30)' },
       },
     ],
-  }, true);
+  }), true);
 }
 
 export function renderSpendingSankeyChart(el, links, privacyMode, onCategoryClick) {
+  if (!el || !isElementVisible(el)) return;
   const chart = ensureInstance(el);
   if (!chart) {
-    el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline.</div>';
+    if (typeof window.echarts === 'undefined') el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline.</div>';
     return;
   }
   if (!links || links.length === 0) {
+    chartLastSig.delete(el);
     chart.clear();
     return;
   }
 
   const t = getChartTheme();
+  const totalOut = links.reduce((s, l) => s + l.value, 0);
+  const clickable = typeof onCategoryClick === 'function';
+  const sig = `spSankey|${t.themeKey}|${privacyMode ? 1 : 0}|${clickable ? 1 : 0}|${links.length}|${totalOut.toFixed(2)}|${links[0]?.source}:${links[0]?.target}:${links[0]?.value}`;
+  if (chartLastSig.get(el) === sig) return;
+
   const accountColors = {
     BBVA: '#38bdf8',
     Webank: '#818cf8',
@@ -837,10 +903,7 @@ export function renderSpendingSankeyChart(el, links, privacyMode, onCategoryClic
     });
   });
 
-  const totalOut = links.reduce((s, l) => s + l.value, 0);
-  const clickable = typeof onCategoryClick === 'function';
-
-  chart.setOption({
+  applyChartOption(el, chart, sig, () => ({
     backgroundColor: 'transparent',
     tooltip: {
       trigger: 'item',
@@ -871,7 +934,7 @@ export function renderSpendingSankeyChart(el, links, privacyMode, onCategoryClic
       nodeGap: 11,
       nodeAlign: 'justify',
       draggable: false,
-      animationDuration: 320,
+      animationDuration: 200,
       emphasis: { focus: 'adjacency' },
       lineStyle: { color: 'source', curveness: 0.5, opacity: 0.42 },
       label: {
@@ -887,7 +950,7 @@ export function renderSpendingSankeyChart(el, links, privacyMode, onCategoryClic
       data: nodes,
       links,
     }],
-  }, true);
+  }), true);
 
   chart.off('click');
   if (clickable) {
@@ -905,23 +968,27 @@ export function renderSpendingSankeyChart(el, links, privacyMode, onCategoryClic
  * Grafico area impilata per il Prospetto Futuro (Liquidità stimata + PAC stimato).
  */
 export function renderProjectionTimelineChart(el, timeline, privacyMode = false) {
-  if (!el) return;
+  if (!el || !isElementVisible(el)) return;
   const chart = ensureInstance(el);
   if (!chart) {
-    el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline.</div>';
+    if (typeof window.echarts === 'undefined') el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline.</div>';
     return;
   }
   if (!timeline || timeline.length === 0) {
+    chartLastSig.delete(el);
     chart.clear();
     return;
   }
   const t = getChartTheme();
+  const lastPt = timeline[timeline.length - 1];
+  const sig = `proj|${t.themeKey}|${privacyMode ? 1 : 0}|${timeline.length}|${timeline[0].month}|${lastPt.month}|${lastPt.total}|${lastPt.pac}`;
+  if (chartLastSig.get(el) === sig) return;
   const labels = timeline.map((p) => formatMonthLabel(p.month));
   const liqVals = timeline.map((p) => p.liquidity);
   const pacVals = timeline.map((p) => p.pac);
   const totVals = timeline.map((p) => p.total);
 
-  chart.setOption({
+  applyChartOption(el, chart, sig, () => ({
     backgroundColor: 'transparent',
     legend: {
       bottom: 0,
@@ -991,29 +1058,33 @@ export function renderProjectionTimelineChart(el, timeline, privacyMode = false)
         areaStyle: { color: 'rgba(245,196,81,0.30)' },
       },
     ],
-  }, true);
+  }), true);
 }
 
 export function renderPacMonthlyTrendChart(el, monthlySeries, privacyMode = false) {
+  if (!el || !isElementVisible(el)) return;
   const chart = ensureInstance(el);
   if (!chart) {
-    if (el) el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline</div>';
+    if (el && typeof window.echarts === 'undefined') el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline</div>';
     return;
   }
   if (!monthlySeries || monthlySeries.length === 0) {
+    chartLastSig.delete(el);
     chart.clear();
     return;
   }
   const t = getChartTheme();
-
-  const labels = monthlySeries.map((m) => formatMonthLabel(m.month));
   const vals = monthlySeries.map((m) => Number(m.amount) || 0);
   const total = vals.reduce((s, v) => s + v, 0);
+  const sig = `pacTrend|${t.themeKey}|${privacyMode ? 1 : 0}|${monthlySeries.length}|${monthlySeries[0].month}|${monthlySeries[monthlySeries.length - 1].month}|${total.toFixed(2)}`;
+  if (chartLastSig.get(el) === sig) return;
+
+  const labels = monthlySeries.map((m) => formatMonthLabel(m.month));
   const avg = vals.length > 0 ? total / vals.length : 0;
 
-  chart.setOption({
+  applyChartOption(el, chart, sig, () => ({
     backgroundColor: 'transparent',
-    animationDuration: 450,
+    animationDuration: 200,
     tooltip: {
       trigger: 'axis',
       axisPointer: { type: 'shadow' },
@@ -1076,11 +1147,13 @@ export function renderPacMonthlyTrendChart(el, monthlySeries, privacyMode = fals
           : undefined,
       },
     ],
-  }, true);
+  }), true);
 }
 
 export function resizeAllCharts() {
-  chartInstances.forEach((chart) => {
-    if (chart && !chart.isDisposed()) chart.resize();
+  chartInstances.forEach((chart, el) => {
+    if (chart && !chart.isDisposed() && isElementVisible(el)) {
+      chart.resize();
+    }
   });
 }

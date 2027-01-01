@@ -1,4 +1,4 @@
-const CACHE_NAME = 'finanze-pwa-v25';
+const CACHE_NAME = 'finanze-pwa-v26';
 const ECHARTS_URL = 'https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js';
 const STATIC_ASSETS = [
   './',
@@ -46,6 +46,21 @@ function isWhitelistedCdnAsset(url) {
   return false;
 }
 
+function fetchWithTimeout(req, ms) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timeout')), ms);
+    fetch(req)
+      .then((resp) => {
+        clearTimeout(timer);
+        resolve(resp);
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
@@ -60,19 +75,42 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Asset locali (app shell HTML/JS/CSS): network-first con fallback a cache
-  // per evitare di restare bloccati su versioni vecchie dopo un deploy su GitHub Pages
   if (url.origin === self.location.origin) {
+    const isHtmlNav = req.mode === 'navigate'
+      || url.pathname.endsWith('/')
+      || url.pathname.endsWith('/index.html');
+
+    // Navigazione HTML: network-first con timeout rapido (1.2s) per ricevere subito i deploy
+    // senza restare bloccati su rete mobile lenta
+    if (isHtmlNav) {
+      event.respondWith(
+        fetchWithTimeout(req, 1200)
+          .then((resp) => {
+            if (resp && resp.status === 200) {
+              const copy = resp.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
+            }
+            return resp;
+          })
+          .catch(() => caches.match(req).then((c) => c || fetch(req)))
+      );
+      return;
+    }
+
+    // Asset statici locali (JS, CSS, manifest, icone): stale-while-revalidate per avvio istantaneo
     event.respondWith(
-      fetch(req)
-        .then((resp) => {
-          if (resp && resp.status === 200) {
-            const copy = resp.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
-          }
-          return resp;
-        })
-        .catch(() => caches.match(req))
+      caches.match(req).then((cached) => {
+        const networkFetch = fetch(req)
+          .then((resp) => {
+            if (resp && resp.status === 200) {
+              const copy = resp.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
+            }
+            return resp;
+          })
+          .catch(() => cached);
+        return cached || networkFetch;
+      })
     );
     return;
   }

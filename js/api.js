@@ -93,25 +93,163 @@ function migrateDemoState(state) {
   return state;
 }
 
+let _demoStateCache = null;
+let _demoSaveTimer = null;
+let _pendingLiveCache = null;
+let _liveCacheTimer = null;
+
+const DETAIL_CACHE_MAX = 40;
+const DETAIL_CACHE_TTL_MS = 5 * 60 * 1000;
+const TX_CACHE_MAX = 20;
+const TX_CACHE_TTL_MS = 3 * 60 * 1000;
+const _detailCache = new Map();
+const _txListCache = new Map();
+
+const READ_ONLY_ACTIONS = new Set(['getDashboard', 'getAccountDetail', 'getTransactions', 'aiChat']);
+
+export function invalidateClientCaches() {
+  _detailCache.clear();
+  _txListCache.clear();
+}
+
+function lruGet(map, key, ttlMs) {
+  const entry = map.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.ts > ttlMs) {
+    map.delete(key);
+    return null;
+  }
+  // Refresh LRU order
+  map.delete(key);
+  map.set(key, entry);
+  return entry.value;
+}
+
+function lruSet(map, key, value, maxSize) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, { value, ts: Date.now() });
+  while (map.size > maxSize) {
+    const oldest = map.keys().next().value;
+    map.delete(oldest);
+  }
+}
+
+function buildDetailCacheKey(settings, params = {}) {
+  const mode = settings && settings.mode === 'live' ? 'live' : 'demo';
+  const url = mode === 'live' ? String(settings.apiUrl || '').trim() : 'demo';
+  return [
+    mode,
+    url,
+    String(params.account || 'all'),
+    String(params.preset || '12m'),
+    String(params.startDate || ''),
+    String(params.endDate || ''),
+    String(params.category || 'all'),
+    String(params.shareMode || '50'),
+  ].join('|');
+}
+
+function buildTxCacheKey(settings, params = {}) {
+  const mode = settings && settings.mode === 'live' ? 'live' : 'demo';
+  const url = mode === 'live' ? String(settings.apiUrl || '').trim() : 'demo';
+  return [
+    mode,
+    url,
+    String(params.filter || 'pending'),
+    String(params.account || 'all'),
+    String(params.search || '').trim().toLowerCase(),
+    String(params.page || 1),
+    String(params.pageSize || 40),
+  ].join('|');
+}
+
+export function hydrateDashboardPayload(dash) {
+  if (!dash || !dash._sharedByMode || !dash.views) return dash;
+  const modes = ['50', '100'];
+  const periods = ['3m', '6m', '12m', 'all'];
+  for (let mi = 0; mi < modes.length; mi++) {
+    const m = modes[mi];
+    const shared = dash._sharedByMode[m];
+    const modeViews = dash.views[m];
+    if (!shared || !modeViews) continue;
+    for (let pi = 0; pi < periods.length; pi++) {
+      const v = modeViews[periods[pi]];
+      if (!v) continue;
+      if (v.alerts === undefined) v.alerts = shared.alerts || [];
+      if (v.weeklyComparison === undefined) v.weeklyComparison = shared.weeklyComparison || null;
+      if (v.categoryTrends === undefined) v.categoryTrends = shared.categoryTrends || null;
+    }
+  }
+  return dash;
+}
+
+function flushDemoStateSave() {
+  if (_demoSaveTimer) {
+    clearTimeout(_demoSaveTimer);
+    _demoSaveTimer = null;
+  }
+  if (_demoStateCache) {
+    try {
+      localStorage.setItem(STORAGE_KEYS.DEMO_STATE, JSON.stringify(_demoStateCache));
+    } catch (_) {}
+  }
+}
+
+function flushLiveCacheSave() {
+  if (_liveCacheTimer) {
+    clearTimeout(_liveCacheTimer);
+    _liveCacheTimer = null;
+  }
+  if (_pendingLiveCache) {
+    const payload = _pendingLiveCache;
+    _pendingLiveCache = null;
+    try {
+      localStorage.setItem(STORAGE_KEYS.LIVE_CACHE, JSON.stringify(payload));
+    } catch (_) {}
+  }
+}
+
+if (typeof window !== 'undefined' && window.addEventListener) {
+  window.addEventListener('pagehide', () => {
+    flushDemoStateSave();
+    flushLiveCacheSave();
+  });
+  window.addEventListener('beforeunload', () => {
+    flushDemoStateSave();
+    flushLiveCacheSave();
+  });
+}
+
 function loadDemoState() {
+  if (_demoStateCache) return _demoStateCache;
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.DEMO_STATE);
-    if (raw) return migrateDemoState(JSON.parse(raw));
+    if (raw) {
+      _demoStateCache = migrateDemoState(JSON.parse(raw));
+      return _demoStateCache;
+    }
   } catch (_) {}
   const fresh = createInitialDemoState();
-  saveDemoState(fresh);
+  _demoStateCache = fresh;
+  saveDemoState(fresh, true);
   return fresh;
 }
 
-function saveDemoState(state) {
-  try {
-    localStorage.setItem(STORAGE_KEYS.DEMO_STATE, JSON.stringify(state));
-  } catch (_) {}
+function saveDemoState(state, immediate = false) {
+  _demoStateCache = state;
+  invalidateClientCaches();
+  if (immediate) {
+    flushDemoStateSave();
+    return;
+  }
+  if (_demoSaveTimer) clearTimeout(_demoSaveTimer);
+  _demoSaveTimer = setTimeout(flushDemoStateSave, 150);
 }
 
 export function resetDemoState() {
   const fresh = createInitialDemoState();
-  saveDemoState(fresh);
+  _demoStateCache = fresh;
+  saveDemoState(fresh, true);
   return fresh;
 }
 
@@ -122,7 +260,7 @@ export function loadLiveDashboardCache(settings) {
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!parsed || parsed.apiUrl !== String(settings.apiUrl).trim() || !parsed.dashboard) return null;
-    return { dashboard: parsed.dashboard, savedAt: parsed.savedAt || '' };
+    return { dashboard: hydrateDashboardPayload(parsed.dashboard), savedAt: parsed.savedAt || '' };
   } catch (_) {
     return null;
   }
@@ -130,35 +268,54 @@ export function loadLiveDashboardCache(settings) {
 
 export function saveLiveDashboardCache(settings, dashboard) {
   if (!settings || settings.mode !== 'live' || !settings.apiUrl || !dashboard) return;
-  try {
-    localStorage.setItem(STORAGE_KEYS.LIVE_CACHE, JSON.stringify({
-      apiUrl: String(settings.apiUrl).trim(),
-      savedAt: new Date().toISOString(),
-      dashboard,
-    }));
-  } catch (_) {}
+  _pendingLiveCache = {
+    apiUrl: String(settings.apiUrl).trim(),
+    savedAt: new Date().toISOString(),
+    dashboard,
+  };
+  if (_liveCacheTimer) clearTimeout(_liveCacheTimer);
+  if (typeof requestIdleCallback === 'function') {
+    requestIdleCallback(() => flushLiveCacheSave(), { timeout: 600 });
+  } else {
+    _liveCacheTimer = setTimeout(flushLiveCacheSave, 150);
+  }
 }
 
 export function clearLiveDashboardCache() {
+  _pendingLiveCache = null;
+  if (_liveCacheTimer) {
+    clearTimeout(_liveCacheTimer);
+    _liveCacheTimer = null;
+  }
+  invalidateClientCaches();
   try {
     localStorage.removeItem(STORAGE_KEYS.LIVE_CACHE);
   } catch (_) {}
 }
 
-async function callBackendPost(settings, action, payload = {}) {
+async function callBackendPost(settings, action, payload = {}, opts = {}) {
   const url = String(settings.apiUrl || '').trim();
   const token = String(settings.appToken || '').trim();
   if (!url || !token) {
     throw new Error('Configura URL Web App e App Token nelle Impostazioni.');
   }
 
+  const wirePayload = (payload && typeof payload === 'object') ? { ...payload } : {};
+  delete wirePayload.signal;
+  if (action !== 'getAccountDetail' && action !== 'getTransactions' && action !== 'aiChat') {
+    wirePayload.compact = true;
+  }
+
   // Content-Type text/plain evita il preflight CORS OPTIONS su Google Apps Script
-  const resp = await fetch(url, {
+  const fetchOpts = {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
     redirect: 'follow',
-    body: JSON.stringify({ action, token, payload }),
-  });
+    body: JSON.stringify({ action, token, payload: wirePayload }),
+  };
+  if (opts && opts.signal) fetchOpts.signal = opts.signal;
+
+  const resp = await fetch(url, fetchOpts);
 
   if (!resp.ok) {
     throw new Error(`Errore HTTP ${resp.status} dal backend.`);
@@ -167,6 +324,13 @@ async function callBackendPost(settings, action, payload = {}) {
   const data = await resp.json();
   if (!data || data.ok === false) {
     throw new Error((data && data.error) || 'Operazione rifiutata dal backend.');
+  }
+  if (!READ_ONLY_ACTIONS.has(action)) {
+    invalidateClientCaches();
+  }
+  if (data.dashboard) {
+    hydrateDashboardPayload(data.dashboard);
+    saveLiveDashboardCache(settings, data.dashboard);
   }
   return data;
 }
@@ -182,22 +346,38 @@ export async function pingBackend(apiUrl) {
 }
 
 export async function fetchDashboard(settings, { forceRefresh = false } = {}) {
+  if (forceRefresh) invalidateClientCaches();
   if (settings.mode !== 'live') {
     const state = loadDemoState();
     return computeDashboardFromState(state, 'demo');
   }
   const res = await callBackendPost(settings, 'getDashboard', forceRefresh ? { forceRefresh: true } : {});
-  if (res.dashboard) saveLiveDashboardCache(settings, res.dashboard);
   return res.dashboard;
 }
 
-export async function fetchAccountDetail(settings, params = {}) {
+export function getCachedAccountDetailSync(settings, params = {}) {
+  const key = buildDetailCacheKey(settings, params);
+  return lruGet(_detailCache, key, DETAIL_CACHE_TTL_MS);
+}
+
+export async function fetchAccountDetail(settings, params = {}, opts = {}) {
+  const signal = (opts && opts.signal) || (params && params.signal);
+  const cleanParams = { ...params };
+  delete cleanParams.signal;
+  const key = buildDetailCacheKey(settings, cleanParams);
+  const cached = lruGet(_detailCache, key, DETAIL_CACHE_TTL_MS);
+  if (cached) return cached;
+
+  let detail;
   if (settings.mode !== 'live') {
     const state = loadDemoState();
-    return computeAccountDetail(state, params);
+    detail = computeAccountDetail(state, cleanParams);
+  } else {
+    const res = await callBackendPost(settings, 'getAccountDetail', cleanParams, { signal });
+    detail = res.detail;
   }
-  const res = await callBackendPost(settings, 'getAccountDetail', params);
-  return res.detail;
+  if (detail) lruSet(_detailCache, key, detail, DETAIL_CACHE_MAX);
+  return detail;
 }
 
 export async function syncDrive(settings) {
@@ -528,7 +708,13 @@ export async function sendAiChat(settings, { message, history = [], shareMode = 
   return callBackendPost(settings, 'aiChat', { message, history, shareMode });
 }
 
-export async function fetchTransactions(settings, { filter = 'pending', account = 'all', search = '', page = 1, pageSize = 40 } = {}) {
+export async function fetchTransactions(settings, { filter = 'pending', account = 'all', search = '', page = 1, pageSize = 40 } = {}, opts = {}) {
+  const cleanParams = { filter, account, search, page, pageSize };
+  const key = buildTxCacheKey(settings, cleanParams);
+  const cached = lruGet(_txListCache, key, TX_CACHE_TTL_MS);
+  if (cached) return cached;
+
+  let res;
   if (settings.mode !== 'live') {
     const state = loadDemoState();
     let list = state.transactions.slice();
@@ -557,12 +743,19 @@ export async function fetchTransactions(settings, { filter = 'pending', account 
         String(t.Categoria || '').toLowerCase().includes(q)
       );
     }
-    list.sort((a, b) => String(b.Timestamp || b.Data).localeCompare(String(a.Timestamp || a.Data)));
+    list.sort((a, b) => {
+      const ka = String(a.Timestamp || a.Data || '');
+      const kb = String(b.Timestamp || b.Data || '');
+      return kb < ka ? -1 : (kb > ka ? 1 : 0);
+    });
     const total = list.length;
     const start = (page - 1) * pageSize;
-    return { items: list.slice(start, start + pageSize), total, page, pageSize };
+    res = { items: list.slice(start, start + pageSize), total, page, pageSize };
+  } else {
+    res = await callBackendPost(settings, 'getTransactions', cleanParams, opts);
   }
-  return callBackendPost(settings, 'getTransactions', { filter, account, search, page, pageSize });
+  if (res) lruSet(_txListCache, key, res, TX_CACHE_MAX);
+  return res;
 }
 
 export async function addCashTransaction(settings, payload) {

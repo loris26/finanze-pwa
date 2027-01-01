@@ -68,8 +68,25 @@ const REFUND_STOP_WORDS = {
   reso: true, storno: true, accredito: true, transfer: true, from: true,
 };
 
-function refundMerchantTokens(str) {
-  const clean = normalizeDesc(str || '');
+function cmpStrAsc(a, b) {
+  const sa = String(a || '');
+  const sb = String(b || '');
+  return sa < sb ? -1 : (sa > sb ? 1 : 0);
+}
+
+function cmpStrDesc(a, b) {
+  const sa = String(a || '');
+  const sb = String(b || '');
+  return sa > sb ? -1 : (sa < sb ? 1 : 0);
+}
+
+function cmpTxAsc(a, b) {
+  const sa = String(a.Timestamp || a.Data || '');
+  const sb = String(b.Timestamp || b.Data || '');
+  return sa < sb ? -1 : (sa > sb ? 1 : 0);
+}
+
+function refundMerchantTokensFromNorm(clean) {
   const raw = clean.split(/[^a-z0-9]+/);
   const seen = {};
   const out = [];
@@ -83,20 +100,16 @@ function refundMerchantTokens(str) {
   return out;
 }
 
-function refundMerchantsMatch(descA, descB) {
-  const a = normalizeDesc(descA || '');
-  const b = normalizeDesc(descB || '');
-  if (!a || !b) return { exact: false, shared: 0 };
-  if (a === b) return { exact: true, shared: 2 };
-  if (a.length >= 4 && b.length >= 4 && (a.indexOf(b) !== -1 || b.indexOf(a) !== -1)) {
+function refundMerchantsMatchPre(aNorm, aTokens, bNorm, bTokenSet) {
+  if (!aNorm || !bNorm) return { exact: false, shared: 0 };
+  if (aNorm === bNorm) return { exact: true, shared: 2 };
+  if (aNorm.length >= 4 && bNorm.length >= 4 && (aNorm.indexOf(bNorm) !== -1 || bNorm.indexOf(aNorm) !== -1)) {
     return { exact: false, shared: 2 };
   }
-  const ta = refundMerchantTokens(a);
-  const tb = refundMerchantTokens(b);
-  const tbSet = {};
-  tb.forEach((w) => { tbSet[w] = true; });
   let shared = 0;
-  ta.forEach((w) => { if (tbSet[w]) shared++; });
+  for (let i = 0; i < aTokens.length; i++) {
+    if (bTokenSet[aTokens[i]]) shared++;
+  }
   return { exact: false, shared };
 }
 
@@ -129,14 +142,16 @@ export function computeRefundMatching(sortedAll, refundLinks) {
   const txById = {};
   const expenses = [];
   const refunds = [];
-  (sortedAll || []).forEach((t) => {
+  const list = sortedAll || [];
+  for (let i = 0; i < list.length; i++) {
+    const t = list[i];
     txById[t.ID_Hash] = t;
     if (t.Tipo === 'Uscita' && t.Importo_Netto < 0) {
       expenses.push(t);
     } else if ((t.Tipo === 'Entrata_Rimborso' || (t.Tipo === 'Entrata' && t.Categoria === 'Rimborsi')) && t.Importo_Netto > 0) {
       refunds.push(t);
     }
-  });
+  }
 
   const expenseRefundedMap = {};
   const verifiedRefundIdSet = {};
@@ -168,7 +183,8 @@ export function computeRefundMatching(sortedAll, refundLinks) {
   }
 
   const undecidedRefunds = [];
-  refunds.forEach((r) => {
+  for (let i = 0; i < refunds.length; i++) {
+    const r = refunds[i];
     const refAmt = round2(Math.abs(r.Importo_Netto));
     const lnk = linksByRefund[r.ID_Hash];
     if (lnk && lnk.status === 'ignored') {
@@ -181,15 +197,16 @@ export function computeRefundMatching(sortedAll, refundLinks) {
         status: 'ignored',
         autoVerified: false,
       });
-      return;
+      continue;
     }
     if (lnk && lnk.status === 'verified') {
       verifiedRefundIdSet[r.ID_Hash] = true;
       let remToAlloc = refAmt;
       const linkedExpenses = [];
-      (lnk.expenseIds || []).forEach((eid) => {
-        const expTx = txById[String(eid)];
-        if (!expTx || remToAlloc <= 0.009) return;
+      const eids = lnk.expenseIds || [];
+      for (let j = 0; j < eids.length; j++) {
+        const expTx = txById[String(eids[j])];
+        if (!expTx || remToAlloc <= 0.009) continue;
         const avail = getRemainingRaw(expTx);
         const alloc = Math.min(remToAlloc, avail > 0 ? avail : Math.abs(expTx.Importo_Netto));
         registerRefundAlloc(r, expTx, round2(alloc));
@@ -203,7 +220,7 @@ export function computeRefundMatching(sortedAll, refundLinks) {
           amount: round2(Math.abs(expTx.Importo_Netto)),
           allocated: round2(alloc),
         });
-      });
+      }
       verified.push({
         refundId: r.ID_Hash,
         date: r.Data,
@@ -214,119 +231,168 @@ export function computeRefundMatching(sortedAll, refundLinks) {
         autoVerified: false,
         expenses: linkedExpenses,
       });
-      return;
+      continue;
     }
     undecidedRefunds.push(r);
-  });
+  }
 
-  undecidedRefunds.forEach((r) => {
-    const refAmt = round2(Math.abs(r.Importo_Netto));
-    const rMs = parseIsoToUtcMs(r.Data);
-    const minDate = addDaysIso(r.Data, -60);
-    const maxDate = addDaysIso(r.Data, 7);
+  // Precompute normalized desc, tokens, and UTC ms only when undecided refunds exist
+  if (undecidedRefunds.length > 0 && expenses.length > 0) {
+    const expMeta = new Array(expenses.length);
+    for (let i = 0; i < expenses.length; i++) {
+      const e = expenses[i];
+      const norm = normalizeDesc(e.Descrizione || '');
+      expMeta[i] = {
+        e,
+        date: e.Data,
+        ms: parseIsoToUtcMs(e.Data),
+        absAmt: round2(Math.abs(e.Importo_Netto)),
+        norm,
+        tokens: refundMerchantTokensFromNorm(norm),
+      };
+    }
 
-    const exactMatches = [];
-    const scoredCandidates = [];
+    // Binary search lowerBound on sorted expMeta by date
+    const lowerBoundDate = (target) => {
+      let lo = 0;
+      let hi = expMeta.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (expMeta[mid].date < target) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
 
-    expenses.forEach((e) => {
-      if (e.Data < minDate || e.Data > maxDate) return;
-      const rem = getRemainingRaw(e);
-      if (rem <= 0.01) return;
-      const eAmt = round2(Math.abs(e.Importo_Netto));
-      const sameAcc = e.Conto === r.Conto;
-      const mInfo = refundMerchantsMatch(e.Descrizione, r.Descrizione);
-      const rawDiff = Math.abs(rem - refAmt);
-      const eMs = parseIsoToUtcMs(e.Data);
-      const dayDist = Math.round((rMs - eMs) / 86400000);
+    for (let ri = 0; ri < undecidedRefunds.length; ri++) {
+      const r = undecidedRefunds[ri];
+      const refAmt = round2(Math.abs(r.Importo_Netto));
+      const rMs = parseIsoToUtcMs(r.Data);
+      const minDate = addDaysIso(r.Data, -60);
+      const maxDate = addDaysIso(r.Data, 7);
+      const rNorm = normalizeDesc(r.Descrizione || '');
+      const rTokens = refundMerchantTokensFromNorm(rNorm);
+      const rTokenSet = {};
+      for (let k = 0; k < rTokens.length; k++) rTokenSet[rTokens[k]] = true;
 
-      if (sameAcc && (mInfo.exact || mInfo.shared >= 1) && rawDiff <= 0.02) {
-        exactMatches.push({ exp: e, dayDist: Math.abs(dayDist), exactDesc: mInfo.exact });
+      const exactMatches = [];
+      const scoredCandidates = [];
+
+      const startIdx = lowerBoundDate(minDate);
+      for (let ei = startIdx; ei < expMeta.length; ei++) {
+        const em = expMeta[ei];
+        if (em.date > maxDate) break;
+        const e = em.e;
+        const rem = getRemainingRaw(e);
+        if (rem <= 0.01) continue;
+        const sameAcc = e.Conto === r.Conto;
+        const mInfo = refundMerchantsMatchPre(em.norm, em.tokens, rNorm, rTokenSet);
+        const rawDiff = Math.abs(rem - refAmt);
+        const dayDist = Math.round((rMs - em.ms) / 86400000);
+
+        if (sameAcc && (mInfo.exact || mInfo.shared >= 1) && rawDiff <= 0.02) {
+          exactMatches.push({ exp: e, dayDist: Math.abs(dayDist), exactDesc: mInfo.exact });
+        }
+
+        let score = 0;
+        if (mInfo.exact) score += 60;
+        else if (mInfo.shared >= 2) score += 45;
+        else if (mInfo.shared >= 1) score += 32;
+        if (rawDiff <= 0.05) score += 45;
+        else if (rem >= refAmt && (mInfo.exact || mInfo.shared >= 1)) score += 20;
+        if (sameAcc) score += 10;
+        if (dayDist >= 0 && dayDist <= 30) score += 10;
+        else if (dayDist >= -3 && dayDist <= 60) score += 4;
+
+        if ((mInfo.exact || mInfo.shared >= 1 || rawDiff <= 0.05) && score >= 35) {
+          scoredCandidates.push({
+            id: e.ID_Hash,
+            date: e.Data,
+            account: e.Conto,
+            desc: e.Descrizione,
+            category: e.Categoria,
+            amount: em.absAmt,
+            remaining: rem,
+            sameAccount: sameAcc,
+            exactAmount: rawDiff <= 0.05,
+            sameMerchant: mInfo.exact || mInfo.shared >= 1,
+            score,
+            dayDist,
+          });
+        }
       }
 
-      let score = 0;
-      if (mInfo.exact) score += 60;
-      else if (mInfo.shared >= 2) score += 45;
-      else if (mInfo.shared >= 1) score += 32;
-      if (rawDiff <= 0.05) score += 45;
-      else if (rem >= refAmt && (mInfo.exact || mInfo.shared >= 1)) score += 20;
-      if (sameAcc) score += 10;
-      if (dayDist >= 0 && dayDist <= 30) score += 10;
-      else if (dayDist >= -3 && dayDist <= 60) score += 4;
-
-      if ((mInfo.exact || mInfo.shared >= 1 || rawDiff <= 0.05) && score >= 35) {
-        scoredCandidates.push({
-          id: e.ID_Hash,
-          date: e.Data,
-          account: e.Conto,
-          desc: e.Descrizione,
-          category: e.Categoria,
-          amount: eAmt,
-          remaining: rem,
-          sameAccount: sameAcc,
-          exactAmount: rawDiff <= 0.05,
-          sameMerchant: mInfo.exact || mInfo.shared >= 1,
-          score,
-          dayDist,
+      if (exactMatches.length === 1) {
+        const winner = exactMatches[0].exp;
+        const alloc = round2(Math.min(refAmt, getRemainingRaw(winner)));
+        verifiedRefundIdSet[r.ID_Hash] = true;
+        registerRefundAlloc(r, winner, alloc);
+        verified.push({
+          refundId: r.ID_Hash,
+          date: r.Data,
+          account: r.Conto,
+          desc: r.Descrizione,
+          amount: refAmt,
+          status: 'verified',
+          autoVerified: true,
+          expenses: [{
+            id: winner.ID_Hash,
+            date: winner.Data,
+            account: winner.Conto,
+            desc: winner.Descrizione,
+            category: winner.Categoria,
+            amount: round2(Math.abs(winner.Importo_Netto)),
+            allocated: alloc,
+          }],
         });
+        continue;
       }
-    });
 
-    if (exactMatches.length === 1) {
-      const winner = exactMatches[0].exp;
-      const alloc = round2(Math.min(refAmt, getRemainingRaw(winner)));
-      verifiedRefundIdSet[r.ID_Hash] = true;
-      registerRefundAlloc(r, winner, alloc);
-      verified.push({
+      scoredCandidates.sort((a, b) => (b.score - a.score) || (Math.abs(a.dayDist) - Math.abs(b.dayDist)));
+      const topCandidates = scoredCandidates.slice(0, 8);
+
+      let suggestedIds = [];
+      for (let i = 0; i < topCandidates.length && suggestedIds.length === 0; i++) {
+        const aMs = parseIsoToUtcMs(topCandidates[i].date);
+        for (let j = i + 1; j < topCandidates.length; j++) {
+          const a = topCandidates[i];
+          const b = topCandidates[j];
+          if (!a.sameMerchant || !b.sameMerchant) continue;
+          const dGap = Math.abs(aMs - parseIsoToUtcMs(b.date)) / 86400000;
+          if (dGap <= 14 && Math.abs((a.remaining + b.remaining) - refAmt) <= 0.05) {
+            suggestedIds = [a.id, b.id];
+            break;
+          }
+        }
+      }
+      if (suggestedIds.length === 0 && topCandidates.length > 0 && topCandidates[0].exactAmount && topCandidates[0].sameMerchant) {
+        suggestedIds = [topCandidates[0].id];
+      }
+
+      pending.push({
         refundId: r.ID_Hash,
         date: r.Data,
         account: r.Conto,
         desc: r.Descrizione,
         amount: refAmt,
-        status: 'verified',
-        autoVerified: true,
-        expenses: [{
-          id: winner.ID_Hash,
-          date: winner.Data,
-          account: winner.Conto,
-          desc: winner.Descrizione,
-          category: winner.Categoria,
-          amount: round2(Math.abs(winner.Importo_Netto)),
-          allocated: alloc,
-        }],
+        suggestedIds,
+        candidates: topCandidates,
       });
-      return;
     }
-
-    scoredCandidates.sort((a, b) => (b.score - a.score) || (Math.abs(a.dayDist) - Math.abs(b.dayDist)));
-    const topCandidates = scoredCandidates.slice(0, 8);
-
-    let suggestedIds = [];
-    for (let i = 0; i < topCandidates.length && suggestedIds.length === 0; i++) {
-      for (let j = i + 1; j < topCandidates.length; j++) {
-        const a = topCandidates[i];
-        const b = topCandidates[j];
-        if (!a.sameMerchant || !b.sameMerchant) continue;
-        const dGap = Math.abs(parseIsoToUtcMs(a.date) - parseIsoToUtcMs(b.date)) / 86400000;
-        if (dGap <= 14 && Math.abs((a.remaining + b.remaining) - refAmt) <= 0.05) {
-          suggestedIds = [a.id, b.id];
-          break;
-        }
-      }
+  } else {
+    for (let ri = 0; ri < undecidedRefunds.length; ri++) {
+      const r = undecidedRefunds[ri];
+      pending.push({
+        refundId: r.ID_Hash,
+        date: r.Data,
+        account: r.Conto,
+        desc: r.Descrizione,
+        amount: round2(Math.abs(r.Importo_Netto)),
+        suggestedIds: [],
+        candidates: [],
+      });
     }
-    if (suggestedIds.length === 0 && topCandidates.length > 0 && topCandidates[0].exactAmount && topCandidates[0].sameMerchant) {
-      suggestedIds = [topCandidates[0].id];
-    }
-
-    pending.push({
-      refundId: r.ID_Hash,
-      date: r.Data,
-      account: r.Conto,
-      desc: r.Descrizione,
-      amount: refAmt,
-      suggestedIds,
-      candidates: topCandidates,
-    });
-  });
+  }
 
   let totalExcludedEur50 = 0;
   let totalExcludedEur100 = 0;
@@ -346,9 +412,9 @@ export function computeRefundMatching(sortedAll, refundLinks) {
     }
   });
 
-  pending.sort((a, b) => String(b.date).localeCompare(String(a.date)));
-  verified.sort((a, b) => String(b.date).localeCompare(String(a.date)));
-  ignored.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  pending.sort((a, b) => cmpStrDesc(a.date, b.date));
+  verified.sort((a, b) => cmpStrDesc(a.date, b.date));
+  ignored.sort((a, b) => cmpStrDesc(a.date, b.date));
 
   return {
     expenseRefundedMap,
@@ -433,7 +499,9 @@ function applyForfaitAdjustment(sortedAll, configMap) {
     // mode === 'exclude': omit from analyticsTx
   });
 
-  adjusted.sort((a, b) => String(a.Timestamp || a.Data).localeCompare(String(b.Timestamp || b.Data)));
+  if (mode === 'spread' && detectedItems.length > 0) {
+    adjusted.sort(cmpTxAsc);
+  }
   return {
     analyticsTx: adjusted,
     forfaitInfo: {
@@ -530,7 +598,7 @@ export function computeCurrentMonthCoupleBalance(sortedAll, lastDate, configMap 
     diff,
     equalizeDirect: round2(Math.abs(diff) / 2),
     source: userRevolutIn > 0 ? 'revolut' : 'bbva_fallback',
-    transfers: transfers.sort((a, b) => b.date.localeCompare(a.date)),
+    transfers: transfers.sort((a, b) => cmpStrDesc(a.date, b.date)),
     deferredToNextCount,
     deferredToNextTotal,
   };
@@ -575,7 +643,7 @@ function readTokenUsage(configMap) {
 function computeSalarySplit(allTx) {
   const salaryTx = allTx
     .filter((t) => t.Tipo === 'Entrata' && t.Categoria === 'Stipendio Base' && t.Importo_Netto > 0)
-    .sort((a, b) => String(a.Data || '').localeCompare(String(b.Data || '')));
+    .sort((a, b) => cmpStrAsc(a.Data, b.Data));
   if (salaryTx.length === 0) {
     return { baseMonthly: 0, lastBaseSalary: 0, extraByHash: {}, totalBaseByHash: {} };
   }
@@ -610,15 +678,28 @@ function computeSalarySplit(allTx) {
   return { baseMonthly, lastBaseSalary, extraByHash, totalBaseByHash };
 }
 
-function computeAccountDailySeries(accountTx, startIso, endIso, isCumulativeCash, initialBal) {
-  const endMs = parseIsoToUtcMs(endIso);
+function buildIsoDayRange(startIso, endIso) {
   const startMs = parseIsoToUtcMs(startIso);
-  const initNum = round2(initialBal || 0);
+  const endMs = parseIsoToUtcMs(endIso);
   if (Number.isNaN(startMs) || Number.isNaN(endMs) || startMs > endMs) {
-    return { avgBalance: isCumulativeCash || initNum !== 0 ? initNum : 0, dailyMap: {} };
+    return { startMs: NaN, endMs: NaN, isoDays: [] };
   }
+  const totalDays = Math.round((endMs - startMs) / 86400000) + 1;
+  const isoDays = new Array(totalDays);
+  for (let i = 0, ms = startMs; i < totalDays; i++, ms += 86400000) {
+    isoDays[i] = msToIsoUtc(ms);
+  }
+  return { startMs, endMs, isoDays };
+}
 
-  const sorted = accountTx.slice().sort((a, b) => String(a.Timestamp || a.Data).localeCompare(String(b.Timestamp || b.Data)));
+function computeDailyValuesArray(accountTx, isoDays, isCumulativeCash, initialBal, alreadySorted = false) {
+  const initNum = round2(initialBal || 0);
+  const n = isoDays.length;
+  if (n === 0) {
+    return { values: [], avgBalance: (isCumulativeCash || initNum !== 0) ? initNum : 0 };
+  }
+  const sorted = alreadySorted ? accountTx : accountTx.slice().sort(cmpTxAsc);
+  const startIso = isoDays[0];
   let ptr = 0;
   let currentBal = (isCumulativeCash || initNum !== 0) ? initNum : null;
 
@@ -634,12 +715,11 @@ function computeAccountDailySeries(accountTx, startIso, endIso, isCumulativeCash
     ptr++;
   }
 
+  const values = new Array(n);
   let sumBal = 0;
   let countDays = 0;
-  const dailyMap = {};
-
-  for (let ms = startMs; ms <= endMs; ms += 86400000) {
-    const iso = msToIsoUtc(ms);
+  for (let i = 0; i < n; i++) {
+    const iso = isoDays[i];
     while (ptr < sorted.length && sorted[ptr].Data === iso) {
       const t = sorted[ptr];
       if (isCumulativeCash) {
@@ -651,24 +731,38 @@ function computeAccountDailySeries(accountTx, startIso, endIso, isCumulativeCash
       }
       ptr++;
     }
+    values[i] = currentBal;
     if (currentBal !== null) {
-      dailyMap[iso] = currentBal;
       sumBal += currentBal;
       countDays++;
     }
   }
-
   return {
+    values,
     avgBalance: countDays > 0 ? round2(sumBal / countDays) : 0,
-    dailyMap,
   };
+}
+
+function avgDailyValuesSlice(values, startIdx) {
+  let sum = 0;
+  let count = 0;
+  for (let i = startIdx; i < values.length; i++) {
+    const v = values[i];
+    if (v !== null) {
+      sum += v;
+      count++;
+    }
+  }
+  return count > 0 ? round2(sum / count) : 0;
 }
 
 function computeCanonicalPacTransfers(sortedAll) {
   const trEvents = [];
+  const trMs = [];
   const bbvaPacEvents = [];
 
-  sortedAll.forEach((t) => {
+  for (let i = 0; i < sortedAll.length; i++) {
+    const t = sortedAll[i];
     if (t.Conto === 'PAC' && t.Tipo === 'Versamento_PAC') {
       trEvents.push({
         ID_Hash: t.ID_Hash,
@@ -677,6 +771,7 @@ function computeCanonicalPacTransfers(sortedAll) {
         amount: round2(t.Importo_Netto),
         source: 'TR',
       });
+      trMs.push(parseIsoToUtcMs(t.Data));
     } else if (t.Conto !== 'PAC' && t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'PAC') {
       bbvaPacEvents.push({
         ID_Hash: t.ID_Hash,
@@ -686,20 +781,21 @@ function computeCanonicalPacTransfers(sortedAll) {
         source: t.Conto,
       });
     }
-  });
+  }
 
   const usedTr = new Set();
   const pairedBbvaHashes = new Set();
   const unmatchedBbva = [];
 
-  bbvaPacEvents.forEach((b) => {
+  for (let bi = 0; bi < bbvaPacEvents.length; bi++) {
+    const b = bbvaPacEvents[bi];
     const bMs = parseIsoToUtcMs(b.Data);
     let bestIdx = -1;
     let bestDelta = 999;
     for (let i = 0; i < trEvents.length; i++) {
       if (usedTr.has(i) || trEvents[i].amount <= 0) continue;
       if (Math.abs(trEvents[i].amount - b.amount) >= 0.02) continue;
-      const deltaDays = Math.round((parseIsoToUtcMs(trEvents[i].Data) - bMs) / 86400000);
+      const deltaDays = Math.round((trMs[i] - bMs) / 86400000);
       if (deltaDays >= -2 && deltaDays <= 5 && Math.abs(deltaDays) < Math.abs(bestDelta)) {
         bestDelta = deltaDays;
         bestIdx = i;
@@ -711,11 +807,9 @@ function computeCanonicalPacTransfers(sortedAll) {
     } else {
       unmatchedBbva.push(b);
     }
-  });
+  }
 
-  const canonicalEvents = [...trEvents, ...unmatchedBbva].sort((a, b) =>
-    String(a.Timestamp || a.Data).localeCompare(String(b.Timestamp || b.Data))
-  );
+  const canonicalEvents = [...trEvents, ...unmatchedBbva].sort(cmpTxAsc);
   return { canonicalEvents, pairedBbvaHashes };
 }
 
@@ -734,7 +828,7 @@ export function detectRecurringPatterns(sortedAll) {
   const lastGlobalDate = sortedAll.length > 0 ? sortedAll[sortedAll.length - 1].Data : todayIso();
 
   Object.keys(groups).forEach((key) => {
-    const items = groups[key].slice().sort((a, b) => a.Data.localeCompare(b.Data));
+    const items = groups[key]; // already sorted chronologically by Data via sortedAll
     const byMonth = {};
     items.forEach((x) => {
       const ym = x.Data.slice(0, 7);
@@ -1322,8 +1416,8 @@ function computeNetWorthHistory(sortedAll, pacCanonicalEvents, cashEvents, silos
   const bbvaAll = sortedAll.filter((t) => t.Conto === 'BBVA');
   const webankAll = sortedAll.filter((t) => t.Conto === 'Webank');
   const revByDay = sortedAll.filter((t) => t.Conto === 'Revolut' && t.Saldo_Dopo !== null && t.Saldo_Dopo !== undefined);
-  const cashSorted = (cashEvents || []).slice().sort((a, b) => String(a.Data).localeCompare(String(b.Data)));
-  const pacSorted = (pacCanonicalEvents || []).slice().sort((a, b) => String(a.Data).localeCompare(String(b.Data)));
+  const cashSorted = (cashEvents || []).slice().sort((a, b) => cmpStrAsc(a.Data, b.Data));
+  const pacSorted = (pacCanonicalEvents || []).slice().sort((a, b) => cmpStrAsc(a.Data, b.Data));
 
   const history = [];
   let bbvaIdx = 0;
@@ -1408,9 +1502,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
   const reports = (state.reports || []).map((r) => ({
     ...r,
     tipoReport: String(r.tipoReport || 'settimanale').toLowerCase() === 'mensile' ? 'mensile' : 'settimanale',
-  })).sort((a, b) =>
-    String(b.dataGenerazione || '').localeCompare(String(a.dataGenerazione || ''))
-  );
+  })).sort((a, b) => cmpStrDesc(a.dataGenerazione, b.dataGenerazione));
   const rules = state.rules || [];
 
   const pacInit = round2(Number(configMap.pac_capitale_iniziale || 0));
@@ -1426,7 +1518,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
     ? round2(Number(configMap.override_saldo_revolut))
     : null;
 
-  const sortedAll = allTx.slice().sort((a, b) => String(a.Timestamp || a.Data).localeCompare(String(b.Timestamp || b.Data)));
+  const sortedAll = allTx.slice().sort(cmpTxAsc);
   const earliestDate = sortedAll.length > 0 ? sortedAll[0].Data : todayIso();
   const lastDate = sortedAll.length > 0 ? sortedAll[sortedAll.length - 1].Data : todayIso();
 
@@ -1495,9 +1587,15 @@ export function computeDashboardFromState(state, mode = 'demo') {
   };
 
   const salaryInfo = computeSalarySplit(sortedAll);
-  const bbvaTxAll = sortedAll.filter((t) => t.Conto === 'BBVA');
-  const webankTxAll = sortedAll.filter((t) => t.Conto === 'Webank');
-  const revTxAll = sortedAll.filter((t) => t.Conto === 'Revolut');
+  const bbvaTxAll = [];
+  const webankTxAll = [];
+  const revTxAll = [];
+  for (let i = 0; i < sortedAll.length; i++) {
+    const t = sortedAll[i];
+    if (t.Conto === 'BBVA') bbvaTxAll.push(t);
+    else if (t.Conto === 'Webank') webankTxAll.push(t);
+    else if (t.Conto === 'Revolut') revTxAll.push(t);
+  }
   const latestYear = lastDate.slice(0, 4);
 
   let extraAnnual13_14 = 0;
@@ -1538,10 +1636,99 @@ export function computeDashboardFromState(state, mode = 'demo') {
       extraAnnualOther = round2(extraAnnualOther + Math.max(0, t.Importo_Netto));
     }
   });
-  incomeItems.sort((a, b) => b.date.localeCompare(a.date));
+  incomeItems.sort((a, b) => cmpStrDesc(a.date, b.date));
   const extraAnnualTotal = round2(extraAnnual13_14 + extraAnnualOther);
 
   const { analyticsTx, forfaitInfo } = applyForfaitAdjustment(sortedAll, configMap);
+
+  // Precompute daily balance arrays ONCE over [earliestDate..lastDate] for all 8 views
+  const fullRange = buildIsoDayRange(earliestDate, lastDate);
+  const bbvaFullVals = computeDailyValuesArray(bbvaTxAll, fullRange.isoDays, false, 0, true).values;
+  const webankFullVals = computeDailyValuesArray(webankTxAll, fullRange.isoDays, false, webankInit, true).values;
+  const revFullVals = computeDailyValuesArray(revTxAll, fullRange.isoDays, false, 0, true).values;
+  const cashFullVals = computeDailyValuesArray(cashEvents, fullRange.isoDays, true, cashInit, true).values;
+  const lastDateMs = fullRange.endMs;
+  const earliestMs = fullRange.startMs;
+
+  // Hoist period-independent weekly alerts + categoryTrends (2x instead of 8x!)
+  function computeModeShared(shareMode) {
+    const revFactor = shareMode === '50' ? 0.5 : 1.0;
+    const weekStart = addDaysIso(lastDate, -6);
+    const prev8Start = addDaysIso(weekStart, -56);
+    const prev8End = addDaysIso(weekStart, -1);
+    const recent14Start = addDaysIso(lastDate, -13);
+    const last7ByCat = {};
+    const prev8ByCat = {};
+    const recent14Tx = [];
+    const allAmountsByCat = {};
+
+    for (let i = 0; i < sortedAll.length; i++) {
+      const t = sortedAll[i];
+      if (t.Tipo !== 'Uscita') continue;
+      const eff = getEffectiveExpenseAmount(t, shareMode, refundMatching);
+      if (eff.fullyRefunded) continue;
+      const amt = eff.amount;
+      if (!allAmountsByCat[t.Categoria]) allAmountsByCat[t.Categoria] = [];
+      allAmountsByCat[t.Categoria].push(amt);
+      if (t.Data >= weekStart && t.Data <= lastDate) {
+        last7ByCat[t.Categoria] = round2((last7ByCat[t.Categoria] || 0) + amt);
+      } else if (t.Data >= prev8Start && t.Data <= prev8End) {
+        prev8ByCat[t.Categoria] = round2((prev8ByCat[t.Categoria] || 0) + amt);
+      }
+      if (t.Data >= recent14Start && t.Data <= lastDate) {
+        recent14Tx.push({ tx: t, amt });
+      }
+    }
+
+    const weeklyComparison = [];
+    const alerts = [];
+    const allCats = new Set([...Object.keys(last7ByCat), ...Object.keys(prev8ByCat)]);
+    allCats.forEach((cat) => {
+      const w7 = round2(last7ByCat[cat] || 0);
+      const avgW = round2((prev8ByCat[cat] || 0) / 8);
+      const deltaPct = avgW > 0 ? round2(((w7 - avgW) / avgW) * 100) : (w7 > 0 ? 100 : 0);
+      weeklyComparison.push({ category: cat, last7: w7, weeklyAvg8: avgW, deltaPct });
+      if (avgW > 0 && w7 >= 15 && deltaPct >= 25 && cat !== 'Casa') {
+        alerts.push({
+          type: 'spike',
+          severity: deltaPct >= 60 ? 'high' : 'medium',
+          category: cat,
+          message: `${cat}: +${Math.round(deltaPct)}% negli ultimi 7 giorni rispetto alla media (${w7.toFixed(0)}€ vs ${avgW.toFixed(0)}€/sett)`,
+        });
+      }
+    });
+    weeklyComparison.sort((a, b) => b.last7 - a.last7);
+
+    const catMedianCache = {};
+    for (let i = 0; i < recent14Tx.length; i++) {
+      const { tx, amt } = recent14Tx[i];
+      const pKey = normalizeDesc(tx.Descrizione);
+      if (recurringInfo.recurringKeySet.has(pKey) || tx.Categoria === 'Casa') continue;
+      if (catMedianCache[tx.Categoria] === undefined) {
+        catMedianCache[tx.Categoria] = median(allAmountsByCat[tx.Categoria] || []);
+      }
+      const medCat = catMedianCache[tx.Categoria];
+      if (amt >= 100 && ((medCat > 0 && amt >= medCat * 2.5) || amt >= 250)) {
+        alerts.push({
+          type: 'outlier',
+          severity: amt >= 250 ? 'high' : 'medium',
+          category: tx.Categoria,
+          message: `Spesa elevata: ${tx.Descrizione} (${amt.toFixed(2)}€ il ${tx.Data}, ${tx.Conto})`,
+        });
+      }
+    }
+
+    return {
+      alerts: alerts.slice(0, 6),
+      weeklyComparison,
+      categoryTrends: computeCategoryTrendsAndMonthlyAlerts(analyticsTx, lastDate, revFactor, refundMatching),
+    };
+  }
+
+  const sharedByMode = {
+    '50': computeModeShared('50'),
+    '100': computeModeShared('100'),
+  };
 
   function buildPeriodView(shareMode, periodKey) {
     const revFactor = shareMode === '50' ? 0.5 : 1.0;
@@ -1552,27 +1739,28 @@ export function computeDashboardFromState(state, mode = 'demo') {
     if (startIso < earliestDate) startIso = earliestDate;
 
     const pTx = analyticsTx.filter((t) => t.Data >= startIso && t.Data <= lastDate);
-    const daysSpan = Math.max(1, Math.round((parseIsoToUtcMs(lastDate) - parseIsoToUtcMs(startIso)) / 86400000) + 1);
+    const startMs = parseIsoToUtcMs(startIso);
+    const daysSpan = Math.max(1, Math.round((lastDateMs - startMs) / 86400000) + 1);
     const monthsSpan = Math.max(1, daysSpan / 30.4375);
 
-    const bbvaDaily = computeAccountDailySeries(bbvaTxAll, startIso, lastDate, false, 0);
-    const webankDaily = computeAccountDailySeries(webankTxAll, startIso, lastDate, false, webankInit);
-    const revDaily = computeAccountDailySeries(revTxAll, startIso, lastDate, false, 0);
-    const cashDaily = computeAccountDailySeries(cashEvents, startIso, lastDate, true, cashInit);
+    const startIdx = (!Number.isNaN(earliestMs) && !Number.isNaN(startMs))
+      ? Math.max(0, Math.round((startMs - earliestMs) / 86400000))
+      : 0;
+    const bbvaAvgBal = avgDailyValuesSlice(bbvaFullVals, startIdx);
+    const webankAvgBal = avgDailyValuesSlice(webankFullVals, startIdx);
+    const revAvgBal = avgDailyValuesSlice(revFullVals, startIdx);
+    const cashAvgBal = avgDailyValuesSlice(cashFullVals, startIdx);
 
     let sumCombined = 0;
     let daysCombined = 0;
-    for (let ms = parseIsoToUtcMs(startIso); ms <= parseIsoToUtcMs(lastDate); ms += 86400000) {
-      const iso = msToIsoUtc(ms);
-      if (
-        bbvaDaily.dailyMap[iso] === undefined
-        && webankDaily.dailyMap[iso] === undefined
-        && revDaily.dailyMap[iso] === undefined
-      ) continue;
-      sumCombined += (bbvaDaily.dailyMap[iso] || 0)
-        + (webankDaily.dailyMap[iso] || 0)
-        + ((revDaily.dailyMap[iso] || 0) * revFactor)
-        + (cashDaily.dailyMap[iso] !== undefined ? cashDaily.dailyMap[iso] : cashInit);
+    const totalLen = fullRange.isoDays.length;
+    for (let i = startIdx; i < totalLen; i++) {
+      const bv = bbvaFullVals[i];
+      const wv = webankFullVals[i];
+      const rv = revFullVals[i];
+      if (bv === null && wv === null && rv === null) continue;
+      const cv = cashFullVals[i];
+      sumCombined += (bv || 0) + (wv || 0) + ((rv || 0) * revFactor) + (cv !== null ? cv : cashInit);
       daysCombined++;
     }
 
@@ -1613,10 +1801,10 @@ export function computeDashboardFromState(state, mode = 'demo') {
 
     const accountStats = {
       all: { avgBalance: daysCombined > 0 ? round2(sumCombined / daysCombined) : 0, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
-      BBVA: { avgBalance: bbvaDaily.avgBalance, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
-      Webank: { avgBalance: webankDaily.avgBalance, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
-      Revolut: { avgBalance: round2(revDaily.avgBalance * revFactor), expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
-      Contanti: { avgBalance: cashDaily.avgBalance, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
+      BBVA: { avgBalance: bbvaAvgBal, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
+      Webank: { avgBalance: webankAvgBal, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
+      Revolut: { avgBalance: round2(revAvgBal * revFactor), expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
+      Contanti: { avgBalance: cashAvgBal, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
     };
 
     pTx.forEach((t) => {
@@ -1784,66 +1972,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
     if (bbvaDirectOut > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Spese dirette BBVA', value: bbvaDirectOut });
     if (bbvaRetained > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Risparmio su BBVA', value: bbvaRetained });
 
-    // Alert automatici (escludendo spese ricorrenti come l'affitto e spese rimborsate!)
-    const weekStart = addDaysIso(lastDate, -6);
-    const prev8Start = addDaysIso(weekStart, -56);
-    const prev8End = addDaysIso(weekStart, -1);
-    const recent14Start = addDaysIso(lastDate, -13);
-    const last7ByCat = {};
-    const prev8ByCat = {};
-    const recent14Tx = [];
-    const allAmountsByCat = {};
-
-    sortedAll.forEach((t) => {
-      if (t.Tipo !== 'Uscita') return;
-      const eff = getEffectiveExpenseAmount(t, shareMode, refundMatching);
-      if (eff.fullyRefunded) return;
-      const amt = eff.amount;
-      if (!allAmountsByCat[t.Categoria]) allAmountsByCat[t.Categoria] = [];
-      allAmountsByCat[t.Categoria].push(amt);
-      if (t.Data >= weekStart && t.Data <= lastDate) {
-        last7ByCat[t.Categoria] = round2((last7ByCat[t.Categoria] || 0) + amt);
-      } else if (t.Data >= prev8Start && t.Data <= prev8End) {
-        prev8ByCat[t.Categoria] = round2((prev8ByCat[t.Categoria] || 0) + amt);
-      }
-      if (t.Data >= recent14Start && t.Data <= lastDate) {
-        recent14Tx.push({ tx: t, amt });
-      }
-    });
-
-    const weeklyComparison = [];
-    const alerts = [];
-    const allCats = new Set([...Object.keys(last7ByCat), ...Object.keys(prev8ByCat)]);
-    allCats.forEach((cat) => {
-      const w7 = round2(last7ByCat[cat] || 0);
-      const avgW = round2((prev8ByCat[cat] || 0) / 8);
-      const deltaPct = avgW > 0 ? round2(((w7 - avgW) / avgW) * 100) : (w7 > 0 ? 100 : 0);
-      weeklyComparison.push({ category: cat, last7: w7, weeklyAvg8: avgW, deltaPct });
-      if (avgW > 0 && w7 >= 15 && deltaPct >= 25 && cat !== 'Casa') {
-        alerts.push({
-          type: 'spike',
-          severity: deltaPct >= 60 ? 'high' : 'medium',
-          category: cat,
-          message: `${cat}: +${Math.round(deltaPct)}% negli ultimi 7 giorni rispetto alla media (${w7.toFixed(0)}€ vs ${avgW.toFixed(0)}€/sett)`,
-        });
-      }
-    });
-    weeklyComparison.sort((a, b) => b.last7 - a.last7);
-
-    recent14Tx.forEach(({ tx, amt }) => {
-      const pKey = normalizeDesc(tx.Descrizione);
-      if (recurringInfo.recurringKeySet.has(pKey) || tx.Categoria === 'Casa') return;
-      const medCat = median(allAmountsByCat[tx.Categoria] || []);
-      if (amt >= 100 && ((medCat > 0 && amt >= medCat * 2.5) || amt >= 250)) {
-        alerts.push({
-          type: 'outlier',
-          severity: amt >= 250 ? 'high' : 'medium',
-          category: tx.Categoria,
-          message: `Spesa elevata: ${tx.Descrizione} (${amt.toFixed(2)}€ il ${tx.Data}, ${tx.Conto})`,
-        });
-      }
-    });
-
+    const modeShared = sharedByMode[shareMode];
     const revBal = round2(silosBase.revolut100 * revFactor);
     const netWorth = round2(silosBase.bbva + silosBase.webank + revBal + silosBase.pac + silosBase.contanti);
 
@@ -1917,9 +2046,9 @@ export function computeDashboardFromState(state, mode = 'demo') {
       coupleBalance,
       categories: categoriesSorted,
       accountDetails: accountStats,
-      alerts: alerts.slice(0, 6),
-      weeklyComparison,
-      categoryTrends: computeCategoryTrendsAndMonthlyAlerts(analyticsTx, lastDate, revFactor, refundMatching),
+      alerts: modeShared.alerts,
+      weeklyComparison: modeShared.weeklyComparison,
+      categoryTrends: modeShared.categoryTrends,
     };
   }
 
@@ -2163,7 +2292,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
       pushByAccount[t.Conto].delta = round2(pushByAccount[t.Conto].delta + (Number(t.Importo_Netto) || 0));
     }
   });
-  pushPending.sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)));
+  pushPending.sort((a, b) => cmpStrDesc(a.timestamp, b.timestamp));
   const pushStatus = {
     totalPendingCount: pushPending.length,
     orphanCount: pushOrphans.length,
@@ -2274,7 +2403,7 @@ export function computeAccountDetail(state, { startDate, endDate, account = 'all
   const allTx = (state.transactions || []).map((t) => (t.Categoria === 'Casa & Bollette' ? { ...t, Categoria: 'Casa' } : (t.Categoria === 'Regali & Altro' ? { ...t, Categoria: 'Altro' } : t)));
   const configMap = state.config || {};
   const cashInit = round2(Number(configMap.contanti_iniziali || 0));
-  const sortedAll = allTx.sort((a, b) => String(a.Timestamp || a.Data).localeCompare(String(b.Timestamp || b.Data)));
+  const sortedAll = allTx.sort(cmpTxAsc);
   const lastDate = sortedAll.length > 0 ? sortedAll[sortedAll.length - 1].Data : todayIso();
   const earliestDate = sortedAll.length > 0 ? sortedAll[0].Data : todayIso();
 
@@ -2289,22 +2418,28 @@ export function computeAccountDetail(state, { startDate, endDate, account = 'all
   const refundLinks = getRefundLinksFromConfig(configMap);
   const refundMatching = computeRefundMatching(sortedAll, refundLinks);
 
-  const sMs = parseIsoToUtcMs(startIso);
-  const eMs = parseIsoToUtcMs(endIso);
+  const range = buildIsoDayRange(startIso, endIso);
+  const sMs = range.startMs;
+  const eMs = range.endMs;
+  const isoDays = range.isoDays;
   const daysSpan = (!Number.isNaN(sMs) && !Number.isNaN(eMs))
-    ? Math.max(1, Math.round((eMs - sMs) / 86400000) + 1)
+    ? Math.max(1, isoDays.length)
     : 1;
   const granularity = daysSpan <= 45 ? 'day' : (daysSpan <= 130 ? 'week' : 'month');
 
+  const weekBucketCache = granularity === 'week' ? {} : null;
   function bucketKeyForDate(iso) {
     const clean = String(iso || '').slice(0, 10);
     if (granularity === 'day') return clean;
     if (granularity === 'month') return clean.slice(0, 7);
+    if (weekBucketCache[clean] !== undefined) return weekBucketCache[clean];
     const ms = parseIsoToUtcMs(clean);
     if (Number.isNaN(ms)) return clean;
     const d = new Date(ms);
     const dow = (d.getUTCDay() + 6) % 7;
-    return msToIsoUtc(ms - dow * 86400000);
+    const res = msToIsoUtc(ms - dow * 86400000);
+    weekBucketCache[clean] = res;
+    return res;
   }
 
   const bucketKeys = [];
@@ -2333,94 +2468,80 @@ export function computeAccountDetail(state, { startDate, endDate, account = 'all
         curYm = addMonthsIso(`${curYm}-01`, 1).slice(0, 7);
         guard++;
       }
+    } else if (granularity === 'day') {
+      for (let i = 0; i < isoDays.length; i++) ensureBucket(isoDays[i]);
     } else {
-      for (let ms = sMs; ms <= eMs; ms += 86400000) {
-        ensureBucket(bucketKeyForDate(msToIsoUtc(ms)));
-      }
+      for (let i = 0; i < isoDays.length; i++) ensureBucket(bucketKeyForDate(isoDays[i]));
     }
   }
 
   const webankInit = round2(Number(configMap.webank_iniziale || 0));
-  const bbvaTxAll = sortedAll.filter((t) => t.Conto === 'BBVA');
-  const webankTxAll = sortedAll.filter((t) => t.Conto === 'Webank');
-  const revTxAll = sortedAll.filter((t) => t.Conto === 'Revolut');
-  const cashEvents = [];
-  sortedAll.forEach((t) => {
-    if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'Contanti') {
-      cashEvents.push({ Data: t.Data, Timestamp: t.Timestamp, _cashDelta: Math.abs(t.Importo_Lordo) });
-    } else if (t.Conto === 'Contanti') {
-      cashEvents.push({ Data: t.Data, Timestamp: t.Timestamp, _cashDelta: t.Importo_Netto });
-    }
-  });
-
-  const bbvaDaily = computeAccountDailySeries(bbvaTxAll, startIso, endIso, false, 0);
-  const webankDaily = computeAccountDailySeries(webankTxAll, startIso, endIso, false, webankInit);
-  const revDaily = computeAccountDailySeries(revTxAll, startIso, endIso, false, 0);
-  const cashDaily = computeAccountDailySeries(cashEvents, startIso, endIso, true, cashInit);
-
   let avgBalance = 0;
   let balanceSeriesRaw = [];
-  if (account === 'BBVA') {
-    avgBalance = bbvaDaily.avgBalance;
-    if (!Number.isNaN(sMs) && !Number.isNaN(eMs)) {
-      for (let ms = sMs; ms <= eMs; ms += 86400000) {
-        const iso = msToIsoUtc(ms);
-        if (bbvaDaily.dailyMap[iso] !== undefined) {
-          balanceSeriesRaw.push({ date: iso, value: round2(bbvaDaily.dailyMap[iso]) });
+
+  if (account === 'BBVA' || account === 'Webank' || account === 'Revolut' || account === 'Contanti') {
+    let accTx;
+    let isCash = false;
+    let initBal = 0;
+    let scale = 1.0;
+    if (account === 'Contanti') {
+      isCash = true;
+      initBal = cashInit;
+      accTx = [];
+      for (let i = 0; i < sortedAll.length; i++) {
+        const t = sortedAll[i];
+        if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'Contanti') {
+          accTx.push({ Data: t.Data, Timestamp: t.Timestamp, _cashDelta: Math.abs(t.Importo_Lordo) });
+        } else if (t.Conto === 'Contanti') {
+          accTx.push({ Data: t.Data, Timestamp: t.Timestamp, _cashDelta: t.Importo_Netto });
         }
       }
+    } else {
+      if (account === 'Webank') initBal = webankInit;
+      if (account === 'Revolut') scale = revFactor;
+      accTx = sortedAll.filter((t) => t.Conto === account);
     }
-  } else if (account === 'Webank') {
-    avgBalance = webankDaily.avgBalance;
-    if (!Number.isNaN(sMs) && !Number.isNaN(eMs)) {
-      for (let ms = sMs; ms <= eMs; ms += 86400000) {
-        const iso = msToIsoUtc(ms);
-        if (webankDaily.dailyMap[iso] !== undefined) {
-          balanceSeriesRaw.push({ date: iso, value: round2(webankDaily.dailyMap[iso]) });
-        }
-      }
-    }
-  } else if (account === 'Revolut') {
-    avgBalance = round2(revDaily.avgBalance * revFactor);
-    if (!Number.isNaN(sMs) && !Number.isNaN(eMs)) {
-      for (let ms = sMs; ms <= eMs; ms += 86400000) {
-        const iso = msToIsoUtc(ms);
-        if (revDaily.dailyMap[iso] !== undefined) {
-          balanceSeriesRaw.push({ date: iso, value: round2(revDaily.dailyMap[iso] * revFactor) });
-        }
-      }
-    }
-  } else if (account === 'Contanti') {
-    avgBalance = cashDaily.avgBalance;
-    if (!Number.isNaN(sMs) && !Number.isNaN(eMs)) {
-      for (let ms = sMs; ms <= eMs; ms += 86400000) {
-        const iso = msToIsoUtc(ms);
-        if (cashDaily.dailyMap[iso] !== undefined) {
-          balanceSeriesRaw.push({ date: iso, value: round2(cashDaily.dailyMap[iso]) });
-        }
+    const daily = computeDailyValuesArray(accTx, isoDays, isCash, initBal, true);
+    avgBalance = scale !== 1.0 ? round2(daily.avgBalance * scale) : daily.avgBalance;
+    const vals = daily.values;
+    for (let i = 0; i < isoDays.length; i++) {
+      const v = vals[i];
+      if (v !== null) {
+        balanceSeriesRaw.push({ date: isoDays[i], value: scale !== 1.0 ? round2(v * scale) : round2(v) });
       }
     }
   } else {
+    const bbvaTxAll = [];
+    const webankTxAll = [];
+    const revTxAll = [];
+    const cashEvents = [];
+    for (let i = 0; i < sortedAll.length; i++) {
+      const t = sortedAll[i];
+      if (t.Conto === 'BBVA') bbvaTxAll.push(t);
+      else if (t.Conto === 'Webank') webankTxAll.push(t);
+      else if (t.Conto === 'Revolut') revTxAll.push(t);
+      if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'Contanti') {
+        cashEvents.push({ Data: t.Data, Timestamp: t.Timestamp, _cashDelta: Math.abs(t.Importo_Lordo) });
+      } else if (t.Conto === 'Contanti') {
+        cashEvents.push({ Data: t.Data, Timestamp: t.Timestamp, _cashDelta: t.Importo_Netto });
+      }
+    }
+    const bbvaVals = computeDailyValuesArray(bbvaTxAll, isoDays, false, 0, true).values;
+    const webankVals = computeDailyValuesArray(webankTxAll, isoDays, false, webankInit, true).values;
+    const revVals = computeDailyValuesArray(revTxAll, isoDays, false, 0, true).values;
+    const cashVals = computeDailyValuesArray(cashEvents, isoDays, true, cashInit, true).values;
     let sum = 0;
     let days = 0;
-    if (!Number.isNaN(sMs) && !Number.isNaN(eMs)) {
-      for (let ms = sMs; ms <= eMs; ms += 86400000) {
-        const iso = msToIsoUtc(ms);
-        if (
-          bbvaDaily.dailyMap[iso] === undefined
-          && webankDaily.dailyMap[iso] === undefined
-          && revDaily.dailyMap[iso] === undefined
-        ) continue;
-        const val = round2(
-          (bbvaDaily.dailyMap[iso] || 0)
-          + (webankDaily.dailyMap[iso] || 0)
-          + ((revDaily.dailyMap[iso] || 0) * revFactor)
-          + (cashDaily.dailyMap[iso] !== undefined ? cashDaily.dailyMap[iso] : cashInit)
-        );
-        balanceSeriesRaw.push({ date: iso, value: val });
-        sum += val;
-        days++;
-      }
+    for (let i = 0; i < isoDays.length; i++) {
+      const bv = bbvaVals[i];
+      const wv = webankVals[i];
+      const rv = revVals[i];
+      if (bv === null && wv === null && rv === null) continue;
+      const cv = cashVals[i];
+      const val = round2((bv || 0) + (wv || 0) + ((rv || 0) * revFactor) + (cv !== null ? cv : cashInit));
+      balanceSeriesRaw.push({ date: isoDays[i], value: val });
+      sum += val;
+      days++;
     }
     avgBalance = days > 0 ? round2(sum / days) : 0;
   }
@@ -2564,7 +2685,7 @@ export function computeAccountDetail(state, { startDate, endDate, account = 'all
   const totalTransactionsCount = matchingTx.length;
   const txLimit = category !== 'all' ? 5000 : 500;
   const topExpenses = matchingTx.slice().sort((a, b) => b.amount - a.amount).slice(0, 100);
-  const transactions = matchingTx.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, txLimit);
+  const transactions = matchingTx.slice().sort((a, b) => cmpStrDesc(a.date, b.date)).slice(0, txLimit);
 
   return {
     startDate: startIso,
@@ -2652,11 +2773,11 @@ export function computeFutureProjection(projBase, futureExpenses, horizonMonths,
 
   let futureTotal = 0;
   const futureByMonth = {};
+  const refStartMs = parseIsoToUtcMs(refDate);
   const addFutureAtMonth = (dateIso, amt) => {
-    const startMs = parseIsoToUtcMs(refDate);
     const dMs = parseIsoToUtcMs(dateIso);
-    if (Number.isNaN(startMs) || Number.isNaN(dMs)) return;
-    const mIdx = Math.max(1, Math.min(n, Math.ceil((dMs - startMs) / (30.4375 * 86400000))));
+    if (Number.isNaN(refStartMs) || Number.isNaN(dMs)) return;
+    const mIdx = Math.max(1, Math.min(n, Math.ceil((dMs - refStartMs) / (30.4375 * 86400000))));
     futureByMonth[mIdx] = round2((futureByMonth[mIdx] || 0) + amt);
   };
 

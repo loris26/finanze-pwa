@@ -198,8 +198,29 @@ export function formatTokenCount(n) {
   return String(Math.round(num));
 }
 
+let uiPrefsTimer = null;
+let pendingUiPrefs = null;
+export function flushUiPrefs() {
+  if (uiPrefsTimer) {
+    clearTimeout(uiPrefsTimer);
+    uiPrefsTimer = null;
+  }
+  if (pendingUiPrefs !== null) {
+    const toSave = pendingUiPrefs;
+    pendingUiPrefs = null;
+    saveJsonStorage(STORAGE_KEYS.UI, toSave);
+  }
+}
+
 export function saveUiPrefs(prefs) {
-  saveJsonStorage(STORAGE_KEYS.UI, prefs);
+  pendingUiPrefs = prefs;
+  if (uiPrefsTimer) clearTimeout(uiPrefsTimer);
+  uiPrefsTimer = setTimeout(flushUiPrefs, 120);
+}
+
+if (typeof window !== 'undefined' && window.addEventListener) {
+  window.addEventListener('pagehide', flushUiPrefs);
+  window.addEventListener('beforeunload', flushUiPrefs);
 }
 
 let toastTimer = null;
