@@ -130,6 +130,8 @@ const DETAIL_TX_PAGE_STEP = 50;
 const initialUi = loadUiPrefs();
 // All'avvio l'app parte sempre in Modalità Personale (tutti i conti 100% + Revolut 50%)
 initialUi.shareMode = '50';
+initialUi.exploreMode = 'cashflow';
+initialUi.detailPreset = 'this_month';
 
 const state = {
   settings: loadSettings(),
@@ -165,6 +167,10 @@ const state = {
   allTxItems: [],
   allTxTotal: 0,
   allTxPage: 1,
+  allTxExpandedCount: 5,
+  incomeExpanded: false,
+  fixedExpanded: false,
+  aiDrawerOpen: false,
   allTxPageSize: 60,
   allTxFilter: 'all',
   allTxAccount: 'all',
@@ -317,7 +323,7 @@ function redrawVisibleChartsOnly() {
   if (!view) return;
   if (state.ui.activeTab === 'panoramica') {
     const rawMode = state.ui.exploreMode;
-    const mode = ['flows', 'income', 'pac', 'cashflow'].includes(rawMode) ? rawMode : 'spending';
+    const mode = ['flows', 'income', 'cashflow', 'fixed'].includes(rawMode) ? rawMode : 'spending';
     if (mode === 'spending') {
       const det = state.detailResult;
       const activeCats = (det && Array.isArray(det.categories)) ? det.categories : view.categories;
@@ -337,8 +343,6 @@ function redrawVisibleChartsOnly() {
       renderFlowsExploreSection(view);
     } else if (mode === 'income') {
       renderIncomeSection(view);
-    } else if (mode === 'pac') {
-      renderPacTrendSection(view);
     } else if (mode === 'cashflow') {
       renderCashflowSection(view);
     }
@@ -778,6 +782,10 @@ function renderIncomeSection(view) {
     }));
   }
 
+  const incMoreWrap = document.getElementById('incomeShowMoreWrap');
+  const incMoreBtn = document.getElementById('incomeShowMoreBtn');
+  if (incMoreWrap) incMoreWrap.style.display = filtered.length > 2 ? '' : 'none';
+  if (incMoreBtn) incMoreBtn.textContent = state.incomeExpanded ? 'Mostra solo ultime 2' : `Mostra altre (${Math.min(filtered.length, 60) - 2})`;
   const listEl = document.getElementById('incomeListEl');
   if (listEl) {
     if (filtered.length === 0) {
@@ -786,7 +794,7 @@ function renderIncomeSection(view) {
         : '';
       listEl.innerHTML = `<div class="empty-state">Nessuna entrata corrisponde al filtro selezionato.${extraHint}</div>`;
     } else {
-      listEl.innerHTML = filtered.slice(0, 60).map((it) => {
+      listEl.innerHTML = filtered.slice(0, state.incomeExpanded ? 60 : 2).map((it) => {
         const isRef = Boolean(it.isRefund || it.type === 'Entrata_Rimborso' || it.category === 'Rimborsi');
         const amtCls = isRef ? 'refund' : 'pos';
         const catBadgeCls = isRef ? 'refund' : 'manuale';
@@ -1264,7 +1272,12 @@ function renderFixedExpensesSection() {
     if (!fe.items || fe.items.length === 0) {
       listEl.innerHTML = '<div class="empty-state">Nessuna spesa fissa attiva in questa modalità. Premi <strong>+ Aggiungi spesa fissa</strong> per inserirne una.</div>';
     } else {
-      listEl.innerHTML = fe.items.map((it) => {
+      const feShown = state.fixedExpanded ? fe.items : fe.items.slice(0, 2);
+      const feWrap = document.getElementById('fixedShowMoreWrap');
+      const feBtn = document.getElementById('fixedShowMoreBtn');
+      if (feWrap) feWrap.style.display = fe.items.length > 2 ? '' : 'none';
+      if (feBtn) feBtn.textContent = state.fixedExpanded ? 'Mostra solo prime 2' : `Mostra altre (${fe.items.length - 2})`;
+      listEl.innerHTML = feShown.map((it) => {
         const ricLbl = it.ricorrenza === 'annuale' ? 'Annuale' : (it.ricorrenza === 'bimestrale' ? 'Bimestrale' : 'Mensile');
         const eqNote = it.ricorrenza !== 'mensile' ? ` · ${moneySpan(it.amount)}/${it.ricorrenza === 'annuale' ? 'anno' : '2m'}` : '';
         const incBadge = it.hasPriceIncrease
@@ -1370,17 +1383,41 @@ function renderAssetAllocationCard() {
 
 function renderPacTrendSection(view) {
   const dash = state.dashboard;
+  const wrapGrid = document.getElementById('wealthAndTitoliGrid');
   if (!dash || !view) return;
+  if (isCoupleMode()) {
+    if (wrapGrid) wrapGrid.style.display = 'none';
+    return;
+  }
+  if (wrapGrid) wrapGrid.style.display = '';
 
-  // Costruisce serie mensile continua (inclusi mesi a 0 €) sul periodo selezionato
-  const range = resolveDetailDateRange();
-  const startYm = String(range.startDate || '').slice(0, 7);
-  const endYm = String(range.endDate || '').slice(0, 7);
+  const years = Array.isArray(dash.meta && dash.meta.availableYears) ? [...dash.meta.availableYears].map(String).sort().reverse() : [];
+  let win = state.ui.pacCardWindow || '12m';
+  if (win !== '12m' && !(win.startsWith('year:') && years.includes(win.slice(5)))) win = '12m';
+  state.ui.pacCardWindow = win;
+  const grpEl = document.getElementById('pacCardWindowGroup');
+  if (grpEl) {
+    grpEl.innerHTML = ['12m', ...years.map((y) => `year:${y}`)].map((w) => (
+      `<button type="button" class="${w === win ? 'active' : ''}" data-pac-window="${escapeHtml(w)}">${w === '12m' ? '12M' : escapeHtml(w.slice(5))}</button>`
+    )).join('');
+  }
+  const lastYm = String(dash.meta.lastDate || todayIso()).slice(0, 7);
+  let startYm;
+  let endYm;
+  if (win === '12m') {
+    endYm = lastYm;
+    startYm = addMonthsIso(`${lastYm}-01`, -11).slice(0, 7);
+  } else {
+    const y = win.slice(5);
+    startYm = `${y}-01`;
+    endYm = `${y}-12`;
+    if (y === lastYm.slice(0, 4)) endYm = lastYm;
+  }
   const allV = allPeriodView();
   const rawMonthly = (allV && allV.flows && Array.isArray(allV.flows.monthly)) ? allV.flows.monthly : [];
   const byMonth = {};
   rawMonthly.forEach((m) => {
-    if ((!startYm || m.month >= startYm) && (!endYm || m.month <= endYm)) {
+    if (m.month >= startYm && m.month <= endYm) {
       byMonth[m.month] = round2((byMonth[m.month] || 0) + (Number(m.toPac) || 0));
     }
   });
@@ -1399,7 +1436,7 @@ function renderPacTrendSection(view) {
   if (grid) {
     grid.innerHTML = `
       <div class="mini-stat">
-        <div class="mini-stat-label"><span class="dot" style="background:var(--pac);"></span>Totale versato PAC</div>
+        <div class="mini-stat-label"><span class="dot" style="background:var(--pac);"></span>Totale versato</div>
         <div class="mini-stat-val" style="color:var(--pac);">${moneySpan(total)}</div>
       </div>
       <div class="mini-stat">
@@ -1590,43 +1627,33 @@ function renderExploreSection() {
 
   const isCouple = isCoupleMode();
   const flowsBtn = document.getElementById('exploreFlowsBtn');
-  const pacBtn = document.getElementById('explorePacBtn');
   if (flowsBtn) flowsBtn.style.display = isCouple ? 'none' : '';
-  if (pacBtn) pacBtn.style.display = isCouple ? 'none' : '';
   const cardTitle = document.getElementById('detailContiTitle');
   if (cardTitle) {
-    cardTitle.textContent = isCouple ? 'Analisi Spese di Coppia' : 'Analisi Spese, Flussi & Titoli';
+    cardTitle.textContent = isCouple ? 'Analisi Spese di Coppia' : 'Analisi Spese & Flussi';
   }
 
   let rawMode = state.ui.exploreMode;
-  if (isCouple && (rawMode === 'flows' || rawMode === 'pac')) {
-    rawMode = 'spending';
-    state.ui.exploreMode = 'spending';
-  }
-  const mode = ['flows', 'income', 'pac', 'cashflow', 'fixed', 'alltx'].includes(rawMode) ? rawMode : 'spending';
+  if (isCouple && rawMode === 'flows') rawMode = 'cashflow';
+  const mode = ['flows', 'income', 'spending', 'cashflow', 'fixed'].includes(rawMode) ? rawMode : 'cashflow';
+  state.ui.exploreMode = mode;
 
   document.getElementById('exploreSpendingBtn')?.classList.toggle('active', mode === 'spending');
-  document.getElementById('exploreAllTxBtn')?.classList.toggle('active', mode === 'alltx');
   document.getElementById('exploreFlowsBtn')?.classList.toggle('active', mode === 'flows');
   document.getElementById('exploreIncomeBtn')?.classList.toggle('active', mode === 'income');
-  document.getElementById('explorePacBtn')?.classList.toggle('active', mode === 'pac');
   document.getElementById('exploreCashflowBtn')?.classList.toggle('active', mode === 'cashflow');
   document.getElementById('exploreFixedBtn')?.classList.toggle('active', mode === 'fixed');
 
   document.getElementById('spendingSection').style.display = mode === 'spending' ? 'block' : 'none';
   document.getElementById('flowsSection').style.display = mode === 'flows' ? 'block' : 'none';
   document.getElementById('incomeSection').style.display = mode === 'income' ? 'block' : 'none';
-  const pacSec = document.getElementById('pacTrendSection');
-  if (pacSec) pacSec.style.display = mode === 'pac' ? 'block' : 'none';
   const cfSec = document.getElementById('cashflowSection');
   if (cfSec) cfSec.style.display = mode === 'cashflow' ? 'block' : 'none';
   const fixedSec = document.getElementById('fixedExpensesSection');
   if (fixedSec) fixedSec.style.display = mode === 'fixed' ? 'block' : 'none';
-  const allTxSec = document.getElementById('allTxSection');
-  if (allTxSec) allTxSec.style.display = mode === 'alltx' ? 'block' : 'none';
 
   const periodBar = document.querySelector('#detailContiBody .detail-period-bar');
-  if (periodBar) periodBar.style.display = (mode === 'fixed' || mode === 'alltx') ? 'none' : '';
+  if (periodBar) periodBar.style.display = mode === 'fixed' ? 'none' : '';
 
   document.getElementById('flowsChartToggle').style.display = mode === 'flows' ? 'inline-flex' : 'none';
   document.getElementById('catChartToggle').style.display = mode === 'spending' ? 'inline-flex' : 'none';
@@ -1661,24 +1688,26 @@ function renderExploreSection() {
       listEl.innerHTML = renderCategoryBarsHtml(activeCats, { clickable: true, activeCategory: state.ui.detailCategory || 'all' });
     }
     renderSpendingMonthlyLineSection();
-  } else if (mode === 'pac') {
-    renderPacTrendSection(view);
   } else if (mode === 'cashflow') {
     renderCashflowSection(view);
   } else if (mode === 'fixed') {
     renderFixedExpensesSection();
-  } else if (mode === 'alltx') {
-    const accBar = document.getElementById('allTxAccountBar');
-    if (accBar) accBar.style.display = isCouple ? 'none' : 'inline-flex';
-    const effAcc = isCouple ? 'Revolut' : (state.allTxAccount || 'all');
-    const reqKey = `${state.settings.mode}|${effAcc}|${state.allTxFilter}|${state.allTxSearch}`;
-    if (state.allTxLoadedKey !== reqKey) {
-      loadAllTxList({ resetPage: true });
-    } else {
-      renderAllTxList();
-    }
   } else {
     renderIncomeSection(view);
+  }
+}
+
+function ensureAllTxLoaded() {
+  const isCouple = isCoupleMode();
+  const accBar = document.getElementById('allTxAccountBar');
+  if (accBar) accBar.style.display = isCouple ? 'none' : 'inline-flex';
+  const effAcc = isCouple ? 'Revolut' : (state.allTxAccount || 'all');
+  const reqKey = `${state.settings.mode}|${effAcc}|${state.allTxFilter}|${state.allTxSearch}`;
+  if (state.allTxLoadedKey !== reqKey && !state.allTxLoading) {
+    state.allTxExpandedCount = 5;
+    loadAllTxList({ resetPage: true });
+  } else {
+    renderAllTxList();
   }
 }
 
@@ -1726,7 +1755,7 @@ function renderAllTxList({ appendFrom = -1 } = {}) {
   });
 
   if (cntEl) {
-    cntEl.textContent = `${state.allTxItems.length} / ${state.allTxTotal}`;
+    cntEl.textContent = `${Math.min(state.allTxExpandedCount, state.allTxItems.length)} / ${state.allTxTotal}`;
   }
 
   if (state.allTxLoading && state.allTxItems.length === 0) {
@@ -1742,16 +1771,17 @@ function renderAllTxList({ appendFrom = -1 } = {}) {
   }
 
   if (appendFrom >= 0 && appendFrom < state.allTxItems.length) {
-    const html = state.allTxItems.slice(appendFrom).map(buildAllTxRowHtml).join('');
+    const html = state.allTxItems.slice(appendFrom, state.allTxExpandedCount).map(buildAllTxRowHtml).join('');
     listEl.insertAdjacentHTML('beforeend', html);
   } else {
-    listEl.innerHTML = state.allTxItems.map(buildAllTxRowHtml).join('');
+    listEl.innerHTML = state.allTxItems.slice(0, state.allTxExpandedCount).map(buildAllTxRowHtml).join('');
   }
 
-  const remaining = Math.max(0, state.allTxTotal - state.allTxItems.length);
+  const shown = Math.min(state.allTxExpandedCount, state.allTxItems.length);
+  const remaining = Math.max(0, state.allTxTotal - shown);
   if (moreWrap) moreWrap.style.display = remaining > 0 ? 'block' : 'none';
   if (moreBtn && remaining > 0) {
-    moreBtn.textContent = `Carica altri (${remaining} rimanenti)`;
+    moreBtn.textContent = `Mostra altri (${remaining} rimanenti)`;
   }
 }
 
@@ -1759,6 +1789,7 @@ async function loadAllTxList({ resetPage = false } = {}) {
   if (!state.dashboard) return;
   if (resetPage) {
     state.allTxPage = 1;
+    state.allTxExpandedCount = 5;
     state.allTxItems = [];
   }
   if (state.allTxAbortCtrl) {
@@ -1804,6 +1835,7 @@ async function loadAllTxList({ resetPage = false } = {}) {
 function renderSilosView() {
   renderSilosHeroAndGrid();
   renderExploreSection();
+  ensureAllTxLoaded();
 }
 
 function renderAiChatMessages() {
@@ -2905,22 +2937,10 @@ function renderNetWorthHistoryCard() {
   const subEl = document.getElementById('netWorthHistorySub');
   const chartEl = document.getElementById('netWorthHistoryChartEl');
 
-  // In Modalità Coppia: sostituisci Evoluzione Patrimonio con Sankey Categorie di Spesa Revolut
+  renderTopSpendingSankeyCard();
+  renderSalaryBudgetCard();
   if (isCouple) {
-    if (titleEl) titleEl.textContent = 'Flusso Spese di Coppia (Sankey)';
-    if (subEl) subEl.textContent = `Distribuzione spese Revolut · dal ${formatDateIT(view.startDate)} al ${formatDateIT(view.endDate)}`;
-    if (pill) pill.style.display = 'none';
-    if (chartEl && state.ui.activeTab === 'panoramica') {
-      const cats = Array.isArray(view.categories) ? view.categories : [];
-      const top = cats.slice(0, 8);
-      const restSum = round2(cats.slice(8).reduce((s, c) => s + (Number(c.amount) || 0), 0));
-      const links = top
-        .filter((c) => c.amount > 0)
-        .map((c) => ({ source: 'Revolut', target: c.name, value: round2(c.amount) }));
-      if (restSum > 0) links.push({ source: 'Revolut', target: 'Altre categorie', value: restSum });
-      requestAnimationFrame(() => renderSpendingSankeyChart(chartEl, links, state.ui.privacyMode, (cat) => drillDownToCategory(cat, null, { scroll: false })));
-    }
-    renderSalaryBudgetCard();
+    renderPacTrendSection(view);
     return;
   }
 
@@ -2971,7 +2991,30 @@ function renderNetWorthHistoryCard() {
   if (chartEl && state.ui.activeTab === 'panoramica') {
     requestAnimationFrame(() => renderNetWorthHistoryChart(chartEl, pts, '50', state.ui.privacyMode));
   }
-  renderSalaryBudgetCard();
+  renderPacTrendSection(view);
+}
+
+function renderTopSpendingSankeyCard() {
+  const view = currentView();
+  const el = document.getElementById('topSpendingSankeyChartEl');
+  const grid = document.getElementById('topChartsGrid');
+  if (!view || !el) return;
+  const isCouple = isCoupleMode();
+  if (grid) grid.classList.toggle('couple-only', isCouple);
+  const subEl = document.getElementById('spendingSankeySub');
+  if (subEl) subEl.textContent = `Dal ${formatDateIT(view.startDate)} al ${formatDateIT(view.endDate)}`;
+  if (state.ui.activeTab !== 'panoramica') return;
+  let links;
+  if (isCouple) {
+    const cats = Array.isArray(view.categories) ? view.categories : [];
+    const top = cats.slice(0, 8).filter((c) => c.amount > 0);
+    const restSum = round2(cats.slice(8).reduce((sum, c) => sum + (Number(c.amount) || 0), 0));
+    links = top.map((c) => ({ source: 'Revolut', target: c.name, value: round2(c.amount) }));
+    if (restSum > 0) links.push({ source: 'Revolut', target: 'Altre categorie', value: restSum });
+  } else {
+    links = resolveSpendingSankeyLinks(null, view);
+  }
+  requestAnimationFrame(() => renderSpendingSankeyChart(el, links, state.ui.privacyMode, (cat) => drillDownToCategory(cat, null, { scroll: false })));
 }
 
 function renderSalaryBudgetCard() {
@@ -5348,6 +5391,27 @@ function openSiloActionMenu(accountKey) {
   ov.style.display = 'flex';
 }
 
+function openAiDrawer() {
+  state.aiDrawerOpen = true;
+  const d = document.getElementById('aiCoachDrawer');
+  d?.classList.add('open');
+  d?.setAttribute('aria-hidden', 'false');
+  const bd = document.getElementById('aiCoachBackdrop');
+  if (bd) bd.style.display = '';
+  document.getElementById('aiCoachSideTab')?.setAttribute('aria-expanded', 'true');
+  renderAiCoachSection();
+}
+
+function closeAiDrawer() {
+  state.aiDrawerOpen = false;
+  const d = document.getElementById('aiCoachDrawer');
+  d?.classList.remove('open');
+  d?.setAttribute('aria-hidden', 'true');
+  const bd = document.getElementById('aiCoachBackdrop');
+  if (bd) bd.style.display = 'none';
+  document.getElementById('aiCoachSideTab')?.setAttribute('aria-expanded', 'false');
+}
+
 function bindEvents() {
   bindDelegatedEvents();
 
@@ -5371,13 +5435,31 @@ function bindEvents() {
   document.getElementById('openChatBtn')?.addEventListener('click', () => {
     state.ui.coachTab = 'chat';
     saveUiPrefs(state.ui);
-    if (isSectionCollapsed('aiCoach')) setSectionCollapsed('aiCoach', false);
-    if (state.ui.activeTab !== 'panoramica') switchTab('panoramica');
     renderAiCoachSection();
-    setTimeout(() => {
-      document.getElementById('aiCoachCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      document.getElementById('aiChatInput')?.focus();
-    }, 60);
+    openAiDrawer();
+    setTimeout(() => document.getElementById('aiChatInput')?.focus(), 80);
+  });
+  document.getElementById('aiCoachSideTab')?.addEventListener('click', () => {
+    if (state.aiDrawerOpen) closeAiDrawer(); else openAiDrawer();
+  });
+  document.getElementById('closeAiDrawerBtn')?.addEventListener('click', closeAiDrawer);
+  document.getElementById('aiCoachBackdrop')?.addEventListener('click', closeAiDrawer);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && state.aiDrawerOpen) closeAiDrawer(); });
+
+  document.getElementById('incomeShowMoreBtn')?.addEventListener('click', () => {
+    state.incomeExpanded = !state.incomeExpanded;
+    renderIncomeSection(currentView());
+  });
+  document.getElementById('fixedShowMoreBtn')?.addEventListener('click', () => {
+    state.fixedExpanded = !state.fixedExpanded;
+    renderFixedExpensesSection();
+  });
+  document.getElementById('pacCardWindowGroup')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-pac-window]');
+    if (!b) return;
+    state.ui.pacCardWindow = b.dataset.pacWindow;
+    saveUiPrefs(state.ui);
+    renderPacTrendSection(currentView());
   });
 
   // Header Mode Switcher dropdown events
@@ -7456,7 +7538,13 @@ function bindDelegatedEvents() {
   });
   document.getElementById('allTxLoadMoreBtn')?.addEventListener('click', () => {
     if (state.allTxLoading) return;
+    if (state.allTxExpandedCount < state.allTxItems.length) {
+      state.allTxExpandedCount += 25;
+      renderAllTxList();
+      return;
+    }
     state.allTxPage += 1;
+    state.allTxExpandedCount += 25;
     loadAllTxList({ resetPage: false });
   });
   document.getElementById('allTxList')?.addEventListener('click', (e) => {

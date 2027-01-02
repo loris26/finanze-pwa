@@ -1423,7 +1423,7 @@ export function renderCashflowAreaChart(el, {
 
 export function renderAssetAllocationPieChart(el, allocation, privacyMode) {
   if (!el || !isElementVisible(el)) return;
-  const chart = ensureChart(el);
+  const chart = ensureInstance(el);
   if (!chart) return;
   const t = getChartTheme();
   const aa = allocation || {};
@@ -1432,22 +1432,20 @@ export function renderAssetAllocationPieChart(el, allocation, privacyMode) {
   const inv = Math.max(0, Number(aa.investmentsBalance) || 0);
   const total = op + ef + inv;
 
-  const sig = `aaPie|${t.isLight ? 'L' : 'D'}|${privacyMode ? 1 : 0}|${op.toFixed(1)}|${ef.toFixed(1)}|${inv.toFixed(1)}`;
-  if (chartLastSig.get(el) === sig) return;
-  chartLastSig.set(el, sig);
-
   if (total <= 0) {
     chart.clear();
+    chartLastSig.delete(el);
     return;
   }
 
+  const sig = `aaPie|${t.themeKey}|${privacyMode ? 1 : 0}|${op.toFixed(1)}|${ef.toFixed(1)}|${inv.toFixed(1)}`;
   const data = [
     { name: 'Operativo', value: op, itemStyle: { color: '#818cf8' } },
     { name: 'Fondo Emergenza', value: ef, itemStyle: { color: '#38bdf8' } },
     { name: 'Conto Titoli', value: inv, itemStyle: { color: '#f5c451' } },
   ].filter((d) => d.value > 0);
 
-  chart.setOption(applyChartOption({
+  applyChartOption(el, chart, sig, () => ({
     backgroundColor: 'transparent',
     tooltip: {
       trigger: 'item',
@@ -1463,7 +1461,7 @@ export function renderAssetAllocationPieChart(el, allocation, privacyMode) {
       {
         type: 'text',
         left: 'center',
-        top: '40%',
+        top: '39%',
         style: {
           text: 'Totale',
           fill: t.donutSub,
@@ -1478,7 +1476,7 @@ export function renderAssetAllocationPieChart(el, allocation, privacyMode) {
         style: {
           text: privacyMode ? '•••• €' : formatEur(total, { compact: true }),
           fill: t.donutTitle,
-          font: '700 14px "JetBrains Mono", monospace',
+          font: '700 13.5px "JetBrains Mono", monospace',
           textAlign: 'center',
         },
       },
@@ -1486,7 +1484,7 @@ export function renderAssetAllocationPieChart(el, allocation, privacyMode) {
     series: [
       {
         type: 'pie',
-        radius: ['58%', '84%'],
+        radius: ['56%', '84%'],
         center: ['50%', '50%'],
         avoidLabelOverlap: true,
         itemStyle: {
@@ -1507,7 +1505,7 @@ export function renderAssetAllocationPieChart(el, allocation, privacyMode) {
 
 export function renderSalaryBudgetChart(el, { salary = 0, fixedMonthly = 0, variableSpent = 0, remaining = 0, overAmount = 0 } = {}, privacyMode) {
   if (!el || !isElementVisible(el)) return;
-  const chart = ensureChart(el);
+  const chart = ensureInstance(el);
   if (!chart) return;
   const t = getChartTheme();
 
@@ -1517,116 +1515,90 @@ export function renderSalaryBudgetChart(el, { salary = 0, fixedMonthly = 0, vari
   const rem = Math.max(0, Number(remaining) || 0);
   const over = Math.max(0, Number(overAmount) || 0);
 
-  const sig = `salBud|${t.isLight ? 'L' : 'D'}|${privacyMode ? 1 : 0}|${sal.toFixed(1)}|${fix.toFixed(1)}|${vari.toFixed(1)}|${rem.toFixed(1)}|${over.toFixed(1)}`;
-  if (chartLastSig.get(el) === sig) return;
-  chartLastSig.set(el, sig);
-
   if (sal <= 0) {
     chart.clear();
+    chartLastSig.delete(el);
     return;
   }
 
-  const maxX = Math.max(sal, fix + vari);
-  const series = [
-    {
-      name: 'Spese Fisse',
-      type: 'bar',
-      stack: 'sal',
-      barWidth: 34,
-      data: [fix],
-      itemStyle: { color: '#818cf8', borderRadius: [8, 0, 0, 8] },
-    },
-    {
-      name: 'Variabili mese',
-      type: 'bar',
-      stack: 'sal',
-      barWidth: 34,
-      data: [vari],
-      itemStyle: { color: '#f87171', borderRadius: rem > 0 || over > 0 ? [0, 0, 0, 0] : [0, 8, 8, 0] },
-    },
+  const sig = `salBudPie|${t.themeKey}|${privacyMode ? 1 : 0}|${sal.toFixed(1)}|${fix.toFixed(1)}|${vari.toFixed(1)}|${rem.toFixed(1)}|${over.toFixed(1)}`;
+  const data = [
+    { name: 'Spese Fisse', value: fix, itemStyle: { color: '#818cf8' } },
+    { name: 'Variabili mese', value: vari, itemStyle: { color: '#f87171' } },
   ];
-
   if (rem > 0) {
-    series.push({
-      name: 'Budget libero residuo',
-      type: 'bar',
-      stack: 'sal',
-      barWidth: 34,
-      data: [rem],
-      itemStyle: { color: '#34d399', borderRadius: [0, 8, 8, 0] },
-    });
+    data.push({ name: 'Budget libero', value: rem, itemStyle: { color: '#34d399' } });
   } else if (over > 0) {
-    series.push({
-      name: 'Oltre stipendio',
-      type: 'bar',
-      stack: 'sal',
-      barWidth: 34,
-      data: [0],
-      itemStyle: { color: '#ef4444' },
-    });
+    data.push({ name: 'Oltre stipendio', value: over, itemStyle: { color: '#ef4444' } });
   }
+  const filteredData = data.filter((d) => d.value > 0);
+  const centerTop = over > 0 ? 'Sforato' : 'Residuo';
+  const centerVal = privacyMode
+    ? '•••• €'
+    : (over > 0 ? `-${formatEur(over, { compact: true })}` : formatEur(rem, { compact: true }));
+  const centerValColor = over > 0 ? '#ef4444' : '#34d399';
 
-  // Aggiungi linea verticale sullo Stipendio Base se sforato
-  if (over > 0 && series.length > 0) {
-    series[0].markLine = {
-      silent: true,
-      symbol: 'none',
-      lineStyle: { color: '#f5c451', type: 'dashed', width: 2 },
-      label: {
-        show: true,
-        position: 'end',
-        color: '#f5c451',
-        fontSize: 10.5,
-        formatter: () => (privacyMode ? 'Stipendio' : `Stipendio ${formatEur(sal, { compact: true })}`),
-      },
-      data: [{ xAxis: sal }],
-    };
-  }
-
-  chart.setOption(applyChartOption({
+  applyChartOption(el, chart, sig, () => ({
     backgroundColor: 'transparent',
     tooltip: {
-      trigger: 'axis',
-      axisPointer: { type: 'none' },
+      trigger: 'item',
       backgroundColor: t.tooltipBg,
       borderColor: t.tooltipBorder,
       textStyle: { color: t.tooltipText, fontSize: 12 },
-      formatter: () => {
-        const pct = (v) => (sal > 0 ? `${((v / sal) * 100).toFixed(0)}%` : '0%');
-        const rows = [
-          `<div style="margin-bottom:4px;font-weight:600;">Stipendio base: ${escapeHtml(moneyExactLabel(sal, privacyMode))}</div>`,
-          `<div style="display:flex;justify-content:space-between;gap:14px;"><span style="color:#818cf8;">● Spese Fisse</span><strong class="mono">${escapeHtml(moneyExactLabel(fix, privacyMode))} (${pct(fix)})</strong></div>`,
-          `<div style="display:flex;justify-content:space-between;gap:14px;"><span style="color:#f87171;">● Variabili mese</span><strong class="mono">${escapeHtml(moneyExactLabel(vari, privacyMode))} (${pct(vari)})</strong></div>`,
-          rem > 0
-            ? `<div style="display:flex;justify-content:space-between;gap:14px;border-top:1px solid ${t.tooltipBorder};margin-top:4px;padding-top:4px;"><span style="color:#34d399;">● Budget residuo</span><strong class="mono">${escapeHtml(moneyExactLabel(rem, privacyMode))} (${pct(rem)})</strong></div>`
-            : `<div style="display:flex;justify-content:space-between;gap:14px;border-top:1px solid ${t.tooltipBorder};margin-top:4px;padding-top:4px;"><span style="color:#ef4444;">● Oltre stipendio</span><strong class="mono">-${escapeHtml(moneyExactLabel(over, privacyMode))}</strong></div>`,
-        ];
-        return rows.join('');
+      formatter: (p) => {
+        const pct = sal > 0 ? ((p.value / sal) * 100).toFixed(0) : '0';
+        return `<strong>${escapeHtml(p.name)}</strong><br/>${escapeHtml(moneyExactLabel(p.value, privacyMode))} (${pct}% dello stipendio)`;
       },
     },
     legend: {
-      bottom: 2,
+      bottom: 0,
       textStyle: { color: t.legendText, fontSize: 11 },
       itemWidth: 10,
       itemHeight: 10,
     },
-    grid: { top: 24, left: 10, right: 14, bottom: 34, containLabel: false },
-    xAxis: {
-      type: 'value',
-      max: Math.ceil(maxX * 1.02),
-      axisLabel: {
-        color: t.axisLabel,
-        fontSize: 10,
-        formatter: (v) => (privacyMode ? '••' : (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${Math.round(v)}€`)),
+    graphic: [
+      {
+        type: 'text',
+        left: 'center',
+        top: '35%',
+        style: {
+          text: centerTop,
+          fill: t.donutSub,
+          font: '500 11px "Plus Jakarta Sans", sans-serif',
+          textAlign: 'center',
+        },
       },
-      splitLine: { lineStyle: { color: t.splitLine } },
-    },
-    yAxis: {
-      type: 'category',
-      data: ['Mese'],
-      show: false,
-    },
-    series,
+      {
+        type: 'text',
+        left: 'center',
+        top: '46%',
+        style: {
+          text: centerVal,
+          fill: centerValColor,
+          font: '700 16px "JetBrains Mono", monospace',
+          textAlign: 'center',
+        },
+      },
+    ],
+    series: [
+      {
+        type: 'pie',
+        radius: ['54%', '78%'],
+        center: ['50%', '44%'],
+        avoidLabelOverlap: true,
+        itemStyle: {
+          borderRadius: 6,
+          borderColor: t.donutBorder,
+          borderWidth: 2,
+        },
+        label: { show: false },
+        emphasis: {
+          scale: true,
+          scaleSize: 4,
+        },
+        data: filteredData,
+      },
+    ],
   }), true);
 }
 

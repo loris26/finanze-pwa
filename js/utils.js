@@ -157,7 +157,7 @@ export function loadUiPrefs() {
     shareMode: '50',
     period: '12m',
     wealthViewMode: 'liquid', // 'liquid' | 'total'
-    exploreMode: 'spending',
+    exploreMode: 'cashflow',
     flowsChartType: 'bars',
     categoryChartType: 'donut',
     privacyMode: false,
@@ -165,7 +165,8 @@ export function loadUiPrefs() {
     projExpectedReturn: 0,
     projTargetYear: '',
     detailAccount: 'all',
-    detailPreset: '12m',
+    detailPreset: 'this_month',
+    pacCardWindow: '12m',
     detailCategory: 'all',
     detailSubTab: 'transactions',
     detailTopLimit: 5,
