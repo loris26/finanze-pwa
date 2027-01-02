@@ -113,9 +113,97 @@ function refundMerchantsMatchPre(aNorm, aTokens, bNorm, bTokenSet) {
   return { exact: false, shared };
 }
 
-export function getEffectiveExpenseAmount(tx, shareMode, refundMatching) {
+export const DEFAULT_PERSONAL_WEIGHTS = Object.freeze({
+  BBVA: 1,
+  Webank: 1,
+  Revolut: 0.5,
+  PAC: 1,
+  Contanti: 1,
+});
+
+export const DEFAULT_COUPLE_WEIGHTS = Object.freeze({
+  BBVA: 0,
+  Webank: 0,
+  Revolut: 1,
+  PAC: 0,
+  Contanti: 0,
+});
+
+export function normalizeAccountWeights(raw, fallbackMode = '50') {
+  const base = String(fallbackMode) === '100' ? DEFAULT_COUPLE_WEIGHTS : DEFAULT_PERSONAL_WEIGHTS;
+  if (!raw || typeof raw !== 'object') return { ...base };
+  const clamp01 = (v, def) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return def;
+    return n > 0 ? 1 : 0;
+  };
+  const clampRev = (v, def) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return def;
+    if (n <= 0) return 0;
+    if (n >= 0.75) return 1;
+    return 0.5;
+  };
+  return {
+    BBVA: clamp01(raw.BBVA ?? raw.bbva, base.BBVA),
+    Webank: clamp01(raw.Webank ?? raw.webank, base.Webank),
+    Revolut: clampRev(raw.Revolut ?? raw.revolut, base.Revolut),
+    PAC: clamp01(raw.PAC ?? raw.pac, base.PAC),
+    Contanti: clamp01(raw.Contanti ?? raw.contanti, base.Contanti),
+  };
+}
+
+export function getAccountWeight(account, weights) {
+  if (!weights || typeof weights !== 'object') return 1;
+  const k = String(account || '');
+  if (k === 'BBVA') return Number(weights.BBVA) || 0;
+  if (k === 'Webank') return Number(weights.Webank) || 0;
+  if (k === 'Revolut') return Number(weights.Revolut) || 0;
+  if (k === 'PAC') return Number(weights.PAC) || 0;
+  if (k === 'Contanti') return Number(weights.Contanti) || 0;
+  return 1;
+}
+
+export function isCoupleOnlyWeights(w) {
+  if (!w || typeof w !== 'object') return false;
+  return (Number(w.BBVA) || 0) === 0
+    && (Number(w.Webank) || 0) === 0
+    && (Number(w.Contanti) || 0) === 0
+    && (Number(w.PAC) || 0) === 0
+    && (Number(w.Revolut) || 0) > 0;
+}
+
+export function isDefaultPersonalWeights(w) {
+  if (!w || typeof w !== 'object') return false;
+  return (Number(w.BBVA) || 0) === 1
+    && (Number(w.Webank) || 0) === 1
+    && (Number(w.Revolut) || 0) === 0.5
+    && (Number(w.PAC) || 0) === 1
+    && (Number(w.Contanti) || 0) === 1;
+}
+
+export function isDefaultCoupleWeights(w) {
+  if (!w || typeof w !== 'object') return false;
+  return (Number(w.BBVA) || 0) === 0
+    && (Number(w.Webank) || 0) === 0
+    && (Number(w.Revolut) || 0) === 1
+    && (Number(w.PAC) || 0) === 0
+    && (Number(w.Contanti) || 0) === 0;
+}
+
+export function weightsSignature(w) {
+  const n = normalizeAccountWeights(w, '50');
+  return `B${n.BBVA}_W${n.Webank}_R${n.Revolut}_P${n.PAC}_C${n.Contanti}`;
+}
+
+export function getEffectiveExpenseAmount(tx, shareModeOrWeights, refundMatching) {
   const absRaw = round2(Math.abs(Number(tx.Importo_Netto) || 0));
-  const factor = (String(shareMode) === '50' && tx.Conto === 'Revolut') ? 0.5 : 1.0;
+  const factor = (shareModeOrWeights && typeof shareModeOrWeights === 'object')
+    ? getAccountWeight(tx.Conto, shareModeOrWeights)
+    : ((String(shareModeOrWeights) === '50' && tx.Conto === 'Revolut') ? 0.5 : 1.0);
+  if (factor <= 0) {
+    return { amount: 0, refundedAmt: 0, fullyRefunded: true, excludedByWeight: true };
+  }
   const info = refundMatching && refundMatching.expenseRefundedMap
     ? refundMatching.expenseRefundedMap[tx.ID_Hash]
     : null;
@@ -919,15 +1007,19 @@ export function detectRecurringPatterns(sortedAll) {
   return { recurringKeySet, patterns };
 }
 
-function computeCategoryTrendsAndMonthlyAlerts(sortedAll, lastDate, revFactor, refundMatching = null) {
-  const mode = revFactor === 0.5 ? '50' : '100';
+function computeCategoryTrendsAndMonthlyAlerts(sortedAll, lastDate, revFactorOrWeights, refundMatching = null) {
+  const weights = (revFactorOrWeights && typeof revFactorOrWeights === 'object')
+    ? revFactorOrWeights
+    : (revFactorOrWeights === 0.5 ? DEFAULT_PERSONAL_WEIGHTS : DEFAULT_COUPLE_WEIGHTS);
   const byMonthCat = {};
   const earliestYm = sortedAll.length > 0 ? sortedAll[0].Data.slice(0, 7) : lastDate.slice(0, 7);
   sortedAll.forEach((t) => {
     if (t.Tipo !== 'Uscita') return;
+    const w = getAccountWeight(t.Conto, weights);
+    if (w <= 0) return;
     const eff = refundMatching
-      ? getEffectiveExpenseAmount(t, mode, refundMatching)
-      : { amount: round2(Math.abs(t.Importo_Netto) * (t.Conto === 'Revolut' ? revFactor : 1.0)), fullyRefunded: false };
+      ? getEffectiveExpenseAmount(t, weights, refundMatching)
+      : { amount: round2(Math.abs(t.Importo_Netto) * w), fullyRefunded: false };
     if (eff.fullyRefunded) return;
     const ym = t.Data.slice(0, 7);
     const amt = eff.amount;
@@ -1158,9 +1250,10 @@ function lastDayOfMonthIso(ym) {
 
 function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates, lastDate, shareMode, activeOutCats, refundMatching = null, configMap = null, options = null) {
   const mode = String(shareMode) === '100' ? '100' : '50';
-  const includePersonal = mode === '100' ? (options && options.includePersonal === false ? false : true) : true;
-  const coupleOnly = mode === '100' && !includePersonal;
-  const revFactor = mode === '50' ? 0.5 : 1.0;
+  const weights = normalizeAccountWeights(options && options.accountWeights, mode);
+  const coupleOnly = isCoupleOnlyWeights(weights);
+  const includePersonal = !coupleOnly;
+  const isCustomWeights = !isDefaultPersonalWeights(weights) && !isDefaultCoupleWeights(weights);
   const refDate = String(lastDate || todayIso()).slice(0, 10);
   const ym = refDate.slice(0, 7);
   const yr = parseInt(ym.slice(0, 4), 10) || 2026;
@@ -1171,11 +1264,12 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
   const pacePct = round2((dayOfMonth / daysInMonth) * 100);
 
   const hasCfg = (k) => configMap && Object.prototype.hasOwnProperty.call(configMap, k) && String(configMap[k] || '').trim() !== '' && String(configMap[k] || '').trim() !== '{}';
-  const customBudgets = mode === '50'
-    ? parseJsonObjectConfig(hasCfg('budget_mensili_custom_50') ? configMap.budget_mensili_custom_50 : (configMap && configMap.budget_mensili_custom))
+  // In modalità filtro silos personalizzato non forziamo i budget custom di un'altra vista, usiamo la media storica filtrata
+  const customBudgets = isCustomWeights
+    ? {}
     : (coupleOnly
       ? parseJsonObjectConfig(configMap && configMap.budget_mensili_custom_100)
-      : parseJsonObjectConfig(hasCfg('budget_mensili_custom_100_all') ? configMap.budget_mensili_custom_100_all : (configMap && configMap.budget_mensili_custom_100)));
+      : parseJsonObjectConfig(hasCfg('budget_mensili_custom_50') ? configMap.budget_mensili_custom_50 : (configMap && configMap.budget_mensili_custom)));
   const estByCat = {};
   (categoryEstimates || []).forEach((e) => {
     const key = normalizeDesc(e.category || e.titolo);
@@ -1196,19 +1290,20 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
   const spentByCat = {};
   let totalSpent = 0;
   (sortedAll || []).forEach((t) => {
-    if (coupleOnly && t.Conto !== 'Revolut') return;
+    const w = getAccountWeight(t.Conto, weights);
+    if (w <= 0) return;
     const txYm = String(t.Data || '').slice(0, 7);
     let amt = 0;
     let cat = 'Altro';
     if (t.Tipo === 'Uscita') {
       const eff = refundMatching
-        ? getEffectiveExpenseAmount(t, mode, refundMatching)
-        : { amount: round2(Math.abs(t.Importo_Netto) * (t.Conto === 'Revolut' ? revFactor : 1.0)), fullyRefunded: false };
+        ? getEffectiveExpenseAmount(t, weights, refundMatching)
+        : { amount: round2(Math.abs(t.Importo_Netto) * w), fullyRefunded: false };
       if (eff.fullyRefunded) return;
       amt = eff.amount;
       cat = String(t.Categoria || 'Altro').trim() || 'Altro';
     } else if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'Contanti' && t.Costo > 0) {
-      amt = round2(t.Costo * (t.Conto === 'Revolut' ? revFactor : 1.0));
+      amt = round2(t.Costo * w);
       cat = 'Altro';
     } else {
       return;
@@ -1257,45 +1352,47 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
     };
   });
 
-  // 2) Override da stime mensili confermate in Spese Future
-  (futureExpenses || []).forEach((f) => {
-    if (f.attiva === false || f.stato === 'Avvenuta' || f.stato === 'Scartata') return;
-    if (coupleOnly && f.conto && f.conto !== 'Revolut') return;
-    const ric = String(f.ricorrenza || 'singola').toLowerCase();
-    if (ric !== 'mensile') return;
-    const pm = String(f.patternMatch || '').trim();
-    const pmNorm = normalizeDesc(pm);
-    const titoloNorm = normalizeDesc(f.titolo || '');
-    const isCatOrigin = f.origine === 'Stima_Categoria' || pmNorm.startsWith('cat:');
-    const isCatTitle = Boolean(outCatNormSet[titoloNorm]);
-    if (!isCatOrigin && !isCatTitle) return;
+  // 2) Override da stime mensili confermate in Spese Future (solo per i preset standard)
+  if (!isCustomWeights) {
+    (futureExpenses || []).forEach((f) => {
+      if (f.attiva === false || f.stato === 'Avvenuta' || f.stato === 'Scartata') return;
+      const fConto = String(f.conto || f.contoPrevisto || '').trim();
+      if (coupleOnly && fConto !== 'Revolut') return;
+      if (fConto && getAccountWeight(fConto, weights) <= 0) return;
+      const ric = String(f.ricorrenza || 'singola').toLowerCase();
+      if (ric !== 'mensile') return;
+      const pm = String(f.patternMatch || '').trim();
+      const pmNorm = normalizeDesc(pm);
+      const titoloNorm = normalizeDesc(f.titolo || '');
+      const isCatOrigin = f.origine === 'Stima_Categoria' || pmNorm.startsWith('cat:');
+      const isCatTitle = Boolean(outCatNormSet[titoloNorm]);
+      if (!isCatOrigin && !isCatTitle) return;
 
-    const rawCatKey = pmNorm.startsWith('cat:') ? pmNorm.slice(4).trim() : titoloNorm;
-    const catLabel = outCatNormSet[rawCatKey] || outCatNormSet[titoloNorm] || String(f.titolo || '').trim();
-    if (!catLabel) return;
-    if (coupleOnly && !proposedByCat[catLabel] && f.conto !== 'Revolut') return;
+      const rawCatKey = pmNorm.startsWith('cat:') ? pmNorm.slice(4).trim() : titoloNorm;
+      const catLabel = outCatNormSet[rawCatKey] || outCatNormSet[titoloNorm] || String(f.titolo || '').trim();
+      if (!catLabel) return;
+      if (coupleOnly && !proposedByCat[catLabel] && fConto !== 'Revolut') return;
 
-    const rawAmt = round2(Math.abs(Number(f.importo) || 0));
-    if (rawAmt <= 0) return;
+      const rawAmt = round2(Math.abs(Number(f.importo) || 0));
+      if (rawAmt <= 0) return;
 
-    let scaledBudget = rawAmt;
-    const est = estByCat[normalizeDesc(catLabel)];
-    if (est && est.medianAmount50 > 0 && est.medianAmount100 > est.medianAmount50 * 1.15) {
-      const savedAs100 = Math.abs(rawAmt - est.medianAmount100) < Math.abs(rawAmt - est.medianAmount50);
-      if (mode === '50' && savedAs100) {
-        scaledBudget = round2(rawAmt * (est.medianAmount50 / est.medianAmount100));
-      } else if (mode === '100' && !savedAs100) {
-        scaledBudget = round2(rawAmt * (est.medianAmount100 / est.medianAmount50));
+      let scaledBudget = rawAmt;
+      const est = estByCat[normalizeDesc(catLabel)];
+      if (!coupleOnly && est && est.medianAmount50 > 0 && est.medianAmount100 > est.medianAmount50 * 1.15) {
+        const savedAs100 = Math.abs(rawAmt - est.medianAmount100) < Math.abs(rawAmt - est.medianAmount50);
+        if (weights.Revolut === 0.5 && savedAs100) {
+          scaledBudget = round2(rawAmt * (est.medianAmount50 / est.medianAmount100));
+        }
       }
-    }
 
-    budgetByCat[catLabel] = {
-      budget: scaledBudget,
-      proposedBudget: proposedByCat[catLabel] || scaledBudget,
-      source: 'confirmed',
-      isFallback: false,
-    };
-  });
+      budgetByCat[catLabel] = {
+        budget: scaledBudget,
+        proposedBudget: proposedByCat[catLabel] || scaledBudget,
+        source: 'confirmed',
+        isFallback: false,
+      };
+    });
+  }
 
   // 3) Override diretti dell'utente (budget_mensili_custom) — massima priorità
   Object.keys(customBudgets).forEach((rawCat) => {
@@ -1470,7 +1567,7 @@ function computeNetWorthHistory(sortedAll, pacCanonicalEvents, cashEvents, silos
     const cash = isLast ? silosBase.contanti : round2(cumCash);
     const pac = isLast ? silosBase.pac : round2(cumPac);
     const liquidity50 = round2(bbva + webank + rev100 * 0.5 + cash);
-    const liquidity100 = round2(bbva + webank + rev100 + cash);
+    const liquidity100 = round2(rev100);
 
     history.push({
       month: curYm,
@@ -1483,7 +1580,7 @@ function computeNetWorthHistory(sortedAll, pacCanonicalEvents, cashEvents, silos
       liquidity50,
       liquidity100,
       netWorth50: round2(liquidity50 + pac),
-      netWorth100: round2(liquidity100 + pac),
+      netWorth100: round2(liquidity100),
     });
 
     curYm = addMonthsIso(`${curYm}-01`, 1).slice(0, 7);
@@ -1493,7 +1590,13 @@ function computeNetWorthHistory(sortedAll, pacCanonicalEvents, cashEvents, silos
   return history;
 }
 
-export function computeDashboardFromState(state, mode = 'demo') {
+export function computeDashboardFromState(state, mode = 'demo', options = {}) {
+  const rawCustomWeights = options && options.accountWeights ? normalizeAccountWeights(options.accountWeights, '50') : null;
+  const hasCustomWeights = Boolean(
+    rawCustomWeights
+    && !isDefaultPersonalWeights(rawCustomWeights)
+    && !isDefaultCoupleWeights(rawCustomWeights)
+  );
   const allTx = (state.transactions || []).map((t) => {
     if (t.Categoria === 'Casa & Bollette') return { ...t, Categoria: 'Casa' };
     if (t.Categoria === 'Regali & Altro') return { ...t, Categoria: 'Altro' };
@@ -1583,9 +1686,9 @@ export function computeDashboardFromState(state, mode = 'demo') {
     pacCurrentReturnPct: Number.isFinite(pacCurrentReturnPct) ? pacCurrentReturnPct : 0,
     contanti: cashBalance,
     netWorth50: round2(bbvaBalance + webankBalance + revFullBalance * 0.5 + pacBalance + cashBalance),
-    netWorth100: round2(bbvaBalance + webankBalance + revFullBalance + pacBalance + cashBalance),
+    netWorth100: round2(revFullBalance),
     liquidity50: round2(bbvaBalance + webankBalance + revFullBalance * 0.5 + cashBalance),
-    liquidity100: round2(bbvaBalance + webankBalance + revFullBalance + cashBalance),
+    liquidity100: round2(revFullBalance),
   };
 
   const salaryInfo = computeSalarySplit(sortedAll);
@@ -1605,11 +1708,12 @@ export function computeDashboardFromState(state, mode = 'demo') {
   const incomeItems = [];
 
   sortedAll.forEach((t) => {
-    if (t.Tipo === 'Entrata' || t.Tipo === 'Entrata_Rimborso' || t.Tipo === 'Entrata_Partner') {
+    const isCoupleOwnTopup = t.Tipo === 'Giroconto_In' && t.Conto === 'Revolut' && Number(t.Importo_Netto) > 0;
+    if (t.Tipo === 'Entrata' || t.Tipo === 'Entrata_Rimborso' || t.Tipo === 'Entrata_Partner' || isCoupleOwnTopup) {
       const isPartner = t.Tipo === 'Entrata_Partner';
       const isRefund = t.Tipo === 'Entrata_Rimborso' || (t.Tipo === 'Entrata' && t.Categoria === 'Rimborsi');
       const isVerifiedRefund = isRefund && Boolean(refundMatching.verifiedRefundIdSet[t.ID_Hash]);
-      const isSalary = !isPartner && !isRefund && t.Tipo === 'Entrata' && t.Categoria === 'Stipendio Base';
+      const isSalary = !isPartner && !isCoupleOwnTopup && !isRefund && t.Tipo === 'Entrata' && t.Categoria === 'Stipendio Base';
       const basePart = isSalary ? (salaryInfo.totalBaseByHash[t.ID_Hash] || t.Importo_Netto) : 0;
       const extraPart = isSalary ? (salaryInfo.extraByHash[t.ID_Hash] || 0) : 0;
       incomeItems.push({
@@ -1617,11 +1721,12 @@ export function computeDashboardFromState(state, mode = 'demo') {
         date: t.Data,
         account: t.Conto,
         type: t.Tipo,
-        category: isPartner ? 'Versamenti Partner' : t.Categoria,
+        category: isPartner ? 'Versamenti Partner' : (isCoupleOwnTopup ? 'Versamenti Tuoi' : t.Categoria),
         desc: t.Descrizione,
         amount: round2(Math.abs(t.Importo_Netto)),
         isSalary,
         isPartner,
+        isCoupleOwnTopup,
         isRefund,
         isVerifiedRefund,
         basePart: round2(basePart),
@@ -1643,7 +1748,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
 
   const { analyticsTx, forfaitInfo } = applyForfaitAdjustment(sortedAll, configMap);
 
-  // Precompute daily balance arrays ONCE over [earliestDate..lastDate] for all 8 views
+  // Precompute daily balance arrays ONCE over [earliestDate..lastDate] for all views
   const fullRange = buildIsoDayRange(earliestDate, lastDate);
   const bbvaFullVals = computeDailyValuesArray(bbvaTxAll, fullRange.isoDays, false, 0, true).values;
   const webankFullVals = computeDailyValuesArray(webankTxAll, fullRange.isoDays, false, webankInit, true).values;
@@ -1652,9 +1757,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
   const lastDateMs = fullRange.endMs;
   const earliestMs = fullRange.startMs;
 
-  // Hoist period-independent weekly alerts + categoryTrends (2x instead of 8x!)
-  function computeModeShared(shareMode) {
-    const revFactor = shareMode === '50' ? 0.5 : 1.0;
+  function computeModeShared(weights) {
     const weekStart = addDaysIso(lastDate, -6);
     const prev8Start = addDaysIso(weekStart, -56);
     const prev8End = addDaysIso(weekStart, -1);
@@ -1667,7 +1770,8 @@ export function computeDashboardFromState(state, mode = 'demo') {
     for (let i = 0; i < sortedAll.length; i++) {
       const t = sortedAll[i];
       if (t.Tipo !== 'Uscita') continue;
-      const eff = getEffectiveExpenseAmount(t, shareMode, refundMatching);
+      if (getAccountWeight(t.Conto, weights) <= 0) continue;
+      const eff = getEffectiveExpenseAmount(t, weights, refundMatching);
       if (eff.fullyRefunded) continue;
       const amt = eff.amount;
       if (!allAmountsByCat[t.Categoria]) allAmountsByCat[t.Categoria] = [];
@@ -1723,17 +1827,20 @@ export function computeDashboardFromState(state, mode = 'demo') {
     return {
       alerts: alerts.slice(0, 6),
       weeklyComparison,
-      categoryTrends: computeCategoryTrendsAndMonthlyAlerts(analyticsTx, lastDate, revFactor, refundMatching),
+      categoryTrends: computeCategoryTrendsAndMonthlyAlerts(analyticsTx, lastDate, weights, refundMatching),
     };
   }
 
-  const sharedByMode = {
-    '50': computeModeShared('50'),
-    '100': computeModeShared('100'),
+  const sharedByKey = {
+    '50': computeModeShared(DEFAULT_PERSONAL_WEIGHTS),
+    '100': computeModeShared(DEFAULT_COUPLE_WEIGHTS),
   };
+  if (hasCustomWeights) {
+    sharedByKey.custom = computeModeShared(rawCustomWeights);
+  }
 
-  function buildPeriodView(shareMode, periodKey) {
-    const revFactor = shareMode === '50' ? 0.5 : 1.0;
+  function buildPeriodView(weights, periodKey, sharedKey) {
+    const coupleOnly = isCoupleOnlyWeights(weights);
     let startIso = earliestDate;
     if (periodKey === '3m') startIso = addMonthsIso(lastDate, -3);
     else if (periodKey === '6m') startIso = addMonthsIso(lastDate, -6);
@@ -1760,9 +1867,16 @@ export function computeDashboardFromState(state, mode = 'demo') {
       const bv = bbvaFullVals[i];
       const wv = webankFullVals[i];
       const rv = revFullVals[i];
-      if (bv === null && wv === null && rv === null) continue;
       const cv = cashFullVals[i];
-      sumCombined += (bv || 0) + (wv || 0) + ((rv || 0) * revFactor) + (cv !== null ? cv : cashInit);
+      const hasAny = (weights.BBVA > 0 && bv !== null)
+        || (weights.Webank > 0 && wv !== null)
+        || (weights.Revolut > 0 && rv !== null)
+        || (weights.Contanti > 0 && cv !== null);
+      if (!hasAny) continue;
+      sumCombined += (bv || 0) * weights.BBVA
+        + (wv || 0) * weights.Webank
+        + (rv || 0) * weights.Revolut
+        + (cv !== null ? cv : cashInit) * weights.Contanti;
       daysCombined++;
     }
 
@@ -1794,24 +1908,26 @@ export function computeDashboardFromState(state, mode = 'demo') {
       return monthlyFlows[ym];
     };
 
-    pacCanonical.canonicalEvents.forEach((ev) => {
-      if (ev.Data >= startIso && ev.Data <= lastDate) {
-        flowToPac = round2(flowToPac + ev.amount);
-        ensureMonth(ev.Data.slice(0, 7)).toPac = round2(ensureMonth(ev.Data.slice(0, 7)).toPac + ev.amount);
-      }
-    });
+    if (weights.PAC > 0) {
+      pacCanonical.canonicalEvents.forEach((ev) => {
+        if (ev.Data >= startIso && ev.Data <= lastDate) {
+          flowToPac = round2(flowToPac + ev.amount);
+          ensureMonth(ev.Data.slice(0, 7)).toPac = round2(ensureMonth(ev.Data.slice(0, 7)).toPac + ev.amount);
+        }
+      });
+    }
 
     const accountStats = {
       all: { avgBalance: daysCombined > 0 ? round2(sumCombined / daysCombined) : 0, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
-      BBVA: { avgBalance: bbvaAvgBal, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
-      Webank: { avgBalance: webankAvgBal, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
-      Revolut: { avgBalance: round2(revAvgBal * revFactor), expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
-      Contanti: { avgBalance: cashAvgBal, expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
+      BBVA: { avgBalance: round2(bbvaAvgBal * weights.BBVA), expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
+      Webank: { avgBalance: round2(webankAvgBal * weights.Webank), expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
+      Revolut: { avgBalance: round2(revAvgBal * weights.Revolut), expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
+      Contanti: { avgBalance: round2(cashAvgBal * weights.Contanti), expenses: 0, refunds: 0, netExpenses: 0, txCount: 0, categories: {}, topExpenses: [] },
     };
 
     pTx.forEach((t) => {
       const m = ensureMonth(t.Data.slice(0, 7));
-      const factor = t.Conto === 'Revolut' ? revFactor : 1.0;
+      const factor = getAccountWeight(t.Conto, weights);
 
       if (t.Tipo === 'Versamento_PAC') return;
 
@@ -1824,16 +1940,16 @@ export function computeDashboardFromState(state, mode = 'demo') {
           flowToWebank = round2(flowToWebank + absAmt);
           m.toWebank = round2(m.toWebank + absAmt);
         } else if (t.Conto_Destinazione === 'PAC') {
-          if (t.Conto === 'BBVA') bbvaToPac = round2(bbvaToPac + absAmt);
+          if (t.Conto === 'BBVA' && weights.PAC > 0) bbvaToPac = round2(bbvaToPac + absAmt);
         } else if (t.Conto_Destinazione === 'Contanti') {
           const atmLordo = round2(Math.abs(t.Importo_Lordo));
           flowToCash = round2(flowToCash + atmLordo);
           m.toCash = round2(m.toCash + atmLordo);
-          if (t.Costo > 0) {
+          if (t.Costo > 0 && factor > 0) {
             const feeScaled = round2(t.Costo * factor);
             totalExpenses = round2(totalExpenses + feeScaled);
             catMap['Altro'] = round2((catMap['Altro'] || 0) + feeScaled);
-            accountStats[t.Conto].expenses = round2(accountStats[t.Conto].expenses + feeScaled);
+            if (accountStats[t.Conto]) accountStats[t.Conto].expenses = round2(accountStats[t.Conto].expenses + feeScaled);
             accountStats.all.expenses = round2(accountStats.all.expenses + feeScaled);
             m.expenses = round2(m.expenses + feeScaled);
           }
@@ -1847,7 +1963,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
           partnerRevolutIn = round2(partnerRevolutIn + pAmt);
           partnerRevolutCount++;
         }
-        if (shareMode === '100') {
+        if (weights.Revolut >= 1) {
           totalIncome = round2(totalIncome + pAmt);
           partnerIncome = round2(partnerIncome + pAmt);
           m.income = round2(m.income + pAmt);
@@ -1857,8 +1973,13 @@ export function computeDashboardFromState(state, mode = 'demo') {
 
       if (t.Tipo === 'Giroconto_In') {
         if (t.Conto === 'Revolut' && t.Importo_Netto > 0) {
-          userRevolutIn = round2(userRevolutIn + Math.abs(t.Importo_Netto));
+          const gAmt = round2(Math.abs(t.Importo_Netto));
+          userRevolutIn = round2(userRevolutIn + gAmt);
           userRevolutCount++;
+          if (coupleOnly) {
+            totalIncome = round2(totalIncome + gAmt);
+            m.income = round2(m.income + gAmt);
+          }
         }
         return;
       }
@@ -1869,6 +1990,8 @@ export function computeDashboardFromState(state, mode = 'demo') {
         }
         return;
       }
+
+      if (factor <= 0) return;
 
       if (t.Tipo === 'Entrata_Rimborso' || (t.Tipo === 'Entrata' && t.Categoria === 'Rimborsi')) {
         if (refundMatching.verifiedRefundIdSet[t.ID_Hash]) {
@@ -1886,8 +2009,8 @@ export function computeDashboardFromState(state, mode = 'demo') {
         totalIncome = round2(totalIncome + incAmt);
         m.income = round2(m.income + incAmt);
         if (t.Categoria === 'Stipendio Base') {
-          totalBaseIncome = round2(totalBaseIncome + (salaryInfo.totalBaseByHash[t.ID_Hash] || incAmt));
-          totalExtraPeriod = round2(totalExtraPeriod + (salaryInfo.extraByHash[t.ID_Hash] || 0));
+          totalBaseIncome = round2(totalBaseIncome + round2((salaryInfo.totalBaseByHash[t.ID_Hash] || Math.max(0, t.Importo_Netto)) * factor));
+          totalExtraPeriod = round2(totalExtraPeriod + round2((salaryInfo.extraByHash[t.ID_Hash] || 0) * factor));
         } else if (t.Categoria === 'Extra (13ª / 14ª / Regali)' || t.Categoria === 'Extra (Interessi/Cashback)') {
           totalExtraPeriod = round2(totalExtraPeriod + incAmt);
         }
@@ -1895,9 +2018,9 @@ export function computeDashboardFromState(state, mode = 'demo') {
       }
 
       if (t.Tipo === 'Uscita') {
-        const eff = getEffectiveExpenseAmount(t, shareMode, refundMatching);
+        const eff = getEffectiveExpenseAmount(t, weights, refundMatching);
         if (eff.fullyRefunded) {
-          refundedExpensesCount++;
+          if (!eff.excludedByWeight) refundedExpensesCount++;
           return;
         }
         const expAmt = eff.amount;
@@ -1936,11 +2059,18 @@ export function computeDashboardFromState(state, mode = 'demo') {
       }
     });
 
+    const bbvaBal = round2(silosBase.bbva * weights.BBVA);
+    const webankBal = round2(silosBase.webank * weights.Webank);
+    const revBal = round2(silosBase.revolut100 * weights.Revolut);
+    const pacBal = round2(silosBase.pac * weights.PAC);
+    const cashBal = round2(silosBase.contanti * weights.Contanti);
+    const liquidity = round2(bbvaBal + webankBal + revBal + cashBal);
+    const netWorth = round2(liquidity + pacBal);
+
     const netExpenses = round2(Math.max(0, totalExpenses - totalRefunds));
     const avgMonthlyExp = round2(netExpenses / monthsSpan);
     const avgMonthlyIncome = round2(totalIncome / monthsSpan);
     const savingsRate = totalIncome > 0 ? round2(((totalIncome - netExpenses) / totalIncome) * 100) : 0;
-    const liquidity = shareMode === '50' ? silosBase.liquidity50 : silosBase.liquidity100;
     const runwayMonths = avgMonthlyExp > 0 ? round2(liquidity / avgMonthlyExp) : 0;
 
     const formatCats = (obj, totalRef) =>
@@ -1974,9 +2104,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
     if (bbvaDirectOut > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Spese dirette BBVA', value: bbvaDirectOut });
     if (bbvaRetained > 0) sankeyLinks.push({ source: 'Entrate BBVA', target: 'Risparmio su BBVA', value: bbvaRetained });
 
-    const modeShared = sharedByMode[shareMode];
-    const revBal = round2(silosBase.revolut100 * revFactor);
-    const netWorth = round2(silosBase.bbva + silosBase.webank + revBal + silosBase.pac + silosBase.contanti);
+    const modeShared = sharedByKey[sharedKey];
 
     const userTotalCouple = userRevolutIn > 0 ? userRevolutIn : flowToRevolut;
     const partnerTotalCouple = partnerRevolutIn;
@@ -2003,21 +2131,22 @@ export function computeDashboardFromState(state, mode = 'demo') {
       startDate: startIso,
       endDate: lastDate,
       monthsSpan: round2(monthsSpan),
+      accountWeights: { ...weights },
       silos: {
-        bbva: silosBase.bbva,
-        webank: silosBase.webank,
+        bbva: bbvaBal,
+        webank: webankBal,
         revolut: revBal,
-        pac: silosBase.pac,
-        contanti: silosBase.contanti,
+        pac: pacBal,
+        contanti: cashBal,
         total: netWorth,
       },
       kpis: {
         netWorth,
         liquidity,
-        baseMonthlySalary: salaryInfo.baseMonthly,
-        extraAnnual: extraAnnualTotal,
-        extraAnnual13_14,
-        extraAnnualOther,
+        baseMonthlySalary: weights.BBVA > 0 ? salaryInfo.baseMonthly : 0,
+        extraAnnual: coupleOnly ? 0 : extraAnnualTotal,
+        extraAnnual13_14: coupleOnly ? 0 : extraAnnual13_14,
+        extraAnnualOther: coupleOnly ? 0 : extraAnnualOther,
         extraPeriod: totalExtraPeriod,
         totalIncome,
         partnerIncome,
@@ -2030,7 +2159,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
         avgMonthlyExpenses: avgMonthlyExp,
         avgMonthlyIncome,
         savingsRate,
-        personalSavingsRate: savingsRate, // sovrascritto sotto per '100'
+        personalSavingsRate: savingsRate,
         runwayMonths,
       },
       flows: {
@@ -2056,22 +2185,33 @@ export function computeDashboardFromState(state, mode = 'demo') {
 
   const views = {
     '50': {
-      '3m': buildPeriodView('50', '3m'),
-      '6m': buildPeriodView('50', '6m'),
-      '12m': buildPeriodView('50', '12m'),
-      all: buildPeriodView('50', 'all'),
+      '3m': buildPeriodView(DEFAULT_PERSONAL_WEIGHTS, '3m', '50'),
+      '6m': buildPeriodView(DEFAULT_PERSONAL_WEIGHTS, '6m', '50'),
+      '12m': buildPeriodView(DEFAULT_PERSONAL_WEIGHTS, '12m', '50'),
+      all: buildPeriodView(DEFAULT_PERSONAL_WEIGHTS, 'all', '50'),
     },
     '100': {
-      '3m': buildPeriodView('100', '3m'),
-      '6m': buildPeriodView('100', '6m'),
-      '12m': buildPeriodView('100', '12m'),
-      all: buildPeriodView('100', 'all'),
+      '3m': buildPeriodView(DEFAULT_COUPLE_WEIGHTS, '3m', '100'),
+      '6m': buildPeriodView(DEFAULT_COUPLE_WEIGHTS, '6m', '100'),
+      '12m': buildPeriodView(DEFAULT_COUPLE_WEIGHTS, '12m', '100'),
+      all: buildPeriodView(DEFAULT_COUPLE_WEIGHTS, 'all', '100'),
     },
   };
+  if (hasCustomWeights) {
+    views.custom = {
+      '3m': buildPeriodView(rawCustomWeights, '3m', 'custom'),
+      '6m': buildPeriodView(rawCustomWeights, '6m', 'custom'),
+      '12m': buildPeriodView(rawCustomWeights, '12m', 'custom'),
+      all: buildPeriodView(rawCustomWeights, 'all', 'custom'),
+    };
+  }
 
-  // Mantiene personalSavingsRate coerente sulla quota personale (50%) anche in vista 100% Coppia
+  // Mantiene personalSavingsRate coerente sulla quota personale (50%) anche in vista Coppia
   ['3m', '6m', '12m', 'all'].forEach((pk) => {
     views['100'][pk].kpis.personalSavingsRate = views['50'][pk].kpis.savingsRate;
+    if (views.custom) {
+      views.custom[pk].kpis.personalSavingsRate = views['50'][pk].kpis.savingsRate;
+    }
   });
 
   const pacAvgByPeriod = {};
@@ -2182,13 +2322,16 @@ export function computeDashboardFromState(state, mode = 'demo') {
   );
   const categoryEstimates = computeCategoryFutureEstimates(analyticsTx, lastDate, refundMatching);
   const activeOutCats = getActiveOutCategories(configMap);
-  const budget50 = computeCurrentMonthBudget(analyticsTx, futureExpenses, categoryEstimates, lastDate, '50', activeOutCats, refundMatching, configMap, { includePersonal: true });
-  const budget100 = computeCurrentMonthBudget(analyticsTx, futureExpenses, categoryEstimates, lastDate, '100', activeOutCats, refundMatching, configMap, { includePersonal: true });
+  const budget50 = computeCurrentMonthBudget(analyticsTx, futureExpenses, categoryEstimates, lastDate, '50', activeOutCats, refundMatching, configMap, { accountWeights: DEFAULT_PERSONAL_WEIGHTS });
+  const budget100 = computeCurrentMonthBudget(analyticsTx, futureExpenses, categoryEstimates, lastDate, '100', activeOutCats, refundMatching, configMap, { accountWeights: DEFAULT_COUPLE_WEIGHTS });
   const currentMonthBudget = {
     '50': budget50,
     '100': budget100,
     '100_all': budget100,
   };
+  if (hasCustomWeights) {
+    currentMonthBudget.custom = computeCurrentMonthBudget(analyticsTx, futureExpenses, categoryEstimates, lastDate, '50', activeOutCats, refundMatching, configMap, { accountWeights: rawCustomWeights });
+  }
   const currentMonthCoupleBalance = computeCurrentMonthCoupleBalance(sortedAll, lastDate, configMap);
   const netWorthHistory = computeNetWorthHistory(
     sortedAll,
@@ -2343,6 +2486,8 @@ export function computeDashboardFromState(state, mode = 'demo') {
       tokenUsage: readTokenUsage(configMap),
       lastSync: configMap.ultimo_sync || '',
       lastSyncStats,
+      customWeights: hasCustomWeights ? { ...rawCustomWeights } : null,
+      customWeightsSig: hasCustomWeights ? weightsSignature(rawCustomWeights) : null,
     },
     silosBase,
     pushStatus,
@@ -2403,7 +2548,7 @@ export function computeDashboardFromState(state, mode = 'demo') {
   };
 }
 
-export function computeAccountDetail(state, { startDate, endDate, account = 'all', shareMode = '50', category = 'all' } = {}) {
+export function computeAccountDetail(state, { startDate, endDate, account = 'all', shareMode = '50', category = 'all', accountWeights = null } = {}) {
   const allTx = (state.transactions || []).map((t) => (t.Categoria === 'Casa & Bollette' ? { ...t, Categoria: 'Casa' } : (t.Categoria === 'Regali & Altro' ? { ...t, Categoria: 'Altro' } : t)));
   const configMap = state.config || {};
   const cashInit = round2(Number(configMap.contanti_iniziali || 0));
@@ -2418,7 +2563,8 @@ export function computeAccountDetail(state, { startDate, endDate, account = 'all
     startIso = endIso;
     endIso = tmp;
   }
-  const revFactor = shareMode === '50' ? 0.5 : 1.0;
+  const weights = normalizeAccountWeights(accountWeights, shareMode);
+  const coupleOnly = isCoupleOnlyWeights(weights);
   const refundLinks = getRefundLinksFromConfig(configMap);
   const refundMatching = computeRefundMatching(sortedAll, refundLinks);
 
@@ -2487,31 +2633,34 @@ export function computeAccountDetail(state, { startDate, endDate, account = 'all
     let accTx;
     let isCash = false;
     let initBal = 0;
-    let scale = 1.0;
-    if (account === 'Contanti') {
-      isCash = true;
-      initBal = cashInit;
-      accTx = [];
-      for (let i = 0; i < sortedAll.length; i++) {
-        const t = sortedAll[i];
-        if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'Contanti') {
-          accTx.push({ Data: t.Data, Timestamp: t.Timestamp, _cashDelta: Math.abs(t.Importo_Lordo) });
-        } else if (t.Conto === 'Contanti') {
-          accTx.push({ Data: t.Data, Timestamp: t.Timestamp, _cashDelta: t.Importo_Netto });
-        }
-      }
+    const scale = getAccountWeight(account, weights);
+    if (scale <= 0) {
+      avgBalance = 0;
     } else {
-      if (account === 'Webank') initBal = webankInit;
-      if (account === 'Revolut') scale = revFactor;
-      accTx = sortedAll.filter((t) => t.Conto === account);
-    }
-    const daily = computeDailyValuesArray(accTx, isoDays, isCash, initBal, true);
-    avgBalance = scale !== 1.0 ? round2(daily.avgBalance * scale) : daily.avgBalance;
-    const vals = daily.values;
-    for (let i = 0; i < isoDays.length; i++) {
-      const v = vals[i];
-      if (v !== null) {
-        balanceSeriesRaw.push({ date: isoDays[i], value: scale !== 1.0 ? round2(v * scale) : round2(v) });
+      if (account === 'Contanti') {
+        isCash = true;
+        initBal = cashInit;
+        accTx = [];
+        for (let i = 0; i < sortedAll.length; i++) {
+          const t = sortedAll[i];
+          if (t.Tipo === 'Giroconto' && t.Conto_Destinazione === 'Contanti') {
+            accTx.push({ Data: t.Data, Timestamp: t.Timestamp, _cashDelta: Math.abs(t.Importo_Lordo) });
+          } else if (t.Conto === 'Contanti') {
+            accTx.push({ Data: t.Data, Timestamp: t.Timestamp, _cashDelta: t.Importo_Netto });
+          }
+        }
+      } else {
+        if (account === 'Webank') initBal = webankInit;
+        accTx = sortedAll.filter((t) => t.Conto === account);
+      }
+      const daily = computeDailyValuesArray(accTx, isoDays, isCash, initBal, true);
+      avgBalance = scale !== 1.0 ? round2(daily.avgBalance * scale) : daily.avgBalance;
+      const vals = daily.values;
+      for (let i = 0; i < isoDays.length; i++) {
+        const v = vals[i];
+        if (v !== null) {
+          balanceSeriesRaw.push({ date: isoDays[i], value: scale !== 1.0 ? round2(v * scale) : round2(v) });
+        }
       }
     }
   } else {
@@ -2540,9 +2689,18 @@ export function computeAccountDetail(state, { startDate, endDate, account = 'all
       const bv = bbvaVals[i];
       const wv = webankVals[i];
       const rv = revVals[i];
-      if (bv === null && wv === null && rv === null) continue;
       const cv = cashVals[i];
-      const val = round2((bv || 0) + (wv || 0) + ((rv || 0) * revFactor) + (cv !== null ? cv : cashInit));
+      const hasAny = (weights.BBVA > 0 && bv !== null)
+        || (weights.Webank > 0 && wv !== null)
+        || (weights.Revolut > 0 && rv !== null)
+        || (weights.Contanti > 0 && cv !== null);
+      if (!hasAny) continue;
+      const val = round2(
+        (bv || 0) * weights.BBVA
+        + (wv || 0) * weights.Webank
+        + (rv || 0) * weights.Revolut
+        + (cv !== null ? cv : cashInit) * weights.Contanti
+      );
       balanceSeriesRaw.push({ date: isoDays[i], value: val });
       sum += val;
       days++;
@@ -2583,11 +2741,22 @@ export function computeAccountDetail(state, { startDate, endDate, account = 'all
 
   analyticsTx.forEach((t) => {
     if (t.Data < startIso || t.Data > endIso) return;
-    if (t.Tipo === 'Versamento_PAC' || t.Tipo === 'Giroconto_In' || t.Tipo === 'Entrata_AltraCarta') return;
-    const factor = t.Conto === 'Revolut' ? revFactor : 1.0;
+    if (t.Tipo === 'Versamento_PAC' || t.Tipo === 'Entrata_AltraCarta') return;
+    const factor = getAccountWeight(t.Conto, weights);
+
+    if (t.Tipo === 'Giroconto_In') {
+      if (coupleOnly && t.Conto === 'Revolut' && t.Importo_Netto > 0 && (account === 'all' || account === 'Revolut')) {
+        const gAmt = round2(Math.abs(t.Importo_Netto));
+        totalIncome = round2(totalIncome + gAmt);
+        const bk = bucketKeyForDate(t.Data);
+        ensureBucket(bk);
+        incomeMap[bk] = round2((incomeMap[bk] || 0) + gAmt);
+      }
+      return;
+    }
 
     if (t.Tipo === 'Entrata_Partner') {
-      if (shareMode === '100' && (account === 'all' || account === 'Revolut')) {
+      if (weights.Revolut >= 1 && (account === 'all' || account === 'Revolut')) {
         const pAmt = round2(Math.max(0, t.Importo_Netto));
         totalIncome = round2(totalIncome + pAmt);
         const bk = bucketKeyForDate(t.Data);
@@ -2596,6 +2765,8 @@ export function computeAccountDetail(state, { startDate, endDate, account = 'all
       }
       return;
     }
+
+    if (factor <= 0) return;
 
     if (t.Tipo === 'Entrata_Rimborso' || (t.Tipo === 'Entrata' && t.Categoria === 'Rimborsi')) {
       if (refundMatching.verifiedRefundIdSet[t.ID_Hash]) {
@@ -2635,9 +2806,9 @@ export function computeAccountDetail(state, { startDate, endDate, account = 'all
       effCat = 'Altro';
       isFee = true;
     } else if (t.Tipo === 'Uscita') {
-      const eff = getEffectiveExpenseAmount(t, shareMode, refundMatching);
+      const eff = getEffectiveExpenseAmount(t, weights, refundMatching);
       if (eff.fullyRefunded) {
-        if (account === 'all' || t.Conto === account) refundedExcludedCount++;
+        if (!eff.excludedByWeight && (account === 'all' || t.Conto === account)) refundedExcludedCount++;
         return;
       }
       effAmt = eff.amount;
@@ -2813,7 +2984,9 @@ export function computeFutureProjection(projBase, futureExpenses, horizonMonths,
 
   (futureExpenses || []).forEach((exp) => {
     if (exp.attiva === false || exp.stato === 'Avvenuta' || exp.stato === 'Scartata') return;
-    const amt = Math.abs(Number(exp.importo) || 0);
+    const isCoupleExp = String(exp.contoPrevisto || exp.conto || '').trim() === 'Revolut';
+    const rawAmt = Math.abs(Number(exp.importo) || 0);
+    const amt = round2(rawAmt * (isCoupleExp ? 0.5 : 1.0));
     if (amt <= 0 || !exp.dataPrevista) return;
 
     const ric = String(exp.ricorrenza || 'singola').toLowerCase();

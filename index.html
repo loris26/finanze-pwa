@@ -120,11 +120,35 @@
         </div>
       </div>
 
-      <!-- Barra controlli globali: quota Revolut + periodo unico (nessuna ripetizione) -->
+      <!-- Barra controlli globali: selettore modalità Personale/Coppia + periodo unico -->
       <div class="header-controls">
-        <div class="segmented" role="group" aria-label="Vista globale 50% o 100%">
-          <button id="share50Btn" type="button" class="active" data-share="50" title="100% conti personali + 50% spese ed entrate su Revolut">50% Mio</button>
-          <button id="share100Btn" type="button" data-share="100" title="100% conti personali + 100% spese ed entrate su Revolut (incl. partner)">100% Coppia</button>
+        <div class="mode-switcher-wrap" id="modeSwitcherWrap">
+          <button id="modeSwitcherBtn" class="mode-switcher-btn personal" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="modeSwitcherMenu" title="Cambia tra Modalità Personale e Modalità Coppia">
+            <span class="mode-dot" aria-hidden="true"></span>
+            <span id="modeSwitcherLabel">Modalità Personale</span>
+            <span id="modeSwitcherBadge" class="mode-custom-badge" style="display:none;">Custom</span>
+            <svg class="mode-chevron" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </button>
+          <div id="modeSwitcherMenu" class="mode-switcher-menu" role="menu" style="display:none;">
+            <button type="button" class="mode-menu-item active" role="menuitemradio" aria-checked="true" data-mode-select="personal">
+              <span class="mode-menu-dot personal" aria-hidden="true"></span>
+              <span class="mode-menu-text">
+                <strong>Modalità Personale</strong>
+                <small>Tutti i conti 100% · Revolut 50%</small>
+              </span>
+              <span class="mode-menu-check" aria-hidden="true">✓</span>
+            </button>
+            <button type="button" class="mode-menu-item" role="menuitemradio" aria-checked="false" data-mode-select="couple">
+              <span class="mode-menu-dot couple" aria-hidden="true"></span>
+              <span class="mode-menu-text">
+                <strong>Modalità Coppia</strong>
+                <small>Solo Revolut cointestato 100%</small>
+              </span>
+              <span class="mode-menu-check" aria-hidden="true">✓</span>
+            </button>
+          </div>
         </div>
         <div class="segmented compact" role="group" aria-label="Periodo globale">
           <button type="button" data-period="3m">3M</button>
@@ -161,8 +185,13 @@
               </button>
             </div>
           </div>
+          <div id="silosCustomBar" class="silos-custom-bar" style="display:none;">
+            <span id="silosCustomSummary">Filtro conti personalizzato</span>
+            <button id="resetSilosWeightsBtn" type="button" class="btn btn-secondary btn-sm">Ripristina default</button>
+          </div>
           <div id="wealthBreakdownStrip" class="wealth-breakdown-strip" style="margin-bottom:12px;"></div>
           <div id="silosGrid" class="silos-grid"></div>
+          <div id="silosHintBar" class="silos-hint-bar">Tieni premuto su un silos per escluderlo o cambiare la quota Revolut</div>
         </div>
 
         <div class="card" id="kpiCard">
@@ -480,12 +509,8 @@
 
     <!-- VISTA 2: PROSPETTO FUTURO & SPESE PROGRAMMATE (2 colonne su PC) -->
     <section id="view-prospetto" class="view-panel" aria-label="Prospetto Futuro e Spese Programmate">
-      <div id="prospettoPersonalOnlyNotice" class="prospetto-personal-notice" role="alert" style="display:none;">
-        <span>⚠️ Il <strong>Prospetto Futuro</strong> può essere calcolato solo in modalità personale (<strong>50% Mio</strong>: spese personali + 50% Revolut). Passa a <strong>Panoramica</strong> per usare 100% Coppia.</span>
-        <button id="dismissProspettoNoticeBtn" type="button" class="icon-btn" aria-label="Chiudi avviso" style="width:26px;height:26px;flex-shrink:0;">✕</button>
-      </div>
       <div class="desktop-grid-prospetto">
-        <div class="card">
+        <div class="card" id="prospettoSimulatorCard">
           <div class="card-header">
             <div>
               <h2 class="card-title">Prospetto Futuro</h2>
@@ -498,6 +523,11 @@
               <button type="button" data-horizon="36">36M</button>
             </div>
           </div>
+          <div id="prospettoPersonalOnlyNotice" class="prospetto-personal-notice" role="alert" style="display:none;">
+            <span id="prospettoNoticeText">⚠️ Il <strong>Prospetto Futuro</strong> è disponibile solo in <strong>Modalità Personale</strong> (tutti i conti 100% + Revolut 50%). Puoi comunque aggiungere o modificare spese previste qui accanto.</span>
+            <button id="switchPersonalFromProspettoBtn" type="button" class="btn btn-primary btn-sm" style="flex-shrink:0;">Passa a Personale</button>
+          </div>
+          <div id="prospettoSimulatorBody">
           <div class="proj-controls-grid">
             <div class="field">
               <label for="projSalaryOverride">Stipendio base (€/mese)</label>
@@ -549,13 +579,14 @@
           <div id="projectionChartEl" class="chart-box tall" style="margin-top:14px;" aria-label="Grafico proiezione patrimonio"></div>
           <div id="projectionFormula" class="proj-formula"></div>
           <div id="projectionMatched" style="margin-top:8px;"></div>
+          </div>
         </div>
 
         <div class="card" id="futureExpensesCard">
           <div class="card-header">
             <div>
               <h2 class="card-title">Spese Future &amp; Budget Stime</h2>
-              <p class="card-subtitle">Alimentano il Prospetto Futuro e il Budget Mese Corrente</p>
+              <p class="card-subtitle">Alimentano il Prospetto Futuro e il Budget Mese Corrente (personali o di coppia)</p>
             </div>
             <button id="reconcileFutureBtn" class="btn btn-secondary btn-sm" type="button">Verifica scadute</button>
           </div>
@@ -580,6 +611,13 @@
                 <option value="mensile">Mensile</option>
                 <option value="bimestrale">Bimestrale</option>
                 <option value="annuale">Annuale</option>
+              </select>
+            </div>
+            <div class="field full">
+              <label for="futureScope">Tipo spesa</label>
+              <select id="futureScope" class="select">
+                <option value="personal">Personale (100% tuo)</option>
+                <option value="couple">Coppia · Revolut (100% Coppia / 50% Personale)</option>
               </select>
             </div>
             <div class="field full">
@@ -1013,6 +1051,20 @@
         <button id="saveBudgetEditorBtn" class="btn btn-primary" type="button" style="flex:1;">Salva budget personalizzati</button>
         <button id="resetAllBudgetsBtn" class="btn btn-secondary btn-sm" type="button">Reset a media auto</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Mini-menu long-press silos (quota Revolut / includi-escludi conto) -->
+  <div id="siloActionOverlay" class="silo-menu-overlay" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="siloActionTitle">
+    <div class="silo-menu-sheet" id="siloActionSheet">
+      <div class="silo-menu-header">
+        <div>
+          <div id="siloActionTitle" class="silo-menu-title">Conto</div>
+          <div id="siloActionSub" class="silo-menu-sub">Scegli come includerlo nella vista</div>
+        </div>
+        <button id="siloActionCloseBtn" type="button" class="icon-btn" aria-label="Chiudi menu" style="width:28px;height:28px;">✕</button>
+      </div>
+      <div id="siloActionOptions" class="silo-menu-options"></div>
     </div>
   </div>
 

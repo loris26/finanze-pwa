@@ -137,6 +137,9 @@ function lruSet(map, key, value, maxSize) {
 function buildDetailCacheKey(settings, params = {}) {
   const mode = settings && settings.mode === 'live' ? 'live' : 'demo';
   const url = mode === 'live' ? String(settings.apiUrl || '').trim() : 'demo';
+  const w = params.accountWeights && typeof params.accountWeights === 'object'
+    ? `B${params.accountWeights.BBVA}_W${params.accountWeights.Webank}_R${params.accountWeights.Revolut}_P${params.accountWeights.PAC}_C${params.accountWeights.Contanti}`
+    : '';
   return [
     mode,
     url,
@@ -146,6 +149,7 @@ function buildDetailCacheKey(settings, params = {}) {
     String(params.endDate || ''),
     String(params.category || 'all'),
     String(params.shareMode || '50'),
+    w,
   ].join('|');
 }
 
@@ -165,7 +169,7 @@ function buildTxCacheKey(settings, params = {}) {
 
 export function hydrateDashboardPayload(dash) {
   if (!dash || !dash._sharedByMode || !dash.views) return dash;
-  const modes = ['50', '100'];
+  const modes = ['50', '100', 'custom'];
   const periods = ['3m', '6m', '12m', 'all'];
   for (let mi = 0; mi < modes.length; mi++) {
     const m = modes[mi];
@@ -345,13 +349,16 @@ export async function pingBackend(apiUrl) {
   return data;
 }
 
-export async function fetchDashboard(settings, { forceRefresh = false } = {}) {
+export async function fetchDashboard(settings, { forceRefresh = false, accountWeights = null } = {}) {
   if (forceRefresh) invalidateClientCaches();
   if (settings.mode !== 'live') {
     const state = loadDemoState();
-    return computeDashboardFromState(state, 'demo');
+    return computeDashboardFromState(state, 'demo', accountWeights ? { accountWeights } : {});
   }
-  const res = await callBackendPost(settings, 'getDashboard', forceRefresh ? { forceRefresh: true } : {});
+  const reqPayload = {};
+  if (forceRefresh) reqPayload.forceRefresh = true;
+  if (accountWeights && typeof accountWeights === 'object') reqPayload.accountWeights = accountWeights;
+  const res = await callBackendPost(settings, 'getDashboard', reqPayload);
   return res.dashboard;
 }
 

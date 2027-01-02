@@ -66,7 +66,15 @@ import {
   updateCashTransaction,
   updateTransactionCategory,
 } from './api.js';
-import { computeFutureProjection } from './analytics.js';
+import {
+  DEFAULT_COUPLE_WEIGHTS,
+  DEFAULT_PERSONAL_WEIGHTS,
+  computeFutureProjection,
+  getAccountWeight,
+  isCoupleOnlyWeights,
+  isDefaultPersonalWeights,
+  weightsSignature,
+} from './analytics.js';
 import {
   renderCategoriesChart,
   renderDetailTrendChart,
@@ -115,9 +123,14 @@ function saveChatHistory() {
 const DETAIL_TX_INITIAL_LIMIT = 40;
 const DETAIL_TX_PAGE_STEP = 50;
 
+const initialUi = loadUiPrefs();
+// All'avvio l'app parte sempre in Modalità Personale (tutti i conti 100% + Revolut 50%)
+initialUi.shareMode = '50';
+
 const state = {
   settings: loadSettings(),
-  ui: loadUiPrefs(),
+  ui: initialUi,
+  accountWeights: { ...DEFAULT_PERSONAL_WEIGHTS },
   dashboard: null,
   dirty: {
     panoramica: true,
@@ -176,6 +189,49 @@ const state = {
   ruleMgrSearch: '',
 };
 
+function isCoupleMode() {
+  return state.ui.shareMode === '100';
+}
+
+function hasCustomSiloWeights() {
+  return !isCoupleMode() && !isDefaultPersonalWeights(state.accountWeights);
+}
+
+function activeViewKey() {
+  if (hasCustomSiloWeights() && state.dashboard && state.dashboard.views && state.dashboard.views.custom) {
+    return 'custom';
+  }
+  return isCoupleMode() ? '100' : '50';
+}
+
+function activeModeShortLabel() {
+  if (isCoupleMode()) return 'Modalità Coppia';
+  if (hasCustomSiloWeights()) return 'Personale (filtro conti)';
+  return 'Modalità Personale';
+}
+
+function describeCustomSiloWeights(w) {
+  const parts = [];
+  if ((w.BBVA || 0) === 0) parts.push('BBVA escluso');
+  if ((w.Webank || 0) === 0) parts.push('Webank escluso');
+  if ((w.Contanti || 0) === 0) parts.push('Contanti esclusi');
+  if ((w.PAC || 0) === 0) parts.push('PAC escluso');
+  if (w.Revolut === 1) parts.push('Revolut 100%');
+  else if ((w.Revolut || 0) === 0) parts.push('Revolut escluso');
+  return parts.length > 0 ? parts.join(' · ') : 'Filtro conti attivo';
+}
+
+function ensureValidDetailAccount() {
+  const cur = state.ui.detailAccount || 'all';
+  if (cur === 'couple100') {
+    state.ui.detailAccount = isCoupleMode() ? 'Revolut' : 'all';
+    return;
+  }
+  if (cur !== 'all' && getAccountWeight(cur, state.accountWeights) <= 0) {
+    state.ui.detailAccount = isCoupleMode() ? 'Revolut' : 'all';
+  }
+}
+
 function markAllTabsDirty({ cash = false, review = false } = {}) {
   state.dirty.panoramica = true;
   state.dirty.prospetto = true;
@@ -197,8 +253,9 @@ function activeAllCategories() {
 
 function currentView(shareOverride = null) {
   if (!state.dashboard) return null;
-  const share = shareOverride || (state.ui.shareMode === '100' ? '100' : '50');
-  const byShare = state.dashboard.views && state.dashboard.views[share];
+  const share = shareOverride || activeViewKey();
+  const byShare = (state.dashboard.views && state.dashboard.views[share])
+    || (state.dashboard.views && state.dashboard.views[isCoupleMode() ? '100' : '50']);
   if (!byShare) return null;
   const period = byShare[state.ui.period] ? state.ui.period : '12m';
   return byShare[period];
@@ -499,8 +556,26 @@ function renderHeader() {
     const lblSpan = nwChip ? nwChip.querySelector('span') : null;
     if (lblSpan) lblSpan.textContent = isTotal ? 'Totale' : 'Liquido';
   }
-  document.getElementById('share50Btn')?.classList.toggle('active', state.ui.shareMode === '50');
-  document.getElementById('share100Btn')?.classList.toggle('active', state.ui.shareMode === '100');
+  const isCouple = isCoupleMode();
+  const isCustom = hasCustomSiloWeights();
+  const modeBtn = document.getElementById('modeSwitcherBtn');
+  if (modeBtn) {
+    modeBtn.classList.toggle('personal', !isCouple);
+    modeBtn.classList.toggle('couple', isCouple);
+  }
+  const modeLbl = document.getElementById('modeSwitcherLabel');
+  if (modeLbl) {
+    modeLbl.textContent = isCouple ? 'Modalità Coppia' : 'Modalità Personale';
+  }
+  const modeBadge = document.getElementById('modeSwitcherBadge');
+  if (modeBadge) {
+    modeBadge.style.display = isCustom ? 'inline-flex' : 'none';
+  }
+  document.querySelectorAll('[data-mode-select]').forEach((item) => {
+    const active = (item.dataset.modeSelect === 'couple') === isCouple;
+    item.classList.toggle('active', active);
+    item.setAttribute('aria-checked', active ? 'true' : 'false');
+  });
 
   const syncCnt = dash ? ((dash.meta.verificaOnlyCount || 0) + (dash.meta.pendingAICount || 0) + (dash.meta.pendingRefundCount || 0)) : 0;
   ['settingsSyncDot', 'settingsTabSyncBadge'].forEach((id) => {
@@ -570,41 +645,45 @@ function renderIncomeSection(view) {
   const dash = state.dashboard;
   if (!dash || !view) return;
 
-  const isCouple = state.ui.shareMode === '100';
+  const weights = state.accountWeights;
+  const coupleOnly = isCoupleOnlyWeights(weights);
+  const allowPartner = (weights.Revolut || 0) >= 1;
   let filter = state.ui.incomeFilter || 'all';
-  if (!isCouple && filter === 'partner') {
+  if (!allowPartner && filter === 'partner') {
     filter = 'all';
     state.ui.incomeFilter = 'all';
   }
   const partnerBtn = document.getElementById('incomeFilterPartnerBtn');
-  if (partnerBtn) partnerBtn.style.display = isCouple ? '' : 'none';
+  if (partnerBtn) partnerBtn.style.display = allowPartner ? '' : 'none';
 
   document.querySelectorAll('[data-income-filter]').forEach((b) => {
     b.classList.toggle('active', b.dataset.incomeFilter === filter);
   });
 
-  const revFactor = isCouple ? 1.0 : 0.5;
-  const allInc = (dash.incomeItems || []).filter(
-    (it) => it.date >= view.startDate && it.date <= view.endDate && (isCouple || !it.isPartner)
-  );
+  const allInc = (dash.incomeItems || []).filter((it) => {
+    if (it.date < view.startDate || it.date > view.endDate) return false;
+    if (it.isCoupleOwnTopup) return coupleOnly;
+    if (it.isPartner) return allowPartner;
+    return getAccountWeight(it.account, weights) > 0;
+  });
 
   const filtered = allInc.filter((it) => {
     if (filter === 'salary_only') return it.isSalary;
     if (filter === 'no_salary') return !it.isSalary;
     if (filter === 'partner') return Boolean(it.isPartner);
     if (filter === 'extra') {
-      return !it.isPartner && (
+      return !it.isPartner && !it.isCoupleOwnTopup && (
         (it.isSalary && it.extraPart > 0) ||
         it.category === 'Extra (13ª / 14ª / Regali)' ||
         it.category === 'Extra (Interessi/Cashback)'
       );
     }
     if (filter === 'refunds') {
-      return !it.isPartner && (it.type === 'Entrata_Rimborso' || it.category === 'Rimborsi');
+      return !it.isPartner && !it.isCoupleOwnTopup && (it.type === 'Entrata_Rimborso' || it.category === 'Rimborsi');
     }
     return true;
   }).map((it) => {
-    const scale = (it.account === 'Revolut' && !it.isPartner) ? revFactor : 1.0;
+    const scale = (it.isPartner || it.isCoupleOwnTopup) ? 1.0 : getAccountWeight(it.account, weights);
     const rawAmt = (filter === 'extra' && it.isSalary) ? it.extraPart : it.amount;
     return { ...it, displayAmount: round2(rawAmt * scale) };
   });
@@ -845,27 +924,56 @@ function renderSilosHeroAndGrid() {
   const view = currentView();
   if (!dash || !view) return;
 
-  const isTotalWealth = state.ui.wealthViewMode === 'total';
+  const weights = state.accountWeights;
+  const isCouple = isCoupleMode();
+  const isCustom = hasCustomSiloWeights();
+  const isTotalWealth = !isCouple && state.ui.wealthViewMode === 'total';
   const liquidVal = round2(view.kpis.liquidity || 0);
   const pacVal = round2(view.silos.pac || 0);
   const totalVal = round2(view.kpis.netWorth || view.silos.total || 0);
 
   document.getElementById('wealthLiquidBtn')?.classList.toggle('active', !isTotalWealth);
   document.getElementById('wealthTotalBtn')?.classList.toggle('active', isTotalWealth);
+  const wealthTotalBtn = document.getElementById('wealthTotalBtn');
+  if (wealthTotalBtn) wealthTotalBtn.disabled = isCouple || (weights.PAC || 0) === 0;
 
   const heroLbl = document.getElementById('silosHeroLabel');
   if (heroLbl) {
-    heroLbl.textContent = isTotalWealth
-      ? 'Patrimonio Totale (Liquido + PAC)'
-      : 'Patrimonio Liquido (4 Silos)';
+    if (isCouple) {
+      heroLbl.textContent = 'Saldo Coppia (Revolut 100%)';
+    } else if (isCustom) {
+      heroLbl.textContent = isTotalWealth
+        ? 'Patrimonio Totale (conti selezionati)'
+        : 'Patrimonio Liquido (conti selezionati)';
+    } else {
+      heroLbl.textContent = isTotalWealth
+        ? 'Patrimonio Totale (Liquido + PAC)'
+        : 'Patrimonio Liquido (4 Silos)';
+    }
   }
   const totalEl = document.getElementById('silosTotalValue');
   if (totalEl) totalEl.textContent = formatEur(isTotalWealth ? totalVal : liquidVal);
+
+  const customBar = document.getElementById('silosCustomBar');
+  const customSummary = document.getElementById('silosCustomSummary');
+  if (customBar) {
+    customBar.style.display = isCustom ? 'flex' : 'none';
+    if (isCustom && customSummary) {
+      customSummary.textContent = `Filtro conti: ${describeCustomSiloWeights(weights)}`;
+    }
+  }
+  const hintBar = document.getElementById('silosHintBar');
+  if (hintBar) {
+    hintBar.textContent = isCouple
+      ? 'Modalità Coppia attiva · Solo Revolut cointestato (100%). Passa a Personale per personalizzare i silos.'
+      : 'Tieni premuto (o tasto destro) su un silos per escluderlo o cambiare la quota Revolut';
+  }
 
   const pacUsingRet = Boolean(dash.silosBase && dash.silosBase.pacUseCurrentReturn);
   const pacRetPct = (dash.silosBase && Number(dash.silosBase.pacCurrentReturnPct)) || 0;
   const trBtn = document.getElementById('silosTrBadgeBtn');
   if (trBtn) {
+    trBtn.style.display = isCouple ? 'none' : '';
     trBtn.textContent = pacUsingRet
       ? `Rend. TR: ${formatPct(pacRetPct, { signed: true })}`
       : 'Rend. TR: 0%';
@@ -874,52 +982,84 @@ function renderSilosHeroAndGrid() {
 
   const breakdown = document.getElementById('wealthBreakdownStrip');
   if (breakdown) {
-    breakdown.innerHTML = `
-      <span class="wealth-breakdown-item"><span class="dot" style="background:var(--bbva);"></span>Liquido: <strong class="mono">${moneySpan(liquidVal)}</strong></span>
-      <span class="wealth-breakdown-item"><span class="dot" style="background:var(--pac);"></span>Investito (PAC): <strong class="mono">${moneySpan(pacVal)}</strong></span>
-      <span class="wealth-breakdown-item"><span class="dot" style="background:var(--contanti);"></span>Totale: <strong class="mono">${moneySpan(totalVal)}</strong></span>
-    `;
+    if (isCouple) {
+      breakdown.innerHTML = `
+        <span class="wealth-breakdown-item"><span class="dot" style="background:var(--revolut);"></span>Revolut 100%: <strong class="mono">${moneySpan(liquidVal)}</strong></span>
+        <span class="wealth-breakdown-item" style="color:var(--text-muted);">Conti personali esclusi in Modalità Coppia</span>
+      `;
+    } else {
+      breakdown.innerHTML = `
+        <span class="wealth-breakdown-item"><span class="dot" style="background:var(--bbva);"></span>Liquido: <strong class="mono">${moneySpan(liquidVal)}</strong></span>
+        <span class="wealth-breakdown-item"><span class="dot" style="background:var(--pac);"></span>Investito (PAC): <strong class="mono">${moneySpan(pacVal)}</strong></span>
+        <span class="wealth-breakdown-item"><span class="dot" style="background:var(--contanti);"></span>Totale: <strong class="mono">${moneySpan(totalVal)}</strong></span>
+      `;
+    }
   }
 
   const grid = document.getElementById('silosGrid');
   if (grid) {
     const keys = ['bbva', 'webank', 'revolut', 'pac', 'contanti'];
+    const accNameMap = { bbva: 'BBVA', webank: 'Webank', revolut: 'Revolut', pac: 'PAC', contanti: 'Contanti' };
     const totalPos = keys.reduce((s, k) => s + Math.max(0, view.silos[k] || 0), 0);
-    const maxVal = Math.max(1, ...keys.map((k) => Math.max(0, view.silos[k] || 0)));
+    // Usa i saldi base per la sagoma visiva anche quando un silos è spento (grigio)
+    const rawVals = {
+      bbva: dash.silosBase ? (dash.silosBase.bbva || 0) : 0,
+      webank: dash.silosBase ? (dash.silosBase.webank || 0) : 0,
+      revolut: dash.silosBase ? (dash.silosBase.revolut100 || 0) : 0,
+      pac: dash.silosBase ? (dash.silosBase.pac || 0) : 0,
+      contanti: dash.silosBase ? (dash.silosBase.contanti || 0) : 0,
+    };
+    const maxVal = Math.max(1, ...keys.map((k) => {
+      const w = getAccountWeight(accNameMap[k], weights);
+      return Math.max(0, w > 0 ? (view.silos[k] || 0) : rawVals[k]);
+    }));
 
     grid.innerHTML = keys.map((k) => {
+      const accName = accNameMap[k];
       const meta = SILO_META[k];
-      const val = view.silos[k] || 0;
-      const pct = totalPos > 0 ? Math.max(0, (Math.max(0, val) / totalPos) * 100) : 0;
-      const heightPct = val > 0 ? Math.max(8, Math.round((val / maxVal) * 92)) : 0;
+      const weight = getAccountWeight(accName, weights);
+      const isDisabled = weight <= 0;
+      const isHalf = k === 'revolut' && weight === 0.5;
+      const activeVal = view.silos[k] || 0;
+      const displayVal = isDisabled ? rawVals[k] : activeVal;
+      const pct = (!isDisabled && totalPos > 0) ? Math.max(0, (Math.max(0, activeVal) / totalPos) * 100) : 0;
+      const heightPct = displayVal > 0 ? Math.max(8, Math.round((displayVal / maxVal) * 92)) : 0;
       const scaleY = (heightPct / 100).toFixed(3);
       const isPac = k === 'pac';
-      const sub = k === 'revolut'
-        ? (state.ui.shareMode === '50' ? 'Quota 50%' : 'Totale 100%')
-        : (isPac ? (pacUsingRet ? 'Investito · TR' : 'Investito · 0%') : meta.sublabel);
-      const retBadge = isPac && pacUsingRet
+      const sub = isDisabled
+        ? 'Escluso (0%)'
+        : (k === 'revolut'
+          ? (weight === 0.5 ? 'Quota 50%' : 'Totale 100%')
+          : (isPac ? (pacUsingRet ? 'Investito · TR' : 'Investito · 0%') : meta.sublabel));
+      const retBadge = (!isDisabled && isPac && pacUsingRet)
         ? `<span class="silo-return-badge${pacRetPct < 0 ? ' neg' : ''}">TR ${escapeHtml(formatPct(pacRetPct, { signed: true }))}</span>`
         : '';
       const pushAccKey = k === 'bbva' ? 'BBVA' : (k === 'webank' ? 'Webank' : (k === 'revolut' ? 'Revolut' : (k === 'pac' ? 'PAC' : '')));
-      const pushInfo = pushAccKey && dash.silosBase && dash.silosBase.pushPending ? dash.silosBase.pushPending[pushAccKey] : null;
-      const pushDeltaVal = pushInfo ? (k === 'revolut' && state.ui.shareMode === '50' ? pushInfo.delta * 0.5 : pushInfo.delta) : 0;
+      const pushInfo = (!isDisabled && pushAccKey && dash.silosBase && dash.silosBase.pushPending) ? dash.silosBase.pushPending[pushAccKey] : null;
+      const pushDeltaVal = pushInfo ? pushInfo.delta * weight : 0;
       const pushBadge = (pushInfo && pushInfo.count > 0)
         ? `<span class="silo-return-badge" title="Include ${pushInfo.count} moviment${pushInfo.count === 1 ? 'o' : 'i'} da notifica push (${formatEur(pushDeltaVal, { signed: true })}) in attesa di estratto conto">⚡ ${pushInfo.count} push</span>`
         : '';
-      const pacAttrs = isPac
-        ? ' data-silo-action="pac-return" role="button" tabindex="0" title="Tocca per impostare il rendimento Trade Republic"'
-        : '';
+      const colClasses = [
+        'silo-col',
+        isPac && !isDisabled ? 'silo-card clickable' : '',
+        isHalf ? 'silo-half' : '',
+        isDisabled ? 'silo-disabled' : '',
+      ].filter(Boolean).join(' ');
+      const pacAttrs = (isPac && !isDisabled)
+        ? ' data-silo-action="pac-return" role="button" tabindex="0" title="Tocca per rendimento TR · Tieni premuto per escludere"'
+        : ` title="${isCouple ? (isDisabled ? 'Escluso in Modalità Coppia' : 'Attivo al 100% in Modalità Coppia') : 'Tieni premuto per escludere o cambiare quota'}"`;
 
       return `
-        <div class="silo-col${isPac ? ' silo-card clickable' : ''}"${pacAttrs}>
+        <div class="${colClasses}" data-silo-key="${escapeHtml(accName)}"${pacAttrs}>
           <div class="silo-vessel">
-            <span class="silo-pct">${escapeHtml(formatPct(pct, { decimals: 0 }))}</span>
+            <span class="silo-pct">${isDisabled ? '0%' : escapeHtml(formatPct(pct, { decimals: 0 }))}</span>
             <div class="silo-fill" data-target-height="${heightPct}" style="background:${meta.bgGrad};transform:scaleY(${scaleY});"></div>
           </div>
           <div class="silo-meta">
             <div class="silo-name">${escapeHtml(meta.label)}</div>
             <div class="silo-sub">${escapeHtml(sub)}</div>
-            <div class="silo-val money" style="color:var(--${k});">${escapeHtml(formatEur(val, { compact: Math.abs(val) >= 1000 }))}</div>
+            <div class="silo-val money" style="color:var(--${k});">${escapeHtml(formatEur(displayVal, { compact: Math.abs(displayVal) >= 1000 }))}</div>
             ${retBadge}${pushBadge}
           </div>
         </div>
@@ -1070,6 +1210,7 @@ function resolveDetailDateRange() {
 }
 
 function buildDetailRequestParams() {
+  ensureValidDetailAccount();
   const range = resolveDetailDateRange();
   const acc = (state.ui.detailAccount && state.ui.detailAccount !== 'couple100') ? state.ui.detailAccount : 'all';
   return {
@@ -1078,11 +1219,13 @@ function buildDetailRequestParams() {
     account: acc,
     shareMode: state.ui.shareMode || '50',
     category: state.ui.detailCategory || 'all',
+    accountWeights: { ...state.accountWeights },
   };
 }
 
 function detailParamsSignature(p) {
-  return `${p.startDate}|${p.endDate}|${p.account}|${p.shareMode}|${p.category}`;
+  const wSig = p.accountWeights ? weightsSignature(p.accountWeights) : '';
+  return `${p.startDate}|${p.endDate}|${p.account}|${p.shareMode}|${p.category}|${wSig}`;
 }
 
 let _lastYearPillsSig = '';
@@ -1341,15 +1484,21 @@ function renderDetailSection() {
   if (!dash || !view) return;
 
   populateDetailFilterControls();
+  ensureValidDetailAccount();
+  const weights = state.accountWeights;
   const accKey = (state.ui.detailAccount && state.ui.detailAccount !== 'couple100') ? state.ui.detailAccount : 'all';
-  if (state.ui.detailAccount === 'couple100') state.ui.detailAccount = 'Revolut';
   document.querySelectorAll('[data-detail-account]').forEach((b) => {
-    b.classList.toggle('active', b.dataset.detailAccount === accKey);
+    const key = b.dataset.detailAccount;
+    const isExcluded = key !== 'all' && getAccountWeight(key, weights) <= 0;
+    b.disabled = isExcluded;
+    b.classList.toggle('active', !isExcluded && key === accKey);
   });
 
   const det = state.detailResult;
   const range = resolveDetailDateRange();
-  const is100 = state.ui.shareMode === '100';
+  const isCouple = isCoupleMode();
+  const isCustom = hasCustomSiloWeights();
+  const revW = Number(weights.Revolut) || 0;
   const activeCat = state.ui.detailCategory || 'all';
   const isCustomFilter = state.ui.detailPreset !== '12m' || activeCat !== 'all';
   const dot = document.getElementById('detailFilterDot');
@@ -1358,9 +1507,11 @@ function renderDetailSection() {
   const subEl = document.getElementById('detailRangeSubtitle');
   if (subEl) {
     const scopeLabel = accKey === 'Revolut'
-      ? (is100 ? 'Revolut 100% (cointestato)' : 'Revolut 50% (mia quota)')
+      ? (revW >= 1 ? 'Revolut 100% (cointestato)' : 'Revolut 50% (mia quota)')
       : (accKey === 'all'
-        ? (is100 ? '100% Coppia: personali + 100% Revolut' : '50% Mio: personali + 50% Revolut')
+        ? (isCouple
+          ? 'Modalità Coppia: solo Revolut 100%'
+          : (isCustom ? `Modalità Personale (${describeCustomSiloWeights(weights)})` : 'Modalità Personale: conti 100% + Revolut 50%'))
         : `${accKey} (100%)`);
     subEl.textContent = `Dal ${formatDateIT(range.startDate)} al ${formatDateIT(range.endDate)} (${scopeLabel})`;
   }
@@ -1372,7 +1523,10 @@ function renderDetailSection() {
       ? `${formatDateIT(range.startDate)} – ${formatDateIT(range.endDate)}`
       : (/^year:/.test(state.ui.detailPreset) ? `Anno ${state.ui.detailPreset.slice(5)}` : state.ui.detailPreset.toUpperCase());
     const refExclCnt = det && det.refundedExcludedCount ? det.refundedExcludedCount : 0;
-    const scopeChip = `<span class="active-chip accent">${is100 ? '💑 100% Coppia' : '👤 50% Mio'}${accKey !== 'all' ? ` · ${escapeHtml(accKey)}` : ''}</span>`;
+    const modeChipTxt = isCouple
+      ? '💑 Modalità Coppia'
+      : (isCustom ? '⚙️ Personale (Custom)' : '👤 Modalità Personale');
+    const scopeChip = `<span class="active-chip accent">${modeChipTxt}${accKey !== 'all' ? ` · ${escapeHtml(accKey)}` : ''}</span>`;
     const catChip = activeCat !== 'all'
       ? `<span class="active-chip accent">${escapeHtml(activeCat)} <button type="button" id="chipClearCatBtn" aria-label="Rimuovi filtro categoria">×</button></span>`
       : '';
@@ -1422,14 +1576,17 @@ function renderDetailSection() {
 
   const detSummary = document.getElementById('detailAccountSummary');
   if (detSummary) {
-    const isRev = accKey === 'Revolut';
+    const isRev = accKey === 'Revolut' || isCouple;
+    const isRev100 = revW >= 1;
     const balLabel = isRev
-      ? (is100 ? 'Saldo medio Revolut (100%)' : 'Saldo medio Revolut (50%)')
+      ? (isRev100 ? 'Saldo medio Revolut (100%)' : 'Saldo medio Revolut (50%)')
       : 'Saldo medio nel periodo';
-    const expLabel = isRev
-      ? (is100 ? 'Spese Revolut (100%)' : 'Spese Revolut (50%)')
-      : (accKey === 'all' ? (is100 ? 'Spese totali (100%)' : 'Spese totali (50% Mio)') : `Spese ${accKey}`);
-    const netNote = isRev && is100
+    const expLabel = isCouple
+      ? 'Spese Coppia (Revolut 100%)'
+      : (accKey === 'Revolut'
+        ? (isRev100 ? 'Spese Revolut (100%)' : 'Spese Revolut (50%)')
+        : (accKey === 'all' ? (isCustom ? 'Spese totali (filtro conti)' : 'Spese totali (Personale)') : `Spese ${accKey}`));
+    const netNote = isRev && isRev100
       ? `<div class="kpi-note">50% a testa: <strong>${moneySpan(netExpenses / 2)}</strong>${refunds > 0 ? ` · Lordi ${moneySpan(grossExpenses)}` : ''}</div>`
       : (refunds > 0 ? `<div class="kpi-note">Lordi ${moneySpan(grossExpenses)} − Rimb. non verif. ${moneySpan(refunds)}</div>` : '');
 
@@ -1437,29 +1594,33 @@ function renderDetailSection() {
     let avgValHtml;
     let avgNoteHtml;
     if (periodInfo.isSubMonth) {
-      avgLabel = is100 ? 'Spesa media / giorno (100%)' : 'Spesa media / giorno (Mia)';
+      avgLabel = isCouple ? 'Spesa media / giorno (Coppia)' : 'Spesa media / giorno (Personale)';
       avgValHtml = `${moneySpan(monthlyAvgExp)}<span style="font-size:12px;font-weight:500;color:var(--text-secondary);">/g</span>`;
       const monthlyProj = round2(monthlyAvgExp * 30.4375);
       avgNoteHtml = `Su ${escapeHtml(periodInfo.label)} · proiez. ${moneySpan(monthlyProj)}/m`;
     } else {
-      avgLabel = is100
-        ? (isRev ? 'Spesa media mensile coppia' : 'Spesa media mensile (100%)')
-        : (accKey === 'all' ? 'Spesa media mensile (Mia)' : (isRev ? 'Spesa media mensile (50%)' : 'Spesa media mensile'));
+      avgLabel = isCouple
+        ? 'Spesa media mensile coppia'
+        : (accKey === 'all'
+          ? (isCustom ? 'Spesa media mensile (Custom)' : 'Spesa media mensile (Personale)')
+          : (accKey === 'Revolut' ? (isRev100 ? 'Spesa media mensile (100%)' : 'Spesa media mensile (50%)') : 'Spesa media mensile'));
       avgValHtml = `${moneySpan(monthlyAvgExp)}<span style="font-size:12px;font-weight:500;color:var(--text-secondary);">/m</span>`;
-      if (is100 && isRev) {
+      if (isRev && isRev100) {
         avgNoteHtml = `50% a testa: <strong>${moneySpan(round2(monthlyAvgExp / 2))}/m</strong> · su ${escapeHtml(periodInfo.label)}`;
       } else if (accKey === 'all') {
-        avgNoteHtml = `${is100 ? 'Personali + 100% Revolut' : 'Personali + 50% Revolut'} · su ${escapeHtml(periodInfo.label)}`;
-      } else if (isRev) {
+        avgNoteHtml = `${isCustom ? escapeHtml(describeCustomSiloWeights(weights)) : 'Personali 100% + Revolut 50%'} · su ${escapeHtml(periodInfo.label)}`;
+      } else if (accKey === 'Revolut') {
         avgNoteHtml = `50% Revolut · su ${escapeHtml(periodInfo.label)}`;
       } else {
         avgNoteHtml = `${escapeHtml(accKey)} · su ${escapeHtml(periodInfo.label)}`;
       }
     }
 
-    const txScopeNote = accKey === 'all'
-      ? (is100 ? 'Tutti · 100% Coppia' : 'Tutti · 50% Mio')
-      : (isRev ? (is100 ? 'Revolut 100% (cointestato)' : 'Revolut 50% (mia quota)') : escapeHtml(accKey));
+    const txScopeNote = isCouple
+      ? 'Solo Revolut · 100% Coppia'
+      : (accKey === 'all'
+        ? (isCustom ? 'Personale · Filtro conti' : 'Personale · 100% + 50% Revolut')
+        : (accKey === 'Revolut' ? (isRev100 ? 'Revolut 100%' : 'Revolut 50%') : escapeHtml(accKey)));
 
     detSummary.innerHTML = `
       <div class="mini-stat" title="Media giornaliera della liquidità presente nel periodo selezionato">
@@ -1726,6 +1887,27 @@ function renderProjectionSection() {
   if (!dash) return;
   if (!state.projDraftInitialized) syncProjDraftFromDashboard();
 
+  const isDefaultPersonal = !isCoupleMode() && isDefaultPersonalWeights(state.accountWeights);
+  const noticeEl = document.getElementById('prospettoPersonalOnlyNotice');
+  const noticeText = document.getElementById('prospettoNoticeText');
+  const switchBtn = document.getElementById('switchPersonalFromProspettoBtn');
+  const simBody = document.getElementById('prospettoSimulatorBody');
+  if (!isDefaultPersonal) {
+    if (noticeEl) noticeEl.style.display = 'flex';
+    if (simBody) simBody.style.display = 'none';
+    if (noticeText) {
+      noticeText.innerHTML = isCoupleMode()
+        ? '⚠️ Il <strong>Prospetto Futuro</strong> è disponibile solo in <strong>Modalità Personale</strong> (conti 100% + Revolut 50%). Puoi comunque aggiungere o modificare spese previste personali o di coppia qui accanto.'
+        : '⚠️ Hai un <strong>filtro silos personalizzato</strong> attivo. Il Prospetto Futuro si calcola sulla <strong>Modalità Personale standard</strong> (tutti i conti 100% + Revolut 50%). Puoi comunque gestire le spese previste qui accanto.';
+    }
+    if (switchBtn) {
+      switchBtn.textContent = isCoupleMode() ? 'Passa a Personale' : 'Ripristina default';
+    }
+    return;
+  }
+  if (noticeEl) noticeEl.style.display = 'none';
+  if (simBody) simBody.style.display = '';
+
   const projBase = dash.projectionBase['50'];
   const refYear = parseInt(String(projBase.referenceDate || todayIso()).slice(0, 4), 10) || 2026;
   const targetYearRaw = String(state.ui.projTargetYear || '').trim();
@@ -1885,9 +2067,12 @@ function getActiveBudgetKey() {
 function getActiveBudgetObj(modeOverride = null) {
   const dash = state.dashboard;
   if (!dash || !dash.currentMonthBudget) return null;
+  if (!modeOverride && hasCustomSiloWeights() && dash.currentMonthBudget.custom) {
+    return dash.currentMonthBudget.custom;
+  }
   const key = (modeOverride === '100' || modeOverride === '50') ? modeOverride : getActiveBudgetKey();
   if (key === '100') {
-    return dash.currentMonthBudget['100_all'] || dash.currentMonthBudget['100'] || null;
+    return dash.currentMonthBudget['100'] || dash.currentMonthBudget['100_all'] || null;
   }
   return dash.currentMonthBudget['50'] || null;
 }
@@ -1895,7 +2080,8 @@ function getActiveBudgetObj(modeOverride = null) {
 function renderCurrentMonthBudgetCard() {
   const dash = state.dashboard;
   if (!dash) return;
-  const isCouple = state.ui.shareMode === '100';
+  const isCouple = isCoupleMode();
+  const isCustom = hasCustomSiloWeights();
 
   const budget = getActiveBudgetObj();
   const subEl = document.getElementById('budgetSubtitle');
@@ -1909,7 +2095,9 @@ function renderCurrentMonthBudgetCard() {
   }
 
   const monthLabel = budget.month ? `${budget.month.slice(5, 7)}/${budget.month.slice(0, 4)}` : '';
-  const scopeTag = isCouple ? ' · 100% Coppia' : ' · 50% Mio';
+  const scopeTag = isCouple
+    ? ' · Modalità Coppia (Revolut 100%)'
+    : (isCustom ? ` · Filtro conti (${describeCustomSiloWeights(state.accountWeights)})` : ' · Modalità Personale');
   if (subEl) {
     subEl.textContent = `${monthLabel} · Giorno ${budget.dayOfMonth}/${budget.daysInMonth} (${Math.round(budget.pacePct)}% del mese)${scopeTag}${budget.usingEstimatesFallback ? ' · media storica' : ''}`;
   }
@@ -1985,20 +2173,41 @@ function renderNetWorthHistoryCard() {
   const allPts = Array.isArray(dash.netWorthHistory) ? dash.netWorthHistory : [];
   const startYm = String(view.startDate || '').slice(0, 7);
   const endYm = String(view.endDate || '').slice(0, 7);
-  const pts = allPts.filter((p) => p.month >= startYm && p.month <= endYm);
-  const is100 = state.ui.shareMode === '100';
+  const weights = state.accountWeights;
+  const isCouple = isCoupleMode();
+  const isCustom = hasCustomSiloWeights();
+  const rawPts = allPts.filter((p) => p.month >= startYm && p.month <= endYm);
+  const pts = isCustom
+    ? rawPts.map((p) => {
+      const liq = round2(
+        (p.bbva || 0) * weights.BBVA
+        + (p.webank || 0) * weights.Webank
+        + (p.rev100 || 0) * weights.Revolut
+        + (p.cash || 0) * weights.Contanti
+      );
+      const pac = round2((p.pac || 0) * weights.PAC);
+      return {
+        ...p,
+        pac,
+        liquidity50: liq,
+        netWorth50: round2(liq + pac),
+      };
+    })
+    : rawPts;
   const pacLabel = (dash.silosBase && dash.silosBase.pacUseCurrentReturn) ? 'PAC (con rend. TR)' : 'PAC versato';
   const pill = document.getElementById('netWorthDeltaPill');
   const subEl = document.getElementById('netWorthHistorySub');
   const chartEl = document.getElementById('netWorthHistoryChartEl');
 
   if (subEl) {
-    subEl.textContent = `Liquidità + ${pacLabel} (${is100 ? '100% Coppia' : '50% Mio'}) · ${pts.length} mesi`;
+    subEl.textContent = isCouple
+      ? `Saldo Revolut 100% (Modalità Coppia) · ${pts.length} mesi`
+      : `Liquidità + ${pacLabel} (${isCustom ? 'Filtro conti' : 'Modalità Personale'}) · ${pts.length} mesi`;
   }
   if (pill) {
     if (pts.length >= 2) {
-      const firstVal = is100 ? pts[0].netWorth100 : pts[0].netWorth50;
-      const lastVal = is100 ? pts[pts.length - 1].netWorth100 : pts[pts.length - 1].netWorth50;
+      const firstVal = isCouple ? pts[0].netWorth100 : pts[0].netWorth50;
+      const lastVal = isCouple ? pts[pts.length - 1].netWorth100 : pts[pts.length - 1].netWorth50;
       const delta = round2(lastVal - firstVal);
       const pct = firstVal > 0 ? round2((delta / firstVal) * 100) : 0;
       pill.style.display = 'inline-flex';
@@ -2011,7 +2220,7 @@ function renderNetWorthHistoryCard() {
     }
   }
   if (chartEl && state.ui.activeTab === 'panoramica') {
-    requestAnimationFrame(() => renderNetWorthHistoryChart(chartEl, pts, state.ui.shareMode, state.ui.privacyMode));
+    requestAnimationFrame(() => renderNetWorthHistoryChart(chartEl, pts, isCouple ? '100' : '50', state.ui.privacyMode));
   }
 }
 
@@ -2251,8 +2460,8 @@ function renderBudgetEditorForMode(mode) {
   const scopeChipEl = document.getElementById('budgetEditorActiveScope');
   if (scopeChipEl) {
     scopeChipEl.innerHTML = validMode === '100'
-      ? '<span class="active-chip accent">💑 Profilo globale: 100% Coppia (personali + 100% Revolut)</span>'
-      : '<span class="active-chip accent">👤 Profilo globale: 50% Mio (personali + 50% Revolut)</span>';
+      ? '<span class="active-chip accent">💑 Profilo attivo: Modalità Coppia (solo Revolut 100%)</span>'
+      : '<span class="active-chip accent">👤 Profilo attivo: Modalità Personale (conti 100% + Revolut 50%)</span>';
   }
 
   const budget = getActiveBudgetObj(validMode);
@@ -2333,17 +2542,18 @@ async function loadPeriodTrends() {
   const dash = state.dashboard;
   if (!dash) return;
   const win = state.ui.trendAlertWindow || '3m';
-  const shareKey = state.ui.shareMode === '100' ? '100' : '50';
+  const viewKey = activeViewKey();
+  const shareKey = isCoupleMode() ? '100' : '50';
 
   // Local 0ms computation for standard periods already precomputed in dashboard.views!
-  if ((win === '3m' || win === '6m' || win === '12m') && dash.views && dash.views[shareKey] && dash.views[shareKey][win]) {
+  if ((win === '3m' || win === '6m' || win === '12m') && dash.views && dash.views[viewKey] && dash.views[viewKey][win]) {
     if (state.trendAbortCtrl) {
       state.trendAbortCtrl.abort();
       state.trendAbortCtrl = null;
     }
     ++state.trendPeriodSeq;
     state.trendPeriodLoading = false;
-    state.trendPeriodResult = { categories: dash.views[shareKey][win].categories || [] };
+    state.trendPeriodResult = { categories: dash.views[viewKey][win].categories || [] };
     renderPeriodTrendsBox();
     return;
   }
@@ -2355,6 +2565,7 @@ async function loadPeriodTrends() {
     account: 'all',
     shareMode: shareKey,
     category: 'all',
+    accountWeights: { ...state.accountWeights },
   };
   const seq = ++state.trendPeriodSeq;
 
@@ -2677,7 +2888,7 @@ function renderAnalisiKpisAndAlerts() {
 
   const pLbl = document.getElementById('analisiPeriodLabel');
   if (pLbl) {
-    pLbl.textContent = `Dal ${formatDateIT(view.startDate)} al ${formatDateIT(view.endDate)} (${state.ui.shareMode === '50' ? '50% Mio' : '100% Coppia'})`;
+    pLbl.textContent = `Dal ${formatDateIT(view.startDate)} al ${formatDateIT(view.endDate)} (${activeModeShortLabel()})`;
   }
 
   const isCouple = state.ui.shareMode === '100';
@@ -2983,9 +3194,19 @@ function renderFutureExpensesSection() {
     return;
   }
 
+  const editIdEl = document.getElementById('futureEditId');
+  const scopeEl = document.getElementById('futureScope');
+  if (scopeEl && (!editIdEl || !editIdEl.value) && document.activeElement !== scopeEl) {
+    scopeEl.value = isCoupleMode() ? 'couple' : 'personal';
+  }
+
   fList.innerHTML = targetList.map((e) => {
     const autoBadge = e.origine === 'Stima_Categoria' ? '<span class="badge ai">Budget categoria</span>' : (e.origine === 'Stima_Auto' ? '<span class="badge ai">Stima auto</span>' : '');
     const stateBadge = e.stato === 'Avvenuta' ? '<span class="badge manuale">Avvenuta</span>' : '';
+    const isCoupleExp = String(e.contoPrevisto || e.conto || '').trim() === 'Revolut';
+    const scopeBadge = isCoupleExp
+      ? '<span class="badge" style="background:rgba(168,85,247,0.16);color:#c084fc;border:1px solid rgba(168,85,247,0.38);">Coppia · Revolut</span>'
+      : '<span class="badge" style="background:rgba(56,189,248,0.12);color:#38bdf8;border:1px solid rgba(56,189,248,0.3);">Personale</span>';
     return `
       <div class="tx-row">
         <div class="tx-main">
@@ -2993,7 +3214,7 @@ function renderFutureExpensesSection() {
           <div class="tx-meta">
             <span class="mono">${escapeHtml(formatDateIT(e.dataPrevista))}</span>
             <span class="badge ${e.ricorrenza !== 'singola' ? 'annuale' : ''}">${escapeHtml(recurrenceLabel(e.ricorrenza))}</span>
-            ${autoBadge}${stateBadge}
+            ${scopeBadge}${autoBadge}${stateBadge}
             ${e.note ? `<span>${escapeHtml(e.note)}</span>` : ''}
           </div>
         </div>
@@ -3739,18 +3960,6 @@ function switchTab(tab) {
   const changed = state.ui.activeTab !== safeTab;
   state.ui.activeTab = safeTab;
 
-  let forcedPersonal = false;
-  if (safeTab === 'prospetto') {
-    const noticeEl = document.getElementById('prospettoPersonalOnlyNotice');
-    if (noticeEl) noticeEl.style.display = 'none';
-    if (state.ui.shareMode !== '50') {
-      state.ui.shareMode = '50';
-      state.detailParamsKey = '';
-      markAllTabsDirty();
-      forcedPersonal = true;
-    }
-  }
-
   saveUiPrefs(state.ui);
   document.querySelectorAll('.view-panel').forEach((p) => {
     p.classList.toggle('active', p.id === `view-${safeTab}`);
@@ -3758,14 +3967,7 @@ function switchTab(tab) {
   document.querySelectorAll('.nav-btn, .desktop-nav-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.tab === safeTab);
   });
-  if (!state.dashboard) {
-    if (forcedPersonal) renderHeader();
-    return;
-  }
-  if (forcedPersonal) {
-    renderHeader();
-    showToast('Selezionato automaticamente 50% Mio (il Prospetto è solo personale).', 'info');
-  }
+  if (!state.dashboard) return;
 
   if (safeTab === 'panoramica') {
     const params = buildDetailRequestParams();
@@ -3787,6 +3989,7 @@ function switchTab(tab) {
       renderFutureExpensesSection();
       state.dirty.prospetto = false;
     } else if (changed) {
+      renderProjectionSection();
       requestAnimationFrame(() => resizeAllCharts());
     }
   } else if (safeTab === 'contanti') {
@@ -4137,48 +4340,234 @@ function bindEvents() {
     }, 60);
   });
 
-  // Switch 50% / 100% — single-pass render with instant sync cache hit (Prospetto is personal-only 50%)
-  document.querySelectorAll('[data-share]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const nextShare = btn.dataset.share;
-      if (state.ui.activeTab === 'prospetto' && nextShare === '100') {
-        const noticeEl = document.getElementById('prospettoPersonalOnlyNotice');
-        if (noticeEl) {
-          noticeEl.style.display = 'flex';
-          noticeEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        }
-        showToast('Il Prospetto Futuro è disponibile solo in modalità personale (50% Mio).', 'warn');
-        renderHeader();
-        return;
-      }
-      if (state.ui.shareMode === nextShare) return;
-      state.ui.shareMode = nextShare;
-      saveUiPrefs(state.ui);
-      const isPanoramica = (state.ui.activeTab || 'panoramica') === 'panoramica';
-      if (isPanoramica && state.dashboard) {
-        const params = buildDetailRequestParams();
-        const cached = getCachedAccountDetailSync(state.settings, params);
-        if (cached) {
-          state.detailResult = cached;
-          state.detailParamsKey = detailParamsSignature(params);
-          state.detailVisibleCount = DETAIL_TX_INITIAL_LIMIT;
-          state.detailLoading = false;
-          state.detailFetchedOnce = true;
-          renderAll({ skipDetail: false });
-        } else {
-          renderAll({ skipDetail: true });
-          loadDetailAccountData();
-        }
-        loadPeriodTrends();
+  function closeModeSwitcherMenu() {
+    const menu = document.getElementById('modeSwitcherMenu');
+    const btn = document.getElementById('modeSwitcherBtn');
+    if (menu) menu.style.display = 'none';
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  }
+
+  function refreshViewAfterWeightOrModeChange() {
+    ensureValidDetailAccount();
+    markAllTabsDirty();
+    const isPanoramica = (state.ui.activeTab || 'panoramica') === 'panoramica';
+    if (isPanoramica && state.dashboard) {
+      const params = buildDetailRequestParams();
+      const cached = getCachedAccountDetailSync(state.settings, params);
+      if (cached) {
+        state.detailResult = cached;
+        state.detailParamsKey = detailParamsSignature(params);
+        state.detailVisibleCount = DETAIL_TX_INITIAL_LIMIT;
+        state.detailLoading = false;
+        state.detailFetchedOnce = true;
+        renderAll({ skipDetail: false });
       } else {
-        renderAll();
+        renderAll({ skipDetail: true });
+        loadDetailAccountData();
       }
+      loadPeriodTrends();
+    } else {
+      renderAll();
+    }
+  }
+
+  function setAppMode(nextMode) {
+    closeModeSwitcherMenu();
+    const wantCouple = nextMode === 'couple';
+    const nextShare = wantCouple ? '100' : '50';
+    const nextWeights = wantCouple ? { ...DEFAULT_COUPLE_WEIGHTS } : { ...DEFAULT_PERSONAL_WEIGHTS };
+    const changedMode = state.ui.shareMode !== nextShare;
+    const changedWeights = weightsSignature(state.accountWeights) !== weightsSignature(nextWeights);
+    if (!changedMode && !changedWeights) return;
+
+    state.ui.shareMode = nextShare;
+    state.accountWeights = nextWeights;
+    ensureValidDetailAccount();
+    refreshViewAfterWeightOrModeChange();
+    showToast(
+      wantCouple
+        ? 'Modalità Coppia attiva (solo Revolut 100%).'
+        : 'Modalità Personale attiva (conti 100% + Revolut 50%).',
+      'info'
+    );
+  }
+
+  let _customWeightsReqSeq = 0;
+  async function applySiloWeightChange(accountKey, newWeight) {
+    if (isCoupleMode()) {
+      showToast('In Modalità Coppia è attivo solo Revolut (100%). Passa a Personale per personalizzare i silos.', 'warn');
+      return;
+    }
+    const nextWeights = { ...state.accountWeights, [accountKey]: newWeight };
+    const allZero = (nextWeights.BBVA || 0) === 0
+      && (nextWeights.Webank || 0) === 0
+      && (nextWeights.Revolut || 0) === 0
+      && (nextWeights.PAC || 0) === 0
+      && (nextWeights.Contanti || 0) === 0;
+    if (allZero) {
+      showToast('Devi lasciare almeno un silos attivo.', 'warn');
+      return;
+    }
+    if (weightsSignature(nextWeights) === weightsSignature(state.accountWeights)) return;
+
+    state.accountWeights = nextWeights;
+    ensureValidDetailAccount();
+
+    if (isDefaultPersonalWeights(nextWeights)) {
+      refreshViewAfterWeightOrModeChange();
+      showToast('Ripristinata Modalità Personale default (conti 100% + Revolut 50%).', 'info');
+      return;
+    }
+
+    const reqSeq = ++_customWeightsReqSeq;
+    renderHeader();
+    renderSilosHeroAndGrid();
+    try {
+      const fresh = await fetchDashboard(state.settings, { accountWeights: nextWeights });
+      if (reqSeq !== _customWeightsReqSeq) return;
+      state.dashboard = fresh;
+      refreshViewAfterWeightOrModeChange();
+      const label = newWeight === 0
+        ? `${accountKey} escluso dalla vista`
+        : (accountKey === 'Revolut' ? `Quota Revolut impostata al ${Math.round(newWeight * 100)}%` : `${accountKey} riattivato (100%)`);
+      showToast(label, 'info');
+    } catch (err) {
+      if (reqSeq !== _customWeightsReqSeq) return;
+      showToast(`Errore aggiornamento filtro conti: ${err.message}`, 'error');
+    }
+  }
+
+  function resetSiloWeightsToDefault() {
+    setAppMode('personal');
+  }
+
+  function closeSiloActionMenu() {
+    const ov = document.getElementById('siloActionOverlay');
+    if (ov) ov.style.display = 'none';
+  }
+
+  function openSiloActionMenu(accountKey) {
+    if (isCoupleMode()) {
+      showToast('In Modalità Coppia solo Revolut (100%) è attivo. Passa a Personale per modificare i silos.', 'info');
+      return;
+    }
+    const ov = document.getElementById('siloActionOverlay');
+    const titleEl = document.getElementById('siloActionTitle');
+    const subEl = document.getElementById('siloActionSub');
+    const optsEl = document.getElementById('siloActionOptions');
+    if (!ov || !optsEl) return;
+
+    const curW = getAccountWeight(accountKey, state.accountWeights);
+    if (titleEl) titleEl.textContent = accountKey === 'PAC' ? 'PAC (Trade Republic)' : accountKey;
+    if (subEl) {
+      subEl.textContent = accountKey === 'Revolut'
+        ? 'Scegli la quota di Revolut in Modalità Personale'
+        : 'Includi o escludi questo conto da spese, entrate e saldo';
+    }
+
+    const opts = [];
+    if (accountKey === 'Revolut') {
+      opts.push({
+        label: 'Quota 50% (Default)',
+        desc: 'Metà delle spese/entrate e saldo Revolut',
+        weight: 0.5,
+        active: curW === 0.5,
+      });
+      opts.push({
+        label: 'Quota 100% (Tutto Revolut)',
+        desc: 'Includi il 100% di Revolut + entrate partner',
+        weight: 1,
+        active: curW === 1,
+      });
+      opts.push({
+        label: 'Escludi Revolut (0%)',
+        desc: 'Nascondi tutte le spese, entrate e saldo Revolut',
+        weight: 0,
+        active: curW === 0,
+      });
+    } else {
+      opts.push({
+        label: `Includi ${accountKey} (100%)`,
+        desc: 'Default in Modalità Personale',
+        weight: 1,
+        active: curW === 1,
+      });
+      opts.push({
+        label: `Escludi ${accountKey} (0%)`,
+        desc: `Nascondi spese, entrate e saldo di ${accountKey}`,
+        weight: 0,
+        active: curW === 0,
+      });
+    }
+
+    optsEl.innerHTML = opts.map((o) => `
+      <button type="button" class="silo-menu-opt${o.active ? ' active' : ''}" data-silo-set-account="${escapeHtml(accountKey)}" data-silo-set-weight="${o.weight}">
+        <span>
+          ${escapeHtml(o.label)}
+          <small>${escapeHtml(o.desc)}</small>
+        </span>
+        <span>${o.active ? '✓' : ''}</span>
+      </button>
+    `).join('') + (accountKey === 'PAC'
+      ? `<button type="button" class="silo-menu-opt" data-silo-open-pac-return="1">
+          <span>Modifica rendimento Trade Republic<small>Aggiorna % rendimento attuale del PAC</small></span>
+          <span>›</span>
+        </button>`
+      : '');
+
+    ov.style.display = 'flex';
+  }
+
+  // Header Mode Switcher dropdown events
+  document.getElementById('modeSwitcherBtn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const menu = document.getElementById('modeSwitcherMenu');
+    const btn = document.getElementById('modeSwitcherBtn');
+    if (!menu || !btn) return;
+    const isOpen = menu.style.display !== 'none';
+    menu.style.display = isOpen ? 'none' : 'flex';
+    btn.setAttribute('aria-expanded', isOpen ? 'false' : 'true');
+  });
+
+  document.querySelectorAll('[data-mode-select]').forEach((item) => {
+    item.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setAppMode(item.dataset.modeSelect === 'couple' ? 'couple' : 'personal');
     });
   });
 
-  document.getElementById('dismissProspettoNoticeBtn')?.addEventListener('click', () => {
-    const noticeEl = document.getElementById('prospettoPersonalOnlyNotice');
-    if (noticeEl) noticeEl.style.display = 'none';
+  document.addEventListener('click', (e) => {
+    const wrap = document.getElementById('modeSwitcherWrap');
+    if (wrap && !wrap.contains(e.target)) closeModeSwitcherMenu();
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      closeModeSwitcherMenu();
+      closeSiloActionMenu();
+    }
+  });
+
+  document.getElementById('resetSilosWeightsBtn')?.addEventListener('click', resetSiloWeightsToDefault);
+  document.getElementById('switchPersonalFromProspettoBtn')?.addEventListener('click', () => setAppMode('personal'));
+
+  document.getElementById('siloActionCloseBtn')?.addEventListener('click', closeSiloActionMenu);
+  document.getElementById('siloActionOverlay')?.addEventListener('click', (e) => {
+    if (e.target && e.target.id === 'siloActionOverlay') closeSiloActionMenu();
+  });
+  document.getElementById('siloActionOptions')?.addEventListener('click', (e) => {
+    const pacBtn = e.target.closest('[data-silo-open-pac-return]');
+    if (pacBtn) {
+      closeSiloActionMenu();
+      openPacReturnModal();
+      return;
+    }
+    const optBtn = e.target.closest('[data-silo-set-account]');
+    if (!optBtn) return;
+    const acc = optBtn.dataset.siloSetAccount;
+    const w = Number(optBtn.dataset.siloSetWeight);
+    closeSiloActionMenu();
+    applySiloWeightChange(acc, w);
   });
 
   // Theme toggle
@@ -4647,6 +5036,8 @@ function bindEvents() {
   document.getElementById('futureCancelBtn')?.addEventListener('click', () => {
     document.getElementById('futureEditId').value = '';
     document.getElementById('futureForm').reset();
+    const scopeEl = document.getElementById('futureScope');
+    if (scopeEl) scopeEl.value = isCoupleMode() ? 'couple' : 'personal';
     document.getElementById('futureSubmitBtn').textContent = 'Salva spesa futura';
     document.getElementById('futureCancelBtn').style.display = 'none';
   });
@@ -4654,6 +5045,8 @@ function bindEvents() {
   document.getElementById('futureForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const btn = document.getElementById('futureSubmitBtn');
+    const scopeVal = document.getElementById('futureScope')?.value || (isCoupleMode() ? 'couple' : 'personal');
+    const contoPrevisto = scopeVal === 'couple' ? 'Revolut' : '';
     const payload = {
       id: document.getElementById('futureEditId').value || undefined,
       titolo: document.getElementById('futureTitle').value.trim(),
@@ -4661,6 +5054,7 @@ function bindEvents() {
       dataPrevista: document.getElementById('futureDate').value,
       ricorrenza: document.getElementById('futureRecurrence').value,
       note: document.getElementById('futureNote').value.trim(),
+      contoPrevisto,
       attiva: true,
     };
     const amt = round2(Math.abs(Number(payload.importo)));
@@ -4682,6 +5076,7 @@ function bindEvents() {
         dataPrevista: payload.dataPrevista,
         ricorrenza: payload.ricorrenza || 'singola',
         note: payload.note || '',
+        contoPrevisto,
         attiva: true,
         origine: 'Manuale',
         stato: 'Confermata',
@@ -4692,6 +5087,8 @@ function bindEvents() {
     }
     document.getElementById('futureEditId').value = '';
     document.getElementById('futureForm').reset();
+    const scopeEl = document.getElementById('futureScope');
+    if (scopeEl) scopeEl.value = isCoupleMode() ? 'couple' : 'personal';
     document.getElementById('futureSubmitBtn').textContent = 'Salva spesa futura';
     document.getElementById('futureCancelBtn').style.display = 'none';
     state.ui.futureSubTab = 'confirmed';
@@ -4703,7 +5100,7 @@ function bindEvents() {
       const res = await saveFutureExpense(state.settings, payload);
       applyFreshDashboard(res.dashboard);
       renderAll();
-      showToast('Spesa futura salvata.', 'success');
+      showToast(contoPrevisto === 'Revolut' ? 'Spesa futura di coppia salvata.' : 'Spesa futura personale salvata.', 'success');
     } catch (err) {
       if (state.dashboard) state.dashboard.futureExpenses = prevFuture;
       renderContantiView();
@@ -4954,7 +5351,7 @@ function bindEvents() {
       applyFreshDashboard(res.dashboard);
       renderAnalisiKpisAndAlerts();
       renderHeader();
-      const lbl = editMode === '100' ? '100% Coppia' : '50% Mio';
+      const lbl = editMode === '100' ? 'Modalità Coppia' : 'Modalità Personale';
       showToast(`Budget mensili (${lbl}) salvati.`, 'success');
     } catch (err) {
       if (cfg && prevSnapshot) {
@@ -5338,9 +5735,73 @@ function bindDelegatedEvents() {
     }
   });
 
-  // 2. Silos Grid (PAC click)
+  // 2. Silos Grid (PAC click + long-press / tasto destro mini-menu su ogni silos)
   const silosGrid = document.getElementById('silosGrid');
+  let _siloPressTimer = null;
+  let _siloPressStartX = 0;
+  let _siloPressStartY = 0;
+  let _siloPressCol = null;
+  let _siloSuppressNextClick = false;
+
+  const cancelSiloPress = () => {
+    if (_siloPressTimer) {
+      clearTimeout(_siloPressTimer);
+      _siloPressTimer = null;
+    }
+    if (_siloPressCol) {
+      _siloPressCol.classList.remove('silo-pressing');
+      _siloPressCol = null;
+    }
+  };
+
+  silosGrid?.addEventListener('pointerdown', (e) => {
+    if (e.button && e.button !== 0) return;
+    const col = e.target.closest('.silo-col[data-silo-key]');
+    if (!col) return;
+    cancelSiloPress();
+    _siloPressCol = col;
+    _siloPressStartX = e.clientX || 0;
+    _siloPressStartY = e.clientY || 0;
+    col.classList.add('silo-pressing');
+    const siloKey = col.dataset.siloKey;
+    _siloPressTimer = setTimeout(() => {
+      _siloPressTimer = null;
+      if (_siloPressCol) _siloPressCol.classList.remove('silo-pressing');
+      _siloPressCol = null;
+      _siloSuppressNextClick = true;
+      setTimeout(() => { _siloSuppressNextClick = false; }, 350);
+      if (navigator.vibrate) {
+        try { navigator.vibrate(18); } catch (_) {}
+      }
+      openSiloActionMenu(siloKey);
+    }, 450);
+  });
+
+  silosGrid?.addEventListener('pointermove', (e) => {
+    if (!_siloPressTimer) return;
+    const dx = Math.abs((e.clientX || 0) - _siloPressStartX);
+    const dy = Math.abs((e.clientY || 0) - _siloPressStartY);
+    if (dx > 10 || dy > 10) cancelSiloPress();
+  });
+
+  silosGrid?.addEventListener('pointerup', cancelSiloPress);
+  silosGrid?.addEventListener('pointercancel', cancelSiloPress);
+  silosGrid?.addEventListener('pointerleave', cancelSiloPress);
+
+  silosGrid?.addEventListener('contextmenu', (e) => {
+    const col = e.target.closest('.silo-col[data-silo-key]');
+    if (!col) return;
+    e.preventDefault();
+    cancelSiloPress();
+    openSiloActionMenu(col.dataset.siloKey);
+  });
+
   silosGrid?.addEventListener('click', (e) => {
+    if (_siloSuppressNextClick) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (e.target.closest('[data-silo-action="pac-return"]')) openPacReturnModal();
   });
   silosGrid?.addEventListener('keydown', (e) => {
@@ -5708,6 +6169,10 @@ function bindDelegatedEvents() {
       document.getElementById('futureDate').value = item.dataPrevista;
       document.getElementById('futureRecurrence').value = item.ricorrenza;
       document.getElementById('futureNote').value = item.note || '';
+      const scopeEl = document.getElementById('futureScope');
+      if (scopeEl) {
+        scopeEl.value = String(item.contoPrevisto || item.conto || '').trim() === 'Revolut' ? 'couple' : 'personal';
+      }
       document.getElementById('futureSubmitBtn').textContent = 'Aggiorna spesa';
       document.getElementById('futureCancelBtn').style.display = 'inline-flex';
       document.getElementById('futureTitle').focus();
