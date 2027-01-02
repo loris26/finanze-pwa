@@ -190,8 +190,26 @@
             <button id="resetSilosWeightsBtn" type="button" class="btn btn-secondary btn-sm">Ripristina default</button>
           </div>
           <div id="wealthBreakdownStrip" class="wealth-breakdown-strip" style="margin-bottom:12px;"></div>
-          <div id="silosGrid" class="silos-grid"></div>
-          <div id="silosHintBar" class="silos-hint-bar">Tieni premuto su un silos per escluderlo o cambiare la quota Revolut</div>
+          <div class="silos-and-pie-grid">
+            <div class="silos-col-main">
+              <div id="silosGrid" class="silos-grid"></div>
+              <div id="silosHintBar" class="silos-hint-bar">Tieni premuto su un silos per escluderlo o cambiare la quota Revolut</div>
+            </div>
+            <div id="silosAssetAllocWrap" class="silos-alloc-panel">
+              <div class="silos-alloc-head">
+                <span class="silos-alloc-title">Asset Allocation</span>
+                <div id="efTargetGroup" class="segmented compact" role="group" aria-label="Target fondo emergenza in mesi" title="Target mesi fondo emergenza BBVA">
+                  <button type="button" data-ef-months="3">3M</button>
+                  <button type="button" data-ef-months="6" class="active">6M</button>
+                  <button type="button" data-ef-months="9">9M</button>
+                  <button type="button" data-ef-months="12">12M</button>
+                </div>
+              </div>
+              <div id="assetAllocPieChartEl" class="chart-box alloc-pie-chart" aria-label="Grafico a torta asset allocation"></div>
+              <div id="assetAllocLegend" class="alloc-pie-legend"></div>
+              <div id="assetAllocActionNote" class="alloc-action-note"></div>
+            </div>
+          </div>
         </div>
 
         <div class="card" id="kpiCard">
@@ -202,32 +220,7 @@
             </div>
           </div>
           <div id="kpiGrid" class="kpi-grid"></div>
-        </div>
-      </div>
-
-      <!-- 1B. ASSET ALLOCATION & FONDO EMERGENZA (BBVA) + CASH DRAG -->
-      <div class="card card-allocation" id="assetAllocationCard">
-        <div class="collapsible-head">
-          <div class="collapsible-head-main">
-            <h2 class="card-title">Asset Allocation &amp; Fondo Emergenza</h2>
-            <p id="assetAllocSubtitle" class="card-subtitle">Operativo (Webank/Revolut/Contanti) · Emergenza (BBVA) · Investimenti (Conto Titoli)</p>
-          </div>
-          <div class="card-header-actions">
-            <div id="efTargetGroup" class="segmented compact" role="group" aria-label="Target fondo emergenza in mesi" title="Target mesi fondo emergenza BBVA">
-              <button type="button" data-ef-months="3">3M</button>
-              <button type="button" data-ef-months="6" class="active">6M</button>
-              <button type="button" data-ef-months="9">9M</button>
-              <button type="button" data-ef-months="12">12M</button>
-            </div>
-            <button class="collapse-btn" type="button" data-collapse="assetAllocation" aria-expanded="true" aria-controls="assetAllocationBody" aria-label="Comprimi o espandi asset allocation" title="Comprimi / Espandi">
-              <svg class="collapse-chevron" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="6 9 12 15 18 9"></polyline>
-              </svg>
-            </button>
-          </div>
-        </div>
-        <div id="assetAllocationBody" class="collapsible-body">
-          <div id="assetAllocationContent"></div>
+          <div id="kpiCoupleBalanceBox" class="kpi-couple-box" style="display:none;"></div>
         </div>
       </div>
 
@@ -284,23 +277,37 @@
           <div id="budgetContent"></div>
         </div>
 
-        <div class="card" id="netWorthHistoryCard">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">Evoluzione Patrimonio</h2>
-              <p id="netWorthHistorySub" class="card-subtitle">Liquidità + Conto Titoli mese per mese</p>
+        <div class="desktop-col-stack">
+          <div class="card" id="netWorthHistoryCard">
+            <div class="card-header">
+              <div>
+                <h2 id="netWorthHistoryTitle" class="card-title">Evoluzione Patrimonio</h2>
+                <p id="netWorthHistorySub" class="card-subtitle">Liquidità + Conto Titoli mese per mese</p>
+              </div>
+              <span id="netWorthDeltaPill" class="nw-delta-pill pos" style="display:none;">—</span>
             </div>
-            <span id="netWorthDeltaPill" class="nw-delta-pill pos" style="display:none;">—</span>
+            <div id="netWorthHistoryChartEl" class="chart-box tall" aria-label="Grafico storico patrimonio netto"></div>
           </div>
-          <div id="netWorthHistoryChartEl" class="chart-box tall" aria-label="Grafico storico patrimonio netto"></div>
+
+          <div class="card" id="salaryBudgetCard">
+            <div class="card-header" style="margin-bottom:8px;">
+              <div>
+                <h2 class="card-title">Budget da Stipendio</h2>
+                <p id="salaryBudgetSub" class="card-subtitle">Quanto ti resta del solo stipendio base dopo spese fisse e variabili del mese</p>
+              </div>
+              <span id="salaryBudgetRemPill" class="nw-delta-pill pos" style="display:none;">—</span>
+            </div>
+            <div id="salaryBudgetSummary" class="flows-summary-grid" style="margin-bottom:6px;"></div>
+            <div id="salaryBudgetChartEl" class="chart-box salary-budget-chart" aria-label="Grafico budget residuo da stipendio"></div>
+          </div>
         </div>
       </div>
 
-      <!-- 4. ANALISI UNIFICATA: Categorie di spesa | Flussi | Entrate | Conto Titoli | Entrate vs Spese | Costi Fissi -->
+      <!-- 4. ANALISI UNIFICATA: Categorie di spesa | Tutti i movimenti | Flussi | Entrate | Conto Titoli | Entrate vs Spese | Costi Fissi -->
       <div class="card" id="detailContiCard">
         <div class="card-header detail-header-clean">
           <div>
-            <h2 class="card-title">Analisi Spese, Flussi &amp; Titoli</h2>
+            <h2 id="detailContiTitle" class="card-title">Analisi Spese, Flussi &amp; Titoli</h2>
             <p id="detailRangeSubtitle" class="card-subtitle">Tocca una categoria per vedere subito movimenti e trend qui accanto</p>
           </div>
           <div class="detail-header-actions">
@@ -316,6 +323,7 @@
           <div class="toolbar-row" style="margin-bottom:10px;">
             <div class="segmented wrap-pills" role="group" aria-label="Modalità analisi">
               <button id="exploreSpendingBtn" type="button" class="active" data-explore="spending">Categorie di spesa</button>
+              <button id="exploreAllTxBtn" type="button" data-explore="alltx">Tutti i movimenti</button>
               <button id="exploreFlowsBtn" type="button" data-explore="flows">Flussi tra conti</button>
               <button id="exploreIncomeBtn" type="button" data-explore="income">Entrate</button>
               <button id="explorePacBtn" type="button" data-explore="pac">Conto Titoli</button>
@@ -581,64 +589,70 @@
             </form>
             <div id="fixedExpensesList" class="tx-list" style="margin-top:10px;"></div>
           </div>
+
+          <!-- SEZIONE G: TUTTI I MOVIMENTI (VELOCE, RICERCABILE, DATA PIÙ RECENTE) -->
+          <div id="allTxSection" style="display:none;">
+            <div class="alltx-toolbar">
+              <input id="allTxSearchInput" class="input input-sm" type="search" placeholder="Cerca descrizione, categoria, conto o data (es. 2026-12)..." autocomplete="off" style="flex:1;min-width:200px;" />
+              <div class="segmented compact wrap-pills" role="group" aria-label="Tipo movimento">
+                <button type="button" class="active" data-alltx-filter="all">Tutti</button>
+                <button type="button" data-alltx-filter="out">Uscite</button>
+                <button type="button" data-alltx-filter="in">Entrate</button>
+                <button type="button" data-alltx-filter="transfers">Giroconti</button>
+              </div>
+              <span id="allTxCountBadge" class="badge mono">0</span>
+            </div>
+            <div id="allTxAccountBar" class="segmented compact wrap-pills" role="group" aria-label="Filtra conto" style="margin-bottom:10px;">
+              <button type="button" class="active" data-alltx-account="all">Tutti i conti</button>
+              <button type="button" data-alltx-account="Webank">Webank</button>
+              <button type="button" data-alltx-account="BBVA">BBVA</button>
+              <button type="button" data-alltx-account="Revolut">Revolut</button>
+              <button type="button" data-alltx-account="PAC">Conto Titoli</button>
+              <button type="button" data-alltx-account="Contanti">Contanti</button>
+            </div>
+            <div id="allTxList" class="tx-list alltx-scroll-list"></div>
+            <div id="allTxLoadMoreWrap" style="margin-top:10px;display:none;text-align:center;">
+              <button id="allTxLoadMoreBtn" class="btn btn-secondary btn-sm" type="button" style="width:100%;">Carica altri movimenti</button>
+            </div>
+          </div>
         </div>
       </div>
 
-      <!-- 5. AI COACH & CHAT + BILANCIO COPPIA (secondario, chiuso di default, con gestione anticipi mese succ.) -->
-      <div class="desktop-grid-2">
-        <div class="card" id="aiCoachCard">
-          <div class="collapsible-head">
-            <div class="collapsible-head-main">
-              <h2 class="card-title">AI Coach &amp; Chat</h2>
-              <p class="card-subtitle">Report Gemini settimanali/mensili e query in linguaggio naturale</p>
-            </div>
-            <button class="collapse-btn" type="button" data-collapse="aiCoach" aria-expanded="true" aria-controls="aiCoachCollapseBody" aria-label="Comprimi o espandi AI Coach" title="Comprimi / Espandi">
-              <svg class="collapse-chevron" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="6 9 12 15 18 9"></polyline>
-              </svg>
-            </button>
+      <!-- 5. AI COACH & CHAT -->
+      <div class="card" id="aiCoachCard">
+        <div class="collapsible-head">
+          <div class="collapsible-head-main">
+            <h2 class="card-title">AI Coach &amp; Chat</h2>
+            <p class="card-subtitle">Report Gemini settimanali/mensili e query in linguaggio naturale</p>
           </div>
-          <div id="aiCoachCollapseBody" class="collapsible-body">
-            <div class="segmented compact wrap-pills" role="group" aria-label="Modalità AI Coach" style="margin:10px 0 12px;">
-              <button id="coachWeeklyTabBtn" type="button" class="active" data-coach-tab="weekly">Settimanale</button>
-              <button id="coachMonthlyTabBtn" type="button" data-coach-tab="monthly">Mensile</button>
-              <button id="coachChatTabBtn" type="button" data-coach-tab="chat">Chat AI</button>
-            </div>
-            <div id="aiCoachBox" class="ai-coach-box"></div>
-            <div id="aiChatBox" class="ai-chat-box" style="display:none;">
-              <div class="chat-toolbar">
-                <div class="quick-prompts">
-                  <button type="button" class="prompt-chip" data-quick-prompt="Quali sono le mie spese ricorrenti più importanti?">Spese ricorrenti</button>
-                  <button type="button" class="prompt-chip" data-quick-prompt="Dammi consigli pratici di budget sugli ultimi 12 mesi.">Consigli budget</button>
-                  <button type="button" class="prompt-chip" data-quick-prompt="Quanto ho speso in Ristoranti quest'anno?">Query Ristoranti</button>
-                </div>
-                <button id="clearChatBtn" class="btn btn-secondary btn-sm" type="button" title="Cancella cronologia chat">Pulisci</button>
-              </div>
-              <div id="aiChatMessages" class="chat-messages" aria-live="polite"></div>
-              <form id="aiChatForm" class="chat-form">
-                <input id="aiChatInput" class="input" type="text" maxlength="500" placeholder="Chiedi all'AI dei tuoi movimenti, categorie, totali..." autocomplete="off" />
-                <button id="aiChatSendBtn" class="btn btn-primary btn-sm" type="submit">Invia</button>
-              </form>
-            </div>
-          </div>
+          <button class="collapse-btn" type="button" data-collapse="aiCoach" aria-expanded="true" aria-controls="aiCoachCollapseBody" aria-label="Comprimi o espandi AI Coach" title="Comprimi / Espandi">
+            <svg class="collapse-chevron" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </button>
         </div>
-
-        <div class="card card-subtle" id="coupleBalanceCard">
-          <div class="collapsible-head">
-            <div class="collapsible-head-main">
-              <div class="couple-compact-row">
-                <h2 class="card-title" style="font-size:13.5px;color:var(--text-secondary);">Bilancio Coppia 50/50 · Revolut</h2>
-                <span id="coupleCompactSummary" class="couple-inline-summary">—</span>
-              </div>
-              <p id="coupleBalanceSub" class="card-subtitle">Versamenti del mese · puoi spostare gli anticipi al mese successivo</p>
-            </div>
-            <button class="collapse-btn" type="button" data-collapse="coupleBalance" aria-expanded="false" aria-controls="coupleBalanceContent" aria-label="Espandi o comprimi bilancio coppia" title="Espandi / Comprimi">
-              <svg class="collapse-chevron" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="6 9 12 15 18 9"></polyline>
-              </svg>
-            </button>
+        <div id="aiCoachCollapseBody" class="collapsible-body">
+          <div class="segmented compact wrap-pills" role="group" aria-label="Modalità AI Coach" style="margin:10px 0 12px;">
+            <button id="coachWeeklyTabBtn" type="button" class="active" data-coach-tab="weekly">Settimanale</button>
+            <button id="coachMonthlyTabBtn" type="button" data-coach-tab="monthly">Mensile</button>
+            <button id="coachChatTabBtn" type="button" data-coach-tab="chat">Chat AI</button>
           </div>
-          <div id="coupleBalanceContent" class="collapsible-body collapsed"></div>
+          <div id="aiCoachBox" class="ai-coach-box"></div>
+          <div id="aiChatBox" class="ai-chat-box" style="display:none;">
+            <div class="chat-toolbar">
+              <div class="quick-prompts">
+                <button type="button" class="prompt-chip" data-quick-prompt="Quali sono le mie spese ricorrenti più importanti?">Spese ricorrenti</button>
+                <button type="button" class="prompt-chip" data-quick-prompt="Dammi consigli pratici di budget sugli ultimi 12 mesi.">Consigli budget</button>
+                <button type="button" class="prompt-chip" data-quick-prompt="Quanto ho speso in Ristoranti quest'anno?">Query Ristoranti</button>
+              </div>
+              <button id="clearChatBtn" class="btn btn-secondary btn-sm" type="button" title="Cancella cronologia chat">Pulisci</button>
+            </div>
+            <div id="aiChatMessages" class="chat-messages" aria-live="polite"></div>
+            <form id="aiChatForm" class="chat-form">
+              <input id="aiChatInput" class="input" type="text" maxlength="500" placeholder="Chiedi all'AI dei tuoi movimenti, categorie, totali..." autocomplete="off" />
+              <button id="aiChatSendBtn" class="btn btn-primary btn-sm" type="submit">Invia</button>
+            </form>
+          </div>
         </div>
       </div>
     </section>

@@ -76,6 +76,7 @@ import {
   weightsSignature,
 } from './analytics.js';
 import {
+  renderAssetAllocationPieChart,
   renderCashflowAreaChart,
   renderCategoriesChart,
   renderDetailTrendChart,
@@ -86,6 +87,7 @@ import {
   renderNetWorthHistoryChart,
   renderPacMonthlyTrendChart,
   renderProjectionTimelineChart,
+  renderSalaryBudgetChart,
   renderSpendingSankeyChart,
   resizeAllCharts,
 } from './charts.js';
@@ -160,6 +162,17 @@ const state = {
   detailSortedRows: [],
   detailTxSearch: '',
   detailVisibleCount: DETAIL_TX_INITIAL_LIMIT,
+  allTxItems: [],
+  allTxTotal: 0,
+  allTxPage: 1,
+  allTxPageSize: 60,
+  allTxFilter: 'all',
+  allTxAccount: 'all',
+  allTxSearch: '',
+  allTxLoading: false,
+  allTxLoadedKey: '',
+  allTxSeq: 0,
+  allTxAbortCtrl: null,
   detailParamsKey: '',
   detailAbortCtrl: null,
   detailSeq: 0,
@@ -332,6 +345,7 @@ function redrawVisibleChartsOnly() {
     if (state.ui.detailSubTab === 'trend') {
       renderDetailTrendChartSection(state.detailResult);
     }
+    renderAssetAllocationCard();
     renderNetWorthHistoryCard();
   } else if (state.ui.activeTab === 'prospetto') {
     renderProjectionSection();
@@ -1290,74 +1304,68 @@ function renderFixedExpensesSection() {
 
 function renderAssetAllocationCard() {
   const dash = state.dashboard;
-  const card = document.getElementById('assetAllocationCard');
-  const box = document.getElementById('assetAllocationContent');
-  if (!dash || !card || !box) return;
+  const wrap = document.getElementById('silosAssetAllocWrap');
+  const gridWrap = document.querySelector('.silos-and-pie-grid');
+  if (!dash || !wrap) return;
 
   if (isCoupleMode() || !dash.assetAllocation) {
-    card.style.display = 'none';
+    wrap.style.display = 'none';
+    if (gridWrap) gridWrap.classList.add('couple-only');
     return;
   }
-  card.style.display = 'block';
+  wrap.style.display = 'flex';
+  if (gridWrap) gridWrap.classList.remove('couple-only');
 
   const aa = dash.assetAllocation;
   document.querySelectorAll('#efTargetGroup [data-ef-months]').forEach((b) => {
     b.classList.toggle('active', Number(b.dataset.efMonths) === aa.emergencyTargetMonths);
   });
 
-  const efFillW = Math.min(100, Math.max(0, aa.emergencyProgressPct));
-  const efStatusCls = aa.emergencyProgressPct >= 100 ? 'ok' : (aa.emergencyProgressPct >= 50 ? 'warn' : 'over');
-
-  let actionLine = '';
-  if (aa.emergencyGapEur > 0) {
-    if (aa.suggestedToEmergencyEur >= 50) {
-      actionLine = `Mancano <strong>${moneySpan(aa.emergencyGapEur)}</strong> al target BBVA (${aa.emergencyTargetMonths} mesi) · puoi spostare circa <strong>${moneySpan(aa.suggestedToEmergencyEur)}</strong> da Webank al Fondo Emergenza.`;
-    } else {
-      actionLine = `Fondo Emergenza BBVA in costruzione: mancano <strong>${moneySpan(aa.emergencyGapEur)}</strong> per raggiungere ${aa.emergencyTargetMonths} mesi di autonomia.`;
-    }
-  } else if (aa.cashDragEur >= 100) {
-    actionLine = `Fondo Emergenza completo ✓ · <strong>Cash Drag: ${moneySpan(aa.cashDragEur)}</strong> di liquidità oltre target (valutabile per Conto Titoli).`;
-  } else {
-    actionLine = `Fondo Emergenza completo (${aa.emergencyCoverageMonths.toFixed(1).replace('.', ',')} mesi su BBVA) · allocazione equilibrata ✓`;
+  const pieEl = document.getElementById('assetAllocPieChartEl');
+  if (pieEl && state.ui.activeTab === 'panoramica') {
+    requestAnimationFrame(() => renderAssetAllocationPieChart(pieEl, aa, state.ui.privacyMode));
   }
 
-  box.innerHTML = `
-    <div class="alloc-bar-track" aria-label="Ripartizione patrimonio">
-      <div class="alloc-seg op" style="width:${aa.operationalPct}%;" title="Operativo: ${formatPct(aa.operationalPct)}"></div>
-      <div class="alloc-seg ef" style="width:${aa.emergencyPct}%;" title="Fondo Emergenza BBVA: ${formatPct(aa.emergencyPct)}"></div>
-      <div class="alloc-seg inv" style="width:${aa.investmentsPct}%;" title="Conto Titoli: ${formatPct(aa.investmentsPct)}"></div>
-    </div>
-    <div class="alloc-legend-grid">
-      <div class="alloc-legend-item">
+  const legendEl = document.getElementById('assetAllocLegend');
+  if (legendEl) {
+    legendEl.innerHTML = `
+      <div class="alloc-pie-legend-row">
         <span class="dot" style="background:var(--webank);"></span>
-        <span class="alloc-lbl">Operativo <small>(Webank · Rev · Cash)</small></span>
-        <strong class="mono">${moneySpan(aa.operationalBalance)}</strong>
+        <span class="alloc-lbl">Operativo</span>
+        <strong class="mono">${moneySpan(aa.operationalBalance, { compact: true })}</strong>
         <span class="alloc-pct mono">${escapeHtml(formatPct(aa.operationalPct, { decimals: 0 }))}</span>
       </div>
-      <div class="alloc-legend-item">
+      <div class="alloc-pie-legend-row">
         <span class="dot" style="background:var(--bbva);"></span>
-        <span class="alloc-lbl">Fondo Emergenza <small>(BBVA)</small></span>
-        <strong class="mono">${moneySpan(aa.emergencyBalance)}</strong>
+        <span class="alloc-lbl">Emergenza (BBVA)</span>
+        <strong class="mono">${moneySpan(aa.emergencyBalance, { compact: true })}</strong>
         <span class="alloc-pct mono">${escapeHtml(formatPct(aa.emergencyPct, { decimals: 0 }))}</span>
       </div>
-      <div class="alloc-legend-item">
+      <div class="alloc-pie-legend-row">
         <span class="dot" style="background:var(--pac);"></span>
-        <span class="alloc-lbl">Investimenti <small>(Conto Titoli)</small></span>
-        <strong class="mono">${moneySpan(aa.investmentsBalance)}</strong>
+        <span class="alloc-lbl">Conto Titoli</span>
+        <strong class="mono">${moneySpan(aa.investmentsBalance, { compact: true })}</strong>
         <span class="alloc-pct mono">${escapeHtml(formatPct(aa.investmentsPct, { decimals: 0 }))}</span>
       </div>
-    </div>
-    <div class="alloc-ef-box">
-      <div class="alloc-ef-meta">
-        <span>Copertura Fondo Emergenza (BBVA): <strong class="mono">${escapeHtml(aa.emergencyCoverageMonths.toFixed(1).replace('.', ','))} / ${aa.emergencyTargetMonths} mesi</strong></span>
-        <span class="mono" style="color:var(--text-secondary);">Target: ${moneySpan(aa.emergencyTargetEur)}</span>
-      </div>
-      <div class="budget-pace-track" style="height:7px;">
-        <div class="budget-pace-fill ${efStatusCls}" style="width:${efFillW}%;"></div>
-      </div>
-      <div class="alloc-action-note">${actionLine}</div>
-    </div>
-  `;
+    `;
+  }
+
+  const noteEl = document.getElementById('assetAllocActionNote');
+  if (noteEl) {
+    let actionLine = '';
+    if (aa.emergencyGapEur > 0) {
+      if (aa.suggestedToEmergencyEur >= 50) {
+        actionLine = `Puoi spostare ~<strong>${moneySpan(aa.suggestedToEmergencyEur, { compact: true })}</strong> da Webank a BBVA (mancano ${moneySpan(aa.emergencyGapEur, { compact: true })} al target ${aa.emergencyTargetMonths}M).`;
+      } else {
+        actionLine = `Mancano <strong>${moneySpan(aa.emergencyGapEur, { compact: true })}</strong> su BBVA per il target ${aa.emergencyTargetMonths}M.`;
+      }
+    } else if (aa.cashDragEur >= 100) {
+      actionLine = `Fondo Emergenza ✓ · <strong>Cash Drag ${moneySpan(aa.cashDragEur, { compact: true })}</strong> valutabile per Conto Titoli.`;
+    } else {
+      actionLine = `Fondo Emergenza completo (${aa.emergencyCoverageMonths.toFixed(1).replace('.', ',')}m) · allocazione equilibrata ✓`;
+    }
+    noteEl.innerHTML = actionLine;
+  }
 }
 
 function renderPacTrendSection(view) {
@@ -1484,7 +1492,7 @@ function renderSilosHeroAndGrid() {
     } else {
       breakdown.innerHTML = `
         <span class="wealth-breakdown-item"><span class="dot" style="background:var(--bbva);"></span>Liquido: <strong class="mono">${moneySpan(liquidVal)}</strong></span>
-        <span class="wealth-breakdown-item"><span class="dot" style="background:var(--pac);"></span>Investito (PAC): <strong class="mono">${moneySpan(pacVal)}</strong></span>
+        <span class="wealth-breakdown-item"><span class="dot" style="background:var(--pac);"></span>Conto Titoli: <strong class="mono">${moneySpan(pacVal)}</strong></span>
         <span class="wealth-breakdown-item"><span class="dot" style="background:var(--contanti);"></span>Totale: <strong class="mono">${moneySpan(totalVal)}</strong></span>
       `;
     }
@@ -1495,6 +1503,7 @@ function renderSilosHeroAndGrid() {
     const keys = ['bbva', 'webank', 'revolut', 'pac', 'contanti'];
     const accNameMap = { bbva: 'BBVA', webank: 'Webank', revolut: 'Revolut', pac: 'PAC', contanti: 'Contanti' };
     const totalPos = keys.reduce((s, k) => s + Math.max(0, view.silos[k] || 0), 0);
+    const aa = (!isCouple && dash.assetAllocation) ? dash.assetAllocation : null;
     // Usa i saldi base per la sagoma visiva anche quando un silos è spento (grigio)
     const rawVals = {
       bbva: dash.silosBase ? (dash.silosBase.bbva || 0) : 0,
@@ -1517,16 +1526,27 @@ function renderSilosHeroAndGrid() {
       const activeVal = view.silos[k] || 0;
       const displayVal = isDisabled ? rawVals[k] : activeVal;
       const pct = (!isDisabled && totalPos > 0) ? Math.max(0, (Math.max(0, activeVal) / totalPos) * 100) : 0;
-      const heightPct = displayVal > 0 ? Math.max(8, Math.round((displayVal / maxVal) * 92)) : 0;
+      const isBbvaEf = k === 'bbva' && !isDisabled && aa && aa.emergencyTargetEur > 0;
+      const heightPct = isBbvaEf
+        ? Math.max(6, Math.min(100, Math.round(aa.emergencyProgressPct)))
+        : (displayVal > 0 ? Math.max(8, Math.round((displayVal / maxVal) * 92)) : 0);
       const scaleY = (heightPct / 100).toFixed(3);
+      const topPctLabel = isDisabled
+        ? '0%'
+        : (isBbvaEf ? `${aa.emergencyCoverageMonths.toFixed(1).replace('.', ',')}/${aa.emergencyTargetMonths}m` : formatPct(pct, { decimals: 0 }));
       const isPac = k === 'pac';
       const sub = isDisabled
         ? 'Escluso (0%)'
         : (k === 'revolut'
           ? (weight === 0.5 ? 'Quota 50%' : 'Totale 100%')
-          : (isPac ? (pacUsingRet ? 'Investito · TR' : 'Investito · 0%') : meta.sublabel));
+          : (isPac ? (pacUsingRet ? 'Con rend.' : 'Solo versato') : meta.sublabel));
+      const efNote = isBbvaEf
+        ? (aa.emergencyGapEur > 0
+          ? `<div class="silo-ef-note">−${moneySpan(aa.emergencyGapEur, { compact: true })} al target</div>`
+          : '<div class="silo-ef-note" style="color:var(--contanti);">Target ✓</div>')
+        : '';
       const retBadge = (!isDisabled && isPac && pacUsingRet)
-        ? `<span class="silo-return-badge${pacRetPct < 0 ? ' neg' : ''}">TR ${escapeHtml(formatPct(pacRetPct, { signed: true }))}</span>`
+        ? `<span class="silo-return-badge${pacRetPct < 0 ? ' neg' : ''}">${escapeHtml(formatPct(pacRetPct, { signed: true }))}</span>`
         : '';
       const pushAccKey = k === 'bbva' ? 'BBVA' : (k === 'webank' ? 'Webank' : (k === 'revolut' ? 'Revolut' : (k === 'pac' ? 'PAC' : '')));
       const pushInfo = (!isDisabled && pushAccKey && dash.silosBase && dash.silosBase.pushPending) ? dash.silosBase.pushPending[pushAccKey] : null;
@@ -1541,25 +1561,26 @@ function renderSilosHeroAndGrid() {
         isDisabled ? 'silo-disabled' : '',
       ].filter(Boolean).join(' ');
       const pacAttrs = (isPac && !isDisabled)
-        ? ' data-silo-action="pac-return" role="button" tabindex="0" title="Tocca per rendimento TR · Tieni premuto per escludere"'
-        : ` title="${isCouple ? (isDisabled ? 'Escluso in Modalità Coppia' : 'Attivo al 100% in Modalità Coppia') : 'Tieni premuto per escludere o cambiare quota'}"`;
+        ? ' data-silo-action="pac-return" role="button" tabindex="0" title="Tocca per rendimento · Tieni premuto per escludere"'
+        : ` title="${isCouple ? (isDisabled ? 'Escluso in Modalità Coppia' : 'Attivo al 100% in Modalità Coppia') : (isBbvaEf ? `Fondo Emergenza: ${aa.emergencyCoverageMonths.toFixed(1)}/${aa.emergencyTargetMonths} mesi (target ${formatEur(aa.emergencyTargetEur)})` : 'Tieni premuto per escludere o cambiare quota')}"`;
 
       return `
         <div class="${colClasses}" data-silo-key="${escapeHtml(accName)}"${pacAttrs}>
           <div class="silo-vessel">
-            <span class="silo-pct">${isDisabled ? '0%' : escapeHtml(formatPct(pct, { decimals: 0 }))}</span>
+            <span class="silo-pct">${escapeHtml(topPctLabel)}</span>
             <div class="silo-fill" data-target-height="${heightPct}" style="background:${meta.bgGrad};transform:scaleY(${scaleY});"></div>
           </div>
           <div class="silo-meta">
             <div class="silo-name">${escapeHtml(meta.label)}</div>
             <div class="silo-sub">${escapeHtml(sub)}</div>
             <div class="silo-val money" style="color:var(--${k});">${escapeHtml(formatEur(displayVal, { compact: Math.abs(displayVal) >= 1000 }))}</div>
-            ${retBadge}${pushBadge}
+            ${efNote}${retBadge}${pushBadge}
           </div>
         </div>
       `;
     }).join('');
   }
+  renderAssetAllocationCard();
 }
 
 function renderExploreSection() {
@@ -1567,10 +1588,25 @@ function renderExploreSection() {
   const view = currentView();
   if (!dash || !view) return;
 
-  const rawMode = state.ui.exploreMode;
-  const mode = ['flows', 'income', 'pac', 'cashflow', 'fixed'].includes(rawMode) ? rawMode : 'spending';
+  const isCouple = isCoupleMode();
+  const flowsBtn = document.getElementById('exploreFlowsBtn');
+  const pacBtn = document.getElementById('explorePacBtn');
+  if (flowsBtn) flowsBtn.style.display = isCouple ? 'none' : '';
+  if (pacBtn) pacBtn.style.display = isCouple ? 'none' : '';
+  const cardTitle = document.getElementById('detailContiTitle');
+  if (cardTitle) {
+    cardTitle.textContent = isCouple ? 'Analisi Spese di Coppia' : 'Analisi Spese, Flussi & Titoli';
+  }
+
+  let rawMode = state.ui.exploreMode;
+  if (isCouple && (rawMode === 'flows' || rawMode === 'pac')) {
+    rawMode = 'spending';
+    state.ui.exploreMode = 'spending';
+  }
+  const mode = ['flows', 'income', 'pac', 'cashflow', 'fixed', 'alltx'].includes(rawMode) ? rawMode : 'spending';
 
   document.getElementById('exploreSpendingBtn')?.classList.toggle('active', mode === 'spending');
+  document.getElementById('exploreAllTxBtn')?.classList.toggle('active', mode === 'alltx');
   document.getElementById('exploreFlowsBtn')?.classList.toggle('active', mode === 'flows');
   document.getElementById('exploreIncomeBtn')?.classList.toggle('active', mode === 'income');
   document.getElementById('explorePacBtn')?.classList.toggle('active', mode === 'pac');
@@ -1586,9 +1622,11 @@ function renderExploreSection() {
   if (cfSec) cfSec.style.display = mode === 'cashflow' ? 'block' : 'none';
   const fixedSec = document.getElementById('fixedExpensesSection');
   if (fixedSec) fixedSec.style.display = mode === 'fixed' ? 'block' : 'none';
+  const allTxSec = document.getElementById('allTxSection');
+  if (allTxSec) allTxSec.style.display = mode === 'alltx' ? 'block' : 'none';
 
   const periodBar = document.querySelector('#detailContiBody .detail-period-bar');
-  if (periodBar) periodBar.style.display = mode === 'fixed' ? 'none' : '';
+  if (periodBar) periodBar.style.display = (mode === 'fixed' || mode === 'alltx') ? 'none' : '';
 
   document.getElementById('flowsChartToggle').style.display = mode === 'flows' ? 'inline-flex' : 'none';
   document.getElementById('catChartToggle').style.display = mode === 'spending' ? 'inline-flex' : 'none';
@@ -1629,8 +1667,137 @@ function renderExploreSection() {
     renderCashflowSection(view);
   } else if (mode === 'fixed') {
     renderFixedExpensesSection();
+  } else if (mode === 'alltx') {
+    const accBar = document.getElementById('allTxAccountBar');
+    if (accBar) accBar.style.display = isCouple ? 'none' : 'inline-flex';
+    const effAcc = isCouple ? 'Revolut' : (state.allTxAccount || 'all');
+    const reqKey = `${state.settings.mode}|${effAcc}|${state.allTxFilter}|${state.allTxSearch}`;
+    if (state.allTxLoadedKey !== reqKey) {
+      loadAllTxList({ resetPage: true });
+    } else {
+      renderAllTxList();
+    }
   } else {
     renderIncomeSection(view);
+  }
+}
+
+function buildAllTxRowHtml(tx) {
+  const isOut = tx.Tipo === 'Uscita';
+  const isTransfer = tx.Tipo === 'Giroconto' || tx.Tipo === 'Giroconto_In' || tx.Tipo === 'Versamento_PAC';
+  const amtVal = Number(tx.Importo_Netto) || 0;
+  const amtCls = isTransfer ? '' : (amtVal >= 0 ? 'pos' : 'neg');
+  const accLabel = tx.Conto === 'PAC' ? 'Conto Titoli' : (tx.Conto || '');
+  const catColor = getCategoryColor(tx.Categoria || 'Altro');
+  const canPickCat = isOut && !/commiss/i.test(String(tx.Descrizione || ''));
+  const catHtml = canPickCat
+    ? `<button type="button" class="cat-pill-btn" data-alltx-pick-cat="${escapeHtml(tx.ID_Hash)}" title="Cambia categoria"><span class="dot" style="background:${escapeHtml(catColor)};"></span><span class="cat-pill-label">${escapeHtml(tx.Categoria || 'Altro')}</span></button>`
+    : `<span class="badge">${escapeHtml(tx.Categoria || tx.Tipo || '')}</span>`;
+  return `
+    <div class="tx-row">
+      <div class="tx-main">
+        <div class="tx-desc">${escapeHtml(tx.Descrizione || '')}</div>
+        <div class="tx-meta">
+          <span class="mono">${escapeHtml(formatDateIT(tx.Data))}</span>
+          <span class="badge">${escapeHtml(accLabel)}</span>
+          ${catHtml}
+        </div>
+      </div>
+      <div class="tx-amt ${amtCls}">${moneySpan(amtVal, { signed: true })}</div>
+    </div>
+  `;
+}
+
+function renderAllTxList({ appendFrom = -1 } = {}) {
+  const listEl = document.getElementById('allTxList');
+  const cntEl = document.getElementById('allTxCountBadge');
+  const moreWrap = document.getElementById('allTxLoadMoreWrap');
+  const moreBtn = document.getElementById('allTxLoadMoreBtn');
+  if (!listEl) return;
+
+  const isCouple = isCoupleMode();
+  const accBar = document.getElementById('allTxAccountBar');
+  if (accBar) accBar.style.display = isCouple ? 'none' : 'inline-flex';
+  document.querySelectorAll('[data-alltx-filter]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.alltxFilter === state.allTxFilter);
+  });
+  document.querySelectorAll('[data-alltx-account]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.alltxAccount === state.allTxAccount);
+  });
+
+  if (cntEl) {
+    cntEl.textContent = `${state.allTxItems.length} / ${state.allTxTotal}`;
+  }
+
+  if (state.allTxLoading && state.allTxItems.length === 0) {
+    listEl.innerHTML = '<div class="empty-state">Caricamento movimenti...</div>';
+    if (moreWrap) moreWrap.style.display = 'none';
+    return;
+  }
+
+  if (state.allTxItems.length === 0) {
+    listEl.innerHTML = '<div class="empty-state">Nessun movimento trovato con questi filtri.</div>';
+    if (moreWrap) moreWrap.style.display = 'none';
+    return;
+  }
+
+  if (appendFrom >= 0 && appendFrom < state.allTxItems.length) {
+    const html = state.allTxItems.slice(appendFrom).map(buildAllTxRowHtml).join('');
+    listEl.insertAdjacentHTML('beforeend', html);
+  } else {
+    listEl.innerHTML = state.allTxItems.map(buildAllTxRowHtml).join('');
+  }
+
+  const remaining = Math.max(0, state.allTxTotal - state.allTxItems.length);
+  if (moreWrap) moreWrap.style.display = remaining > 0 ? 'block' : 'none';
+  if (moreBtn && remaining > 0) {
+    moreBtn.textContent = `Carica altri (${remaining} rimanenti)`;
+  }
+}
+
+async function loadAllTxList({ resetPage = false } = {}) {
+  if (!state.dashboard) return;
+  if (resetPage) {
+    state.allTxPage = 1;
+    state.allTxItems = [];
+  }
+  if (state.allTxAbortCtrl) {
+    try { state.allTxAbortCtrl.abort(); } catch (_) {}
+  }
+  const ctrl = new AbortController();
+  state.allTxAbortCtrl = ctrl;
+  const seq = ++state.allTxSeq;
+  const isCouple = isCoupleMode();
+  const effAccount = isCouple ? 'Revolut' : (state.allTxAccount || 'all');
+  const reqKey = `${state.settings.mode}|${effAccount}|${state.allTxFilter}|${state.allTxSearch}`;
+
+  state.allTxLoading = true;
+  if (resetPage) renderAllTxList();
+
+  try {
+    const res = await fetchTransactions(
+      state.settings,
+      {
+        filter: state.allTxFilter || 'all',
+        account: effAccount,
+        search: state.allTxSearch || '',
+        page: state.allTxPage,
+        pageSize: state.allTxPageSize,
+      },
+      { signal: ctrl.signal }
+    );
+    if (seq !== state.allTxSeq) return;
+    const prevLen = state.allTxItems.length;
+    const incoming = Array.isArray(res.items) ? res.items : [];
+    state.allTxItems = resetPage ? incoming : [...state.allTxItems, ...incoming];
+    state.allTxTotal = Number(res.total) || state.allTxItems.length;
+    state.allTxLoadedKey = reqKey;
+    state.allTxLoading = false;
+    renderAllTxList({ appendFrom: resetPage ? -1 : prevLen });
+  } catch (err) {
+    if (isAbortError(err) || seq !== state.allTxSeq) return;
+    state.allTxLoading = false;
+    showToast(`Errore caricamento movimenti: ${err.message}`, 'error');
   }
 }
 
@@ -2732,11 +2899,36 @@ function renderNetWorthHistoryCard() {
   const dash = state.dashboard;
   const view = currentView();
   if (!dash || !view) return;
+  const isCouple = isCoupleMode();
+  const titleEl = document.getElementById('netWorthHistoryTitle');
+  const pill = document.getElementById('netWorthDeltaPill');
+  const subEl = document.getElementById('netWorthHistorySub');
+  const chartEl = document.getElementById('netWorthHistoryChartEl');
+
+  // In Modalità Coppia: sostituisci Evoluzione Patrimonio con Sankey Categorie di Spesa Revolut
+  if (isCouple) {
+    if (titleEl) titleEl.textContent = 'Flusso Spese di Coppia (Sankey)';
+    if (subEl) subEl.textContent = `Distribuzione spese Revolut · dal ${formatDateIT(view.startDate)} al ${formatDateIT(view.endDate)}`;
+    if (pill) pill.style.display = 'none';
+    if (chartEl && state.ui.activeTab === 'panoramica') {
+      const cats = Array.isArray(view.categories) ? view.categories : [];
+      const top = cats.slice(0, 8);
+      const restSum = round2(cats.slice(8).reduce((s, c) => s + (Number(c.amount) || 0), 0));
+      const links = top
+        .filter((c) => c.amount > 0)
+        .map((c) => ({ source: 'Revolut', target: c.name, value: round2(c.amount) }));
+      if (restSum > 0) links.push({ source: 'Revolut', target: 'Altre categorie', value: restSum });
+      requestAnimationFrame(() => renderSpendingSankeyChart(chartEl, links, state.ui.privacyMode, (cat) => drillDownToCategory(cat, null, { scroll: false })));
+    }
+    renderSalaryBudgetCard();
+    return;
+  }
+
+  if (titleEl) titleEl.textContent = 'Evoluzione Patrimonio';
   const allPts = Array.isArray(dash.netWorthHistory) ? dash.netWorthHistory : [];
   const startYm = String(view.startDate || '').slice(0, 7);
   const endYm = String(view.endDate || '').slice(0, 7);
   const weights = state.accountWeights;
-  const isCouple = isCoupleMode();
   const isCustom = hasCustomSiloWeights();
   const rawPts = allPts.filter((p) => p.month >= startYm && p.month <= endYm);
   const pts = isCustom
@@ -2756,20 +2948,15 @@ function renderNetWorthHistoryCard() {
       };
     })
     : rawPts;
-  const pacLabel = (dash.silosBase && dash.silosBase.pacUseCurrentReturn) ? 'PAC (con rend. TR)' : 'PAC versato';
-  const pill = document.getElementById('netWorthDeltaPill');
-  const subEl = document.getElementById('netWorthHistorySub');
-  const chartEl = document.getElementById('netWorthHistoryChartEl');
+  const pacLabel = (dash.silosBase && dash.silosBase.pacUseCurrentReturn) ? 'Conto Titoli (con rend.)' : 'Conto Titoli';
 
   if (subEl) {
-    subEl.textContent = isCouple
-      ? `Saldo Revolut 100% (Modalità Coppia) · ${pts.length} mesi`
-      : `Liquidità + ${pacLabel} (${isCustom ? 'Filtro conti' : 'Modalità Personale'}) · ${pts.length} mesi`;
+    subEl.textContent = `Liquidità + ${pacLabel} (${isCustom ? 'Filtro conti' : 'Modalità Personale'}) · ${pts.length} mesi`;
   }
   if (pill) {
     if (pts.length >= 2) {
-      const firstVal = isCouple ? pts[0].netWorth100 : pts[0].netWorth50;
-      const lastVal = isCouple ? pts[pts.length - 1].netWorth100 : pts[pts.length - 1].netWorth50;
+      const firstVal = pts[0].netWorth50;
+      const lastVal = pts[pts.length - 1].netWorth50;
       const delta = round2(lastVal - firstVal);
       const pct = firstVal > 0 ? round2((delta / firstVal) * 100) : 0;
       pill.style.display = 'inline-flex';
@@ -2782,23 +2969,93 @@ function renderNetWorthHistoryCard() {
     }
   }
   if (chartEl && state.ui.activeTab === 'panoramica') {
-    requestAnimationFrame(() => renderNetWorthHistoryChart(chartEl, pts, isCouple ? '100' : '50', state.ui.privacyMode));
+    requestAnimationFrame(() => renderNetWorthHistoryChart(chartEl, pts, '50', state.ui.privacyMode));
+  }
+  renderSalaryBudgetCard();
+}
+
+function renderSalaryBudgetCard() {
+  const dash = state.dashboard;
+  const card = document.getElementById('salaryBudgetCard');
+  if (!dash || !card) return;
+
+  if (isCoupleMode()) {
+    card.style.display = 'none';
+    return;
+  }
+  card.style.display = 'block';
+
+  const v12 = dash.views && dash.views['50'] && dash.views['50']['12m'];
+  const salary = round2((v12 && v12.kpis && v12.kpis.baseMonthlySalary) || 0);
+  const fe = (dash.fixedExpenses && (dash.fixedExpenses[activeViewKey()] || dash.fixedExpenses['50'])) || { totalMonthly: 0 };
+  const fixedMonthly = round2(fe.totalMonthly || 0);
+  const budget = getActiveBudgetObj();
+  const fc = budget && budget.forecast;
+  const variableSpent = round2(fc ? (fc.variableSpentThisMonth || 0) : Math.max(0, ((budget && budget.totalSpent) || 0) - fixedMonthly));
+
+  const committed = round2(fixedMonthly + variableSpent);
+  const remaining = round2(Math.max(0, salary - committed));
+  const overAmount = round2(Math.max(0, committed - salary));
+
+  const pill = document.getElementById('salaryBudgetRemPill');
+  if (pill) {
+    if (salary > 0) {
+      pill.style.display = 'inline-flex';
+      pill.className = `nw-delta-pill ${overAmount > 0 ? 'neg' : 'pos'}`;
+      pill.textContent = state.ui.privacyMode
+        ? '•••• €'
+        : (overAmount > 0 ? `-${formatEur(overAmount)}` : `Restano ${formatEur(remaining, { compact: true })}`);
+    } else {
+      pill.style.display = 'none';
+    }
+  }
+
+  const sumEl = document.getElementById('salaryBudgetSummary');
+  if (sumEl) {
+    sumEl.innerHTML = `
+      <div class="mini-stat">
+        <div class="mini-stat-label">Stipendio base</div>
+        <div class="mini-stat-val" style="color:var(--bbva);">${moneySpan(salary)}</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">Fisse + Variabili mese</div>
+        <div class="mini-stat-val">${moneySpan(committed)}</div>
+        <div class="kpi-note">Fisse ${moneySpan(fixedMonthly, { compact: true })} · Var. ${moneySpan(variableSpent, { compact: true })}</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">${overAmount > 0 ? 'Oltre stipendio' : 'Ti restano'}</div>
+        <div class="mini-stat-val" style="color:${overAmount > 0 ? 'var(--danger)' : 'var(--contanti)'};">${overAmount > 0 ? moneySpan(-overAmount) : moneySpan(remaining)}</div>
+      </div>
+    `;
+  }
+
+  const chartEl = document.getElementById('salaryBudgetChartEl');
+  if (chartEl && state.ui.activeTab === 'panoramica') {
+    requestAnimationFrame(() => renderSalaryBudgetChart(chartEl, {
+      salary,
+      fixedMonthly,
+      variableSpent,
+      remaining,
+      overAmount,
+    }, state.ui.privacyMode));
   }
 }
 
 function renderCoupleBalanceCard() {
   const dash = state.dashboard;
-  const view = currentView();
-  const boxEl = document.getElementById('coupleBalanceContent');
-  const subEl = document.getElementById('coupleBalanceSub');
-  const compactEl = document.getElementById('coupleCompactSummary');
-  if (!dash || !view || !boxEl) return;
+  const boxEl = document.getElementById('kpiCoupleBalanceBox');
+  if (!dash || !boxEl) return;
+
+  if (!isCoupleMode()) {
+    boxEl.style.display = 'none';
+    boxEl.innerHTML = '';
+    return;
+  }
+  boxEl.style.display = 'flex';
 
   const cb = dash.currentMonthCoupleBalance || {
     month: String(dash.meta.lastDate || todayIso()).slice(0, 7),
     nextMonth: addMonthsIso(`${String(dash.meta.lastDate || todayIso()).slice(0, 7)}-01`, 1).slice(0, 7),
-    startDate: `${String(dash.meta.lastDate || todayIso()).slice(0, 7)}-01`,
-    endDate: dash.meta.lastDate || todayIso(),
     userTotal: 0,
     partnerTotal: 0,
     combinedTotal: 0,
@@ -2806,109 +3063,82 @@ function renderCoupleBalanceCard() {
     partnerSharePct: 50,
     diff: 0,
     equalizeDirect: 0,
-    userCount: 0,
-    partnerCount: 0,
-    otherCardIn: 0,
-    source: 'revolut',
     transfers: [],
     deferredToNextCount: 0,
     deferredToNextTotal: 0,
   };
+  const cy = dash.currentYearCoupleBalance || {
+    year: String(dash.meta.latestYear || new Date().getFullYear()),
+    userTotal: 0,
+    partnerTotal: 0,
+    combinedTotal: 0,
+    diff: 0,
+    equalizeDirect: 0,
+  };
 
-  if (subEl) {
-    const mLbl = cb.month ? `${cb.month.slice(5, 7)}/${cb.month.slice(0, 4)}` : '';
-    const defNote = cb.deferredToNextCount > 0
-      ? ` · ${cb.deferredToNextCount} anticipo (${formatEur(cb.deferredToNextTotal)}) spostato al mese succ.`
-      : '';
-    subEl.textContent = `Mese ${mLbl} (fino al ${formatDateIT(cb.endDate)})${defNote}`;
-  }
+  const mLbl = cb.month ? `${cb.month.slice(5, 7)}/${cb.month.slice(0, 4)}` : '';
+  const monthEqTxt = Math.abs(cb.diff) <= 0.5
+    ? 'In equilibrio 50/50 ✓'
+    : `${cb.diff > 0 ? 'Tu' : 'Partner'} +${moneySpan(Math.abs(cb.diff), { compact: true })} · Conguaglio <strong>${moneySpan(cb.equalizeDirect, { compact: true })}</strong>`;
+  const yearEqTxt = Math.abs(cy.diff) <= 0.5
+    ? 'In equilibrio 50/50 ✓'
+    : `${cy.diff > 0 ? 'Tu' : 'Partner'} +${moneySpan(Math.abs(cy.diff), { compact: true })} · Conguaglio <strong>${moneySpan(cy.equalizeDirect, { compact: true })}</strong>`;
 
   const transfers = Array.isArray(cb.transfers) ? cb.transfers : [];
-
-  if (cb.combinedTotal <= 0 && transfers.length === 0) {
-    if (compactEl) compactEl.textContent = 'Nessun versamento';
-    boxEl.innerHTML = '<div class="empty-state">Nessun versamento rilevato sul conto cointestato nel mese in corso.</div>';
-    return;
-  }
-
-  if (compactEl) {
-    if (cb.combinedTotal <= 0) {
-      compactEl.textContent = 'Versamenti spostati al mese succ.';
-    } else if (Math.abs(cb.diff) <= 0.5) {
-      compactEl.textContent = 'In equilibrio 50/50';
-    } else {
-      const who = cb.diff > 0 ? 'Tu' : 'Partner';
-      compactEl.innerHTML = `${who} +${moneySpan(Math.abs(cb.diff), { compact: true })} · Conguaglio ${moneySpan(cb.equalizeDirect, { compact: true })}`;
-    }
-  }
-
-  let balanceMsg = 'Versamenti del mese in equilibrio (50/50).';
-  if (cb.diff > 0.5) {
-    balanceMsg = `Hai versato ${moneySpan(cb.diff)} in più questo mese · conguaglio diretto per pareggiare: <strong>${moneySpan(cb.equalizeDirect)}</strong>`;
-  } else if (cb.diff < -0.5) {
-    balanceMsg = `La partner ha versato ${moneySpan(Math.abs(cb.diff))} in più questo mese · conguaglio diretto per pareggiare: <strong>${moneySpan(cb.equalizeDirect)}</strong>`;
-  }
-  const otherHtml = cb.otherCardIn > 0
-    ? `<div class="helper-text" style="margin-top:6px;">Altre carte non riconosciute (da verificare in Impostazioni → Sync): <strong>${moneySpan(cb.otherCardIn)}</strong></div>`
-    : '';
-
   const nextLbl = cb.nextMonth ? `${cb.nextMonth.slice(5, 7)}/${cb.nextMonth.slice(0, 4)}` : 'mese succ.';
-  const transfersHtml = transfers.length > 0
+  const transfersDetails = transfers.length > 0
     ? `
-      <div class="couple-transfers-box">
-        <div class="helper-text" style="margin-bottom:6px;">Versamenti del mese · segna gli anticipi di fine mese (es. per ${escapeHtml(nextLbl)}) per escluderli da questo mese:</div>
-        <div class="tx-list">
-          ${transfers.map((tr) => `
-            <div class="couple-transfer-row${tr.isDeferred ? ' deferred' : ''}">
-              <div class="tx-main">
-                <div style="font-weight:600;color:var(--text);">
-                  ${tr.who === 'partner' ? 'Partner' : 'Tu'} · ${moneySpan(tr.amount)}
-                  ${tr.isDeferred ? `<span class="badge ai" style="margin-left:4px;">Anticipo ${escapeHtml(tr.effectiveMonth)}</span>` : ''}
+      <details class="settings-details" style="margin-top:4px;">
+        <summary>Gestisci anticipi del mese (${transfers.length})</summary>
+        <div class="settings-details-body">
+          <div class="tx-list">
+            ${transfers.map((tr) => `
+              <div class="couple-transfer-row${tr.isDeferred ? ' deferred' : ''}">
+                <div class="tx-main">
+                  <div style="font-weight:600;color:var(--text);">
+                    ${tr.who === 'partner' ? 'Partner' : 'Tu'} · ${moneySpan(tr.amount)}
+                    ${tr.isDeferred ? `<span class="badge ai" style="margin-left:4px;">Anticipo ${escapeHtml(tr.effectiveMonth)}</span>` : ''}
+                  </div>
+                  <div class="tx-meta"><span class="mono">${escapeHtml(formatDateIT(tr.date))}</span><span>${escapeHtml(tr.desc)}</span></div>
                 </div>
-                <div class="tx-meta">
-                  <span class="mono">${escapeHtml(formatDateIT(tr.date))}</span>
-                  <span>${escapeHtml(tr.desc)}</span>
-                </div>
+                <button class="btn btn-secondary btn-sm" type="button" data-defer-couple-tx="${escapeHtml(tr.id)}" data-defer-next="${tr.isDeferred ? '' : escapeHtml(cb.nextMonth || '')}">
+                  ${tr.isDeferred ? '← Riporta qui' : `Anticipo ${escapeHtml(nextLbl)} →`}
+                </button>
               </div>
-              <button class="btn btn-secondary btn-sm" type="button" data-defer-couple-tx="${escapeHtml(tr.id)}" data-defer-next="${tr.isDeferred ? '' : escapeHtml(cb.nextMonth || '')}">
-                ${tr.isDeferred ? '← Riporta qui' : `Anticipo ${escapeHtml(nextLbl)} →`}
-              </button>
-            </div>
-          `).join('')}
+            `).join('')}
+          </div>
         </div>
-      </div>
+      </details>
     `
     : '';
 
   boxEl.innerHTML = `
-    <div class="couple-bar" aria-label="Ripartizione versamenti coppia mese corrente">
-      <div class="couple-bar-seg user" style="width:${Math.min(100, Math.max(0, cb.userSharePct))}%;"></div>
-      <div class="couple-bar-seg partner" style="width:${Math.min(100, Math.max(0, cb.partnerSharePct))}%;"></div>
-    </div>
-    <div class="couple-bar-labels">
-      <span><span class="dot" style="background:var(--bbva);"></span>Tu: <strong class="mono">${escapeHtml(formatPct(cb.userSharePct, { decimals: 1 }))}</strong></span>
-      <span><span class="dot" style="background:var(--revolut);"></span>Partner: <strong class="mono">${escapeHtml(formatPct(cb.partnerSharePct, { decimals: 1 }))}</strong></span>
-    </div>
-    <div class="flows-summary-grid">
-      <div class="mini-stat">
-        <div class="mini-stat-label">Tu hai versato</div>
-        <div class="mini-stat-val" style="color:var(--bbva);">${moneySpan(cb.userTotal)}</div>
-        <div class="kpi-note">${escapeHtml(String(cb.userCount || 0))} versamenti</div>
+    <div class="kpi-couple-year-bar">
+      <div class="kpi-couple-row">
+        <strong>Bilancio Mese (${escapeHtml(mLbl)})</strong>
+        <span>${monthEqTxt}</span>
       </div>
-      <div class="mini-stat">
-        <div class="mini-stat-label">Partner ha versato</div>
-        <div class="mini-stat-val" style="color:var(--revolut);">${moneySpan(cb.partnerTotal)}</div>
-        <div class="kpi-note">${escapeHtml(String(cb.partnerCount || 0))} versamenti</div>
+      <div class="couple-bar" aria-label="Ripartizione versamenti mese">
+        <div class="couple-bar-seg user" style="width:${Math.min(100, Math.max(0, cb.userSharePct))}%;"></div>
+        <div class="couple-bar-seg partner" style="width:${Math.min(100, Math.max(0, cb.partnerSharePct))}%;"></div>
       </div>
-      <div class="mini-stat">
-        <div class="mini-stat-label">Totale mese</div>
-        <div class="mini-stat-val">${moneySpan(cb.combinedTotal)}</div>
-        <div class="kpi-note">Differenza: ${moneySpan(cb.diff, { signed: true })}</div>
+      <div class="kpi-couple-row" style="font-size:11px;color:var(--text-secondary);">
+        <span><span class="dot" style="background:var(--bbva);"></span>Tu: <strong class="mono">${moneySpan(cb.userTotal)}</strong></span>
+        <span><span class="dot" style="background:var(--revolut);"></span>Partner: <strong class="mono">${moneySpan(cb.partnerTotal)}</strong></span>
+        <span>Totale: <strong class="mono">${moneySpan(cb.combinedTotal)}</strong></span>
       </div>
     </div>
-    <div class="couple-diff-note">${balanceMsg}</div>
-    ${otherHtml}
-    ${transfersHtml}
+    <div class="kpi-couple-year-bar">
+      <div class="kpi-couple-row">
+        <strong>Cumulativo Versato ${escapeHtml(cy.year)}</strong>
+        <strong class="mono" style="color:var(--revolut);">${moneySpan(cy.combinedTotal)}</strong>
+      </div>
+      <div class="kpi-couple-row" style="font-size:11px;color:var(--text-secondary);">
+        <span>Tu: <strong class="mono">${moneySpan(cy.userTotal)}</strong> · Partner: <strong class="mono">${moneySpan(cy.partnerTotal)}</strong></span>
+        <span>${yearEqTxt}</span>
+      </div>
+    </div>
+    ${transfersDetails}
   `;
 }
 
@@ -3532,6 +3762,26 @@ function renderAnalisiKpisAndAlerts() {
     ? `Media: ${moneySpan(view.kpis.avgMonthlyExpenses, { compact: true })}/m · Solo fisse: <strong>${escapeHtml(essRunway.toFixed(1).replace('.', ','))}m</strong>`
     : `Media: ${moneySpan(view.kpis.avgMonthlyExpenses)}/mese`;
 
+  const mSpan = Math.max(1, Number(view.monthsSpan) || 1);
+  const cbPeriod = view.coupleBalance || {};
+  const userAvgM = round2((Number(cbPeriod.userTotal) || 0) / mSpan);
+  const partnerAvgM = round2((Number(cbPeriod.partnerTotal) || 0) / mSpan);
+  const kpi4Html = isCouple
+    ? `
+      <div class="kpi-tile">
+        <div class="kpi-label">Versato medio / mese</div>
+        <div class="kpi-value" style="color:var(--revolut);">${moneySpan(view.kpis.avgMonthlyIncome)}</div>
+        <div class="kpi-note">Tu: ${moneySpan(userAvgM, { compact: true })}/m · Partner: ${moneySpan(partnerAvgM, { compact: true })}/m</div>
+      </div>
+    `
+    : `
+      <div class="kpi-tile">
+        <div class="kpi-label">Stipendio base · Extra ${escapeHtml(dash.meta.latestYear)}</div>
+        <div class="kpi-value" style="color:var(--bbva);">${moneySpan(view.kpis.baseMonthlySalary)}</div>
+        <div class="kpi-note">Extra anno: <strong style="color:var(--pac);">${moneySpan(view.kpis.extraAnnual)}</strong> (13ª/14ª ${moneySpan(view.kpis.extraAnnual13_14)})</div>
+      </div>
+    `;
+
   const kpiGrid = document.getElementById('kpiGrid');
   if (kpiGrid) {
     kpiGrid.innerHTML = `
@@ -3550,11 +3800,7 @@ function renderAnalisiKpisAndAlerts() {
         <div class="kpi-value" style="color:var(--revolut);">${escapeHtml(view.kpis.runwayMonths.toFixed(1).replace('.', ','))} mesi</div>
         <div class="kpi-note">${runwayNoteHtml}</div>
       </div>
-      <div class="kpi-tile">
-        <div class="kpi-label">Stipendio base · Extra ${escapeHtml(dash.meta.latestYear)}</div>
-        <div class="kpi-value" style="color:var(--bbva);">${moneySpan(view.kpis.baseMonthlySalary)}</div>
-        <div class="kpi-note">Extra anno: <strong style="color:var(--pac);">${moneySpan(view.kpis.extraAnnual)}</strong> (13ª/14ª ${moneySpan(view.kpis.extraAnnual13_14)})</div>
-      </div>
+      ${kpi4Html}
     `;
   }
 
@@ -4655,6 +4901,7 @@ function applyFreshDashboard(dash) {
   if (!dash) return;
   state.dashboard = dash;
   state.detailParamsKey = '';
+  state.allTxLoadedKey = '';
   markAllTabsDirty({ cash: true, review: true });
   if (state.settings.mode === 'live' && dash.meta && dash.meta.mode === 'live') {
     saveLiveDashboardCache(state.settings, dash);
@@ -6647,7 +6894,7 @@ function bindDelegatedEvents() {
   });
 
   // 9. Couple Balance Content (Optimistic defer toggle)
-  document.getElementById('coupleBalanceContent')?.addEventListener('click', async (e) => {
+  document.getElementById('kpiCoupleBalanceBox')?.addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-defer-couple-tx]');
     if (!btn || !state.dashboard) return;
     const dash = state.dashboard;
@@ -7181,6 +7428,49 @@ function bindDelegatedEvents() {
         showToast(err.message, 'error');
       }
     }
+  });
+
+  // 22. Tutti i movimenti (ricerca, filtri tipo/conto, paginazione, category picker)
+  const debouncedAllTxSearch = debounce((val) => {
+    state.allTxSearch = String(val || '').trim();
+    loadAllTxList({ resetPage: true });
+  }, 160);
+  document.getElementById('allTxSearchInput')?.addEventListener('input', (e) => {
+    debouncedAllTxSearch(e.target.value);
+  });
+  document.querySelectorAll('[data-alltx-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.alltxFilter || 'all';
+      if (state.allTxFilter === next) return;
+      state.allTxFilter = next;
+      loadAllTxList({ resetPage: true });
+    });
+  });
+  document.querySelectorAll('[data-alltx-account]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.alltxAccount || 'all';
+      if (state.allTxAccount === next) return;
+      state.allTxAccount = next;
+      loadAllTxList({ resetPage: true });
+    });
+  });
+  document.getElementById('allTxLoadMoreBtn')?.addEventListener('click', () => {
+    if (state.allTxLoading) return;
+    state.allTxPage += 1;
+    loadAllTxList({ resetPage: false });
+  });
+  document.getElementById('allTxList')?.addEventListener('click', (e) => {
+    const pickBtn = e.target.closest('[data-alltx-pick-cat]');
+    if (!pickBtn) return;
+    const idHash = pickBtn.dataset.alltxPickCat;
+    const tx = state.allTxItems.find((x) => x.ID_Hash === idHash);
+    if (!tx) return;
+    openCatPickerModal({
+      idHash,
+      currentCategory: tx.Categoria,
+      desc: tx.Descrizione,
+      source: 'review',
+    });
   });
 }
 

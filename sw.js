@@ -1,4 +1,4 @@
-const CACHE_NAME = 'finanze-pwa-v32';
+const CACHE_NAME = 'finanze-pwa-v33';
 const ECHARTS_URL = 'https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js';
 const STATIC_ASSETS = [
   './',

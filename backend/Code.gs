@@ -348,9 +348,9 @@ function recordTokenUsage(ss, source, usageMeta) {
   return current;
 }
 
-const DASH_CACHE_PREFIX = 'finanze_dash_v31_';
-const DET_CACHE_PREFIX = 'finanze_det_v31_';
-const DASH_REV_KEY = 'finanze_dash_rev_v31';
+const DASH_CACHE_PREFIX = 'finanze_dash_v32_';
+const DET_CACHE_PREFIX = 'finanze_det_v32_';
+const DASH_REV_KEY = 'finanze_dash_rev_v32';
 const DASH_CACHE_CHUNK_SIZE = 85000;
 const DASH_CACHE_TTL_SEC = 1800;
 
@@ -3374,12 +3374,29 @@ function handleGetTransactions(payload) {
     txs = txs.filter((t) => t.Flag_Verifica === 'Verifica');
   } else if (filter === 'cash') {
     txs = txs.filter((t) => t.Conto === 'Contanti');
+  } else if (filter === 'out') {
+    txs = txs.filter((t) => t.Tipo === 'Uscita');
+  } else if (filter === 'in') {
+    txs = txs.filter((t) =>
+      t.Tipo === 'Entrata' ||
+      t.Tipo === 'Entrata_Partner' ||
+      t.Tipo === 'Entrata_Rimborso' ||
+      t.Tipo === 'Entrata_AltraCarta'
+    );
+  } else if (filter === 'transfers') {
+    txs = txs.filter((t) =>
+      t.Tipo === 'Giroconto' ||
+      t.Tipo === 'Giroconto_In' ||
+      t.Tipo === 'Versamento_PAC'
+    );
   }
   if (search) {
     txs = txs.filter((t) =>
       normalizeDesc(t.Descrizione).indexOf(search) !== -1 ||
       normalizeDesc(t.Dettaglio_Raw).indexOf(search) !== -1 ||
-      normalizeDesc(t.Categoria).indexOf(search) !== -1
+      normalizeDesc(t.Categoria).indexOf(search) !== -1 ||
+      normalizeDesc(t.Conto).indexOf(search) !== -1 ||
+      String(t.Data || '').indexOf(search) !== -1
     );
   }
 
@@ -7737,6 +7754,51 @@ function computeCurrentMonthCoupleBalance(sortedAll, lastDate, configMap) {
   };
 }
 
+function computeCurrentYearCoupleBalance(sortedAll, lastDate, configMap) {
+  const refDate = String(lastDate || todayIso()).slice(0, 10);
+  const yr = refDate.slice(0, 4);
+  const overrides = parseJsonObjectConfig(configMap && configMap.couple_transfer_month_overrides);
+
+  let userRevolutIn = 0;
+  let userCount = 0;
+  let partnerRevolutIn = 0;
+  let partnerCount = 0;
+  let flowToRevolut = 0;
+
+  (sortedAll || []).forEach((t) => {
+    const rawYm = String(t.Data || '').slice(0, 7);
+    const effYm = overrides[t.ID_Hash] || rawYm;
+    if (String(effYm).slice(0, 4) !== yr) return;
+    if (t.Tipo === 'Giroconto' && (t.Conto === 'BBVA' || t.Conto === 'Webank') && t.Conto_Destinazione === 'Revolut') {
+      flowToRevolut = round2(flowToRevolut + Math.abs(t.Importo_Netto));
+    } else if (t.Tipo === 'Giroconto_In' && t.Conto === 'Revolut' && t.Importo_Netto > 0) {
+      userRevolutIn = round2(userRevolutIn + Math.abs(t.Importo_Netto));
+      userCount++;
+    } else if (t.Tipo === 'Entrata_Partner' && t.Importo_Netto > 0) {
+      partnerRevolutIn = round2(partnerRevolutIn + Math.abs(t.Importo_Netto));
+      partnerCount++;
+    }
+  });
+
+  const userTotal = userRevolutIn > 0 ? userRevolutIn : flowToRevolut;
+  const partnerTotal = partnerRevolutIn;
+  const combinedTotal = round2(userTotal + partnerTotal);
+  const diff = round2(userTotal - partnerTotal);
+
+  return {
+    year: yr,
+    userTotal: userTotal,
+    partnerTotal: partnerTotal,
+    combinedTotal: combinedTotal,
+    userCount: userCount,
+    partnerCount: partnerCount,
+    userSharePct: combinedTotal > 0 ? round2((userTotal / combinedTotal) * 100) : 50,
+    partnerSharePct: combinedTotal > 0 ? round2((partnerTotal / combinedTotal) * 100) : 50,
+    diff: diff,
+    equalizeDirect: round2(Math.abs(diff) / 2),
+  };
+}
+
 function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rules, lastSyncStats, customWeights) {
   const rawCustomWeights = customWeights ? normalizeAccountWeights(customWeights, '50') : null;
   const hasCustomWeights = Boolean(
@@ -8528,6 +8590,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
   const assetAllocation = computeAssetAllocation(silosBase, views['50']['12m'].kpis.avgMonthlyExpenses, configMap);
 
   const currentMonthCoupleBalance = computeCurrentMonthCoupleBalance(sortedAll, lastDate, configMap);
+  const currentYearCoupleBalance = computeCurrentYearCoupleBalance(sortedAll, lastDate, configMap);
   const netWorthHistory = computeNetWorthHistory(
     sortedAll,
     pacCanonical.canonicalEvents,
@@ -8627,6 +8690,7 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     yoyComparison: yoyComparison,
     assetAllocation: assetAllocation,
     currentMonthCoupleBalance: currentMonthCoupleBalance,
+    currentYearCoupleBalance: currentYearCoupleBalance,
     netWorthHistory: netWorthHistory,
     refundMatching: {
       pending: refundMatching.pending,

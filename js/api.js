@@ -743,11 +743,28 @@ export async function fetchTransactions(settings, { filter = 'pending', account 
       list = list.filter((t) => t.Fonte_Categoria === 'AI');
     } else if (filter === 'cash') {
       list = list.filter((t) => t.Conto === 'Contanti');
+    } else if (filter === 'out') {
+      list = list.filter((t) => t.Tipo === 'Uscita');
+    } else if (filter === 'in') {
+      list = list.filter((t) =>
+        t.Tipo === 'Entrata' ||
+        t.Tipo === 'Entrata_Partner' ||
+        t.Tipo === 'Entrata_Rimborso' ||
+        t.Tipo === 'Entrata_AltraCarta'
+      );
+    } else if (filter === 'transfers') {
+      list = list.filter((t) =>
+        t.Tipo === 'Giroconto' ||
+        t.Tipo === 'Giroconto_In' ||
+        t.Tipo === 'Versamento_PAC'
+      );
     }
     if (q) {
       list = list.filter((t) =>
         String(t.Descrizione || '').toLowerCase().includes(q) ||
-        String(t.Categoria || '').toLowerCase().includes(q)
+        String(t.Categoria || '').toLowerCase().includes(q) ||
+        String(t.Conto || '').toLowerCase().includes(q) ||
+        String(t.Data || '').toLowerCase().includes(q)
       );
     }
     list.sort((a, b) => {

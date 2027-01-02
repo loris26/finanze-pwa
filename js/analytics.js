@@ -692,6 +692,51 @@ export function computeCurrentMonthCoupleBalance(sortedAll, lastDate, configMap 
   };
 }
 
+export function computeCurrentYearCoupleBalance(sortedAll, lastDate, configMap = null) {
+  const refDate = String(lastDate || todayIso()).slice(0, 10);
+  const yr = refDate.slice(0, 4);
+  const overrides = parseJsonObjectConfig(configMap && configMap.couple_transfer_month_overrides);
+
+  let userRevolutIn = 0;
+  let userCount = 0;
+  let partnerRevolutIn = 0;
+  let partnerCount = 0;
+  let flowToRevolut = 0;
+
+  (sortedAll || []).forEach((t) => {
+    const rawYm = String(t.Data || '').slice(0, 7);
+    const effYm = overrides[t.ID_Hash] || rawYm;
+    if (String(effYm).slice(0, 4) !== yr) return;
+    if (t.Tipo === 'Giroconto' && (t.Conto === 'BBVA' || t.Conto === 'Webank') && t.Conto_Destinazione === 'Revolut') {
+      flowToRevolut = round2(flowToRevolut + Math.abs(t.Importo_Netto));
+    } else if (t.Tipo === 'Giroconto_In' && t.Conto === 'Revolut' && t.Importo_Netto > 0) {
+      userRevolutIn = round2(userRevolutIn + Math.abs(t.Importo_Netto));
+      userCount++;
+    } else if (t.Tipo === 'Entrata_Partner' && t.Importo_Netto > 0) {
+      partnerRevolutIn = round2(partnerRevolutIn + Math.abs(t.Importo_Netto));
+      partnerCount++;
+    }
+  });
+
+  const userTotal = userRevolutIn > 0 ? userRevolutIn : flowToRevolut;
+  const partnerTotal = partnerRevolutIn;
+  const combinedTotal = round2(userTotal + partnerTotal);
+  const diff = round2(userTotal - partnerTotal);
+
+  return {
+    year: yr,
+    userTotal,
+    partnerTotal,
+    combinedTotal,
+    userCount,
+    partnerCount,
+    userSharePct: combinedTotal > 0 ? round2((userTotal / combinedTotal) * 100) : 50,
+    partnerSharePct: combinedTotal > 0 ? round2((partnerTotal / combinedTotal) * 100) : 50,
+    diff,
+    equalizeDirect: round2(Math.abs(diff) / 2),
+  };
+}
+
 function parseJsonArrayConfig(raw) {
   try {
     const arr = JSON.parse(String(raw || '[]'));
@@ -2741,6 +2786,7 @@ export function computeDashboardFromState(state, mode = 'demo', options = {}) {
   const assetAllocation = computeAssetAllocation(silosBase, views['50']['12m'].kpis.avgMonthlyExpenses, configMap);
 
   const currentMonthCoupleBalance = computeCurrentMonthCoupleBalance(sortedAll, lastDate, configMap);
+  const currentYearCoupleBalance = computeCurrentYearCoupleBalance(sortedAll, lastDate, configMap);
   const netWorthHistory = computeNetWorthHistory(
     sortedAll,
     pacCanonical.canonicalEvents,
@@ -2905,6 +2951,7 @@ export function computeDashboardFromState(state, mode = 'demo', options = {}) {
     yoyComparison,
     assetAllocation,
     currentMonthCoupleBalance,
+    currentYearCoupleBalance,
     refundMatching: {
       pending: refundMatching.pending,
       verified: refundMatching.verified,
