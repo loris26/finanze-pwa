@@ -1115,6 +1115,8 @@ export async function saveConfigValues(settings, payload) {
       'pac_rendimento_attuale_pct',
       'pac_rendimento_atteso_pct',
       'fondo_emergenza_mesi',
+      'fondo_emergenza_target_eur',
+      'fondo_emergenza_data_obiettivo',
     ].forEach((k) => {
       if (Object.prototype.hasOwnProperty.call(payload, k)) {
         state.config[k] = payload[k] === '' ? '' : String(payload[k]);

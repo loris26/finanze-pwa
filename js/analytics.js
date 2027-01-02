@@ -1324,7 +1324,11 @@ function computeAssetAllocation(silosBase, avgMonthlyExp, configMap) {
   const rawTargetM = Number(configMap && configMap.fondo_emergenza_mesi);
   const emergencyTargetMonths = (Number.isFinite(rawTargetM) && rawTargetM >= 1 && rawTargetM <= 24) ? Math.round(rawTargetM) : 6;
   const monthlyExp = round2(Math.max(0, Number(avgMonthlyExp) || 0));
-  const emergencyTargetEur = round2(monthlyExp * emergencyTargetMonths);
+  const customTargetEur = round2(Number(configMap && configMap.fondo_emergenza_target_eur) || 0);
+  const emergencyTargetIsCustom = customTargetEur > 0;
+  const emergencyTargetEur = emergencyTargetIsCustom ? customTargetEur : round2(monthlyExp * emergencyTargetMonths);
+  const rawTargetDate = String((configMap && configMap.fondo_emergenza_data_obiettivo) || '');
+  const emergencyTargetDate = /^\d{4}-\d{2}-\d{2}$/.test(rawTargetDate) ? rawTargetDate : '';
   const emergencyCoverageMonths = monthlyExp > 0 ? round2(emergencyBalance / monthlyExp) : 0;
   const emergencyProgressPct = emergencyTargetEur > 0 ? round2(Math.min(100, (emergencyBalance / emergencyTargetEur) * 100)) : 0;
   const emergencyGapEur = round2(Math.max(0, emergencyTargetEur - emergencyBalance));
@@ -1346,6 +1350,9 @@ function computeAssetAllocation(silosBase, avgMonthlyExp, configMap) {
     investmentsPct,
     emergencyTargetMonths,
     emergencyTargetEur,
+    emergencyTargetIsCustom,
+    emergencyTargetDate,
+    monthlyExpenses: monthlyExp,
     emergencyCoverageMonths,
     emergencyProgressPct,
     emergencyGapEur,

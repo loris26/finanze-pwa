@@ -1330,9 +1330,6 @@ function renderAssetAllocationCard() {
   if (gridWrap) gridWrap.classList.remove('couple-only');
 
   const aa = dash.assetAllocation;
-  document.querySelectorAll('#efTargetGroup [data-ef-months]').forEach((b) => {
-    b.classList.toggle('active', Number(b.dataset.efMonths) === aa.emergencyTargetMonths);
-  });
 
   const pieEl = document.getElementById('assetAllocPieChartEl');
   if (pieEl && state.ui.activeTab === 'panoramica') {
@@ -1367,10 +1364,11 @@ function renderAssetAllocationCard() {
   if (noteEl) {
     let actionLine = '';
     if (aa.emergencyGapEur > 0) {
-      if (aa.suggestedToEmergencyEur >= 50) {
-        actionLine = `Puoi spostare ~<strong>${moneySpan(aa.suggestedToEmergencyEur, { compact: true })}</strong> da Webank a BBVA (mancano ${moneySpan(aa.emergencyGapEur, { compact: true })} al target ${aa.emergencyTargetMonths}M).`;
+      const plan = efMonthlyPlan(aa, aa.emergencyTargetEur, aa.emergencyTargetDate);
+      if (plan.monthly > 0) {
+        actionLine = `Obiettivo ${moneySpan(aa.emergencyTargetEur, { compact: true })} entro ${escapeHtml(formatDateIT(aa.emergencyTargetDate))}: versa <strong>${moneySpan(plan.monthly, { compact: true })}/mese</strong> su BBVA (mancano ${moneySpan(aa.emergencyGapEur, { compact: true })}).`;
       } else {
-        actionLine = `Mancano <strong>${moneySpan(aa.emergencyGapEur, { compact: true })}</strong> su BBVA per il target ${aa.emergencyTargetMonths}M.`;
+        actionLine = `Mancano <strong>${moneySpan(aa.emergencyGapEur, { compact: true })}</strong> al fondo emergenza. <a href="#" data-silo-action="ef-goal">Imposta una data</a> per la quota mensile.`;
       }
     } else if (aa.cashDragEur >= 100) {
       actionLine = `Fondo Emergenza ✓ · <strong>Cash Drag ${moneySpan(aa.cashDragEur, { compact: true })}</strong> valutabile per Conto Titoli.`;
@@ -1570,7 +1568,7 @@ function renderSilosHeroAndGrid() {
       const scaleY = (heightPct / 100).toFixed(3);
       const topPctLabel = isDisabled
         ? '0%'
-        : (isBbvaEf ? `${aa.emergencyCoverageMonths.toFixed(1).replace('.', ',')}/${aa.emergencyTargetMonths}m` : formatPct(pct, { decimals: 0 }));
+        : (isBbvaEf ? `${Math.round(aa.emergencyProgressPct)}%` : formatPct(pct, { decimals: 0 }));
       const isPac = k === 'pac';
       const sub = isDisabled
         ? 'Escluso (0%)'
@@ -1579,7 +1577,7 @@ function renderSilosHeroAndGrid() {
           : (isPac ? (pacUsingRet ? 'Con rend.' : 'Solo versato') : meta.sublabel));
       const efNote = isBbvaEf
         ? (aa.emergencyGapEur > 0
-          ? `<div class="silo-ef-note">−${moneySpan(aa.emergencyGapEur, { compact: true })} al target</div>`
+          ? `<div class="silo-ef-note">Rimanente ${moneySpan(aa.emergencyGapEur, { compact: true })} · Tocca per obiettivo</div>`
           : '<div class="silo-ef-note" style="color:var(--contanti);">Target ✓</div>')
         : '';
       const retBadge = (!isDisabled && isPac && pacUsingRet)
@@ -1599,7 +1597,9 @@ function renderSilosHeroAndGrid() {
       ].filter(Boolean).join(' ');
       const pacAttrs = (isPac && !isDisabled)
         ? ' data-silo-action="pac-return" role="button" tabindex="0" title="Tocca per rendimento · Tieni premuto per escludere"'
-        : ` title="${isCouple ? (isDisabled ? 'Escluso in Modalità Coppia' : 'Attivo al 100% in Modalità Coppia') : (isBbvaEf ? `Fondo Emergenza: ${aa.emergencyCoverageMonths.toFixed(1)}/${aa.emergencyTargetMonths} mesi (target ${formatEur(aa.emergencyTargetEur)})` : 'Tieni premuto per escludere o cambiare quota')}"`;
+        : (isBbvaEf && !isCouple)
+        ? ' data-silo-action="ef-goal" role="button" tabindex="0" title="Tocca per impostare l\'obiettivo Fondo Emergenza · Tieni premuto per escludere"'
+        : ` title="${isCouple ? (isDisabled ? 'Escluso in Modalità Coppia' : 'Attivo al 100% in Modalità Coppia') : (isBbvaEf ? `Fondo Emergenza: ${formatEur(aa.emergencyBalance)} su ${formatEur(aa.emergencyTargetEur)}` : 'Tieni premuto per escludere o cambiare quota')}"`;
 
       return `
         <div class="${colClasses}" data-silo-key="${escapeHtml(accName)}"${pacAttrs}>
@@ -5077,6 +5077,50 @@ function updatePacModalPreview() {
   }
 }
 
+function efMonthsUntil(dateIso) {
+  if (!dateIso) return 0;
+  const days = (new Date(`${dateIso}T12:00:00`).getTime() - new Date(`${todayIso()}T12:00:00`).getTime()) / 86400000;
+  if (!Number.isFinite(days) || days <= 0) return 0;
+  return Math.max(1, Math.ceil(days / 30.4375));
+}
+
+function efMonthlyPlan(aa, targetEur, dateIso) {
+  const gap = round2(Math.max(0, targetEur - aa.emergencyBalance));
+  const months = efMonthsUntil(dateIso);
+  return { gap, months, monthly: (gap > 0 && months > 0) ? round2(gap / months) : 0 };
+}
+
+function updateEfGoalPreview() {
+  const aa = state.dashboard && state.dashboard.assetAllocation;
+  if (!aa) return;
+  const raw = parseFloat(document.getElementById('efModalTarget')?.value);
+  const tgt = Number.isFinite(raw) && raw > 0 ? raw : aa.emergencyTargetEur;
+  const date = document.getElementById('efModalDate')?.value || '';
+  const plan = efMonthlyPlan(aa, tgt, date);
+  document.getElementById('efModalSaved').textContent = formatEur(aa.emergencyBalance);
+  document.getElementById('efModalGap').textContent = formatEur(plan.gap);
+  document.getElementById('efModalMonthly').textContent = plan.gap <= 0 ? 'Raggiunto ✓' : (plan.months > 0 ? `${formatEur(plan.monthly)}/mese` : '—');
+  const hint = document.getElementById('efModalHint');
+  if (hint) {
+    hint.textContent = plan.gap <= 0
+      ? 'Obiettivo già raggiunto.'
+      : (plan.months > 0 ? `${plan.months} mesi alla data scelta.` : 'Scegli una data futura per ottenere la quota mensile suggerita.');
+  }
+}
+
+function openEfGoalModal() {
+  const aa = state.dashboard && state.dashboard.assetAllocation;
+  if (!aa) return;
+  document.getElementById('efModalTarget').value = String(Math.round(aa.emergencyTargetEur || 0));
+  document.getElementById('efModalDate').value = aa.emergencyTargetDate || '';
+  updateEfGoalPreview();
+  document.getElementById('efGoalModal')?.classList.add('open');
+}
+
+function closeEfGoalModal() {
+  document.getElementById('efGoalModal')?.classList.remove('open');
+}
+
 function openPacReturnModal() {
   const dash = state.dashboard;
   if (!dash) return;
@@ -6684,24 +6728,46 @@ function bindEvents() {
     debouncedDetailSearch(e.target.value);
   });
 
-  // Target mesi Fondo Emergenza (BBVA)
-  document.querySelectorAll('#efTargetGroup [data-ef-months]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const m = Number(btn.dataset.efMonths);
-      if (!Number.isFinite(m) || m < 1 || m > 24) return;
-      if (state.dashboard && state.dashboard.assetAllocation && state.dashboard.assetAllocation.emergencyTargetMonths === m) return;
-      document.querySelectorAll('#efTargetGroup [data-ef-months]').forEach((b) => b.classList.toggle('active', b === btn));
-      try {
-        const res = await saveConfigValues(state.settings, { fondo_emergenza_mesi: m });
-        applyFreshDashboard(res.dashboard);
-        renderAssetAllocationCard();
-        showToast(`Target Fondo Emergenza impostato a ${m} mesi.`, 'success');
-      } catch (err) {
-        renderAssetAllocationCard();
-        showToast(err.message, 'error');
-      }
-    });
+  // Obiettivo Fondo Emergenza (BBVA)
+  document.getElementById('efGoalBtn')?.addEventListener('click', openEfGoalModal);
+  document.getElementById('assetAllocActionNote')?.addEventListener('click', (e) => {
+    if (e.target.closest('[data-silo-action="ef-goal"]')) { e.preventDefault(); openEfGoalModal(); }
   });
+  document.getElementById('closeEfGoalBtn')?.addEventListener('click', closeEfGoalModal);
+  document.getElementById('efGoalModal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'efGoalModal') closeEfGoalModal();
+  });
+  document.getElementById('efModalTarget')?.addEventListener('input', updateEfGoalPreview);
+  document.getElementById('efModalDate')?.addEventListener('input', updateEfGoalPreview);
+  document.getElementById('efMonthsPresets')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-ef-preset]');
+    const aa = state.dashboard && state.dashboard.assetAllocation;
+    if (!b || !aa) return;
+    document.getElementById('efModalTarget').value = String(Math.round((aa.monthlyExpenses || 0) * Number(b.dataset.efPreset)));
+    updateEfGoalPreview();
+  });
+  const saveEfGoal = async (reset) => {
+    const btn = document.getElementById(reset ? 'resetEfGoalBtn' : 'saveEfGoalBtn');
+    const tgt = reset ? '' : String(Math.max(0, round2(parseFloat(document.getElementById('efModalTarget').value) || 0)));
+    const date = reset ? '' : (document.getElementById('efModalDate').value || '');
+    btn.disabled = true;
+    try {
+      const res = await saveConfigValues(state.settings, {
+        fondo_emergenza_target_eur: tgt === '0' ? '' : tgt,
+        fondo_emergenza_data_obiettivo: date,
+      });
+      applyFreshDashboard(res.dashboard);
+      renderAll({ skipDetail: true });
+      closeEfGoalModal();
+      showToast(reset ? 'Obiettivo Fondo Emergenza in automatico.' : 'Obiettivo Fondo Emergenza salvato.', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  document.getElementById('saveEfGoalBtn')?.addEventListener('click', () => saveEfGoal(false));
+  document.getElementById('resetEfGoalBtn')?.addEventListener('click', () => saveEfGoal(true));
 
   // Form aggiunta Spesa Fissa manuale
   const fixedForm = document.getElementById('fixedExpenseForm');
@@ -6869,11 +6935,16 @@ function bindDelegatedEvents() {
       return;
     }
     if (e.target.closest('[data-silo-action="pac-return"]')) openPacReturnModal();
+    if (e.target.closest('[data-silo-action="ef-goal"]')) { e.preventDefault(); openEfGoalModal(); }
   });
   silosGrid?.addEventListener('keydown', (e) => {
     if ((e.key === 'Enter' || e.key === ' ') && e.target.closest('[data-silo-action="pac-return"]')) {
       e.preventDefault();
       openPacReturnModal();
+    }
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.closest('[data-silo-action="ef-goal"]')) {
+      e.preventDefault();
+      openEfGoalModal();
     }
   });
 

@@ -348,9 +348,9 @@ function recordTokenUsage(ss, source, usageMeta) {
   return current;
 }
 
-const DASH_CACHE_PREFIX = 'finanze_dash_v32_';
-const DET_CACHE_PREFIX = 'finanze_det_v32_';
-const DASH_REV_KEY = 'finanze_dash_rev_v32';
+const DASH_CACHE_PREFIX = 'finanze_dash_v33_';
+const DET_CACHE_PREFIX = 'finanze_det_v33_';
+const DASH_REV_KEY = 'finanze_dash_rev_v33';
 const DASH_CACHE_CHUNK_SIZE = 85000;
 const DASH_CACHE_TTL_SEC = 1800;
 
@@ -5893,6 +5893,7 @@ function handleSaveConfig(payload) {
     'pac_rendimento_attuale_pct',
     'pac_rendimento_atteso_pct',
     'fondo_emergenza_mesi',
+    'fondo_emergenza_target_eur',
   ];
   const updates = {};
   allowed.forEach((k) => {
@@ -5901,6 +5902,10 @@ function handleSaveConfig(payload) {
       updates[k] = (v === '' || v === null || v === undefined) ? '' : String(round2(parseNumberEU(v)));
     }
   });
+  if (Object.prototype.hasOwnProperty.call(payload, 'fondo_emergenza_data_obiettivo')) {
+    const dv = String(payload.fondo_emergenza_data_obiettivo || '');
+    updates.fondo_emergenza_data_obiettivo = /^\d{4}-\d{2}-\d{2}$/.test(dv) ? dv : '';
+  }
   if (Object.prototype.hasOwnProperty.call(payload, 'pac_usa_rendimento_attuale')) {
     const bv = payload.pac_usa_rendimento_attuale;
     updates.pac_usa_rendimento_attuale = (bv === true || String(bv).toLowerCase() === 'true') ? 'true' : 'false';
@@ -6626,7 +6631,11 @@ function computeAssetAllocation(silosBase, avgMonthlyExp, configMap) {
   const rawTargetM = Number(configMap && configMap.fondo_emergenza_mesi);
   const emergencyTargetMonths = (Number.isFinite(rawTargetM) && rawTargetM >= 1 && rawTargetM <= 24) ? Math.round(rawTargetM) : 6;
   const monthlyExp = round2(Math.max(0, Number(avgMonthlyExp) || 0));
-  const emergencyTargetEur = round2(monthlyExp * emergencyTargetMonths);
+  const customTargetEur = round2(Number(configMap && configMap.fondo_emergenza_target_eur) || 0);
+  const emergencyTargetIsCustom = customTargetEur > 0;
+  const emergencyTargetEur = emergencyTargetIsCustom ? customTargetEur : round2(monthlyExp * emergencyTargetMonths);
+  const rawTargetDate = String((configMap && configMap.fondo_emergenza_data_obiettivo) || '');
+  const emergencyTargetDate = /^\d{4}-\d{2}-\d{2}$/.test(rawTargetDate) ? rawTargetDate : '';
   const emergencyCoverageMonths = monthlyExp > 0 ? round2(emergencyBalance / monthlyExp) : 0;
   const emergencyProgressPct = emergencyTargetEur > 0 ? round2(Math.min(100, (emergencyBalance / emergencyTargetEur) * 100)) : 0;
   const emergencyGapEur = round2(Math.max(0, emergencyTargetEur - emergencyBalance));
@@ -6648,6 +6657,9 @@ function computeAssetAllocation(silosBase, avgMonthlyExp, configMap) {
     investmentsPct: investmentsPct,
     emergencyTargetMonths: emergencyTargetMonths,
     emergencyTargetEur: emergencyTargetEur,
+    emergencyTargetIsCustom: emergencyTargetIsCustom,
+    emergencyTargetDate: emergencyTargetDate,
+    monthlyExpenses: monthlyExp,
     emergencyCoverageMonths: emergencyCoverageMonths,
     emergencyProgressPct: emergencyProgressPct,
     emergencyGapEur: emergencyGapEur,

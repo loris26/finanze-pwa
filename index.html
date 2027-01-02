@@ -198,12 +198,7 @@
             <div id="silosAssetAllocWrap" class="silos-alloc-panel">
               <div class="silos-alloc-head">
                 <span class="silos-alloc-title">Asset Allocation</span>
-                <div id="efTargetGroup" class="segmented compact" role="group" aria-label="Target fondo emergenza in mesi" title="Target mesi fondo emergenza BBVA">
-                  <button type="button" data-ef-months="3">3M</button>
-                  <button type="button" data-ef-months="6" class="active">6M</button>
-                  <button type="button" data-ef-months="9">9M</button>
-                  <button type="button" data-ef-months="12">12M</button>
-                </div>
+                <button id="efGoalBtn" type="button" class="btn btn-secondary btn-sm" title="Imposta obiettivo Fondo Emergenza">🎯 Obiettivo</button>
               </div>
               <div id="assetAllocPieChartEl" class="chart-box alloc-pie-chart" aria-label="Grafico a torta asset allocation"></div>
               <div id="assetAllocLegend" class="alloc-pie-legend"></div>
@@ -1095,6 +1090,39 @@
             </div>
           </div>
         </details>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modale Obiettivo Fondo Emergenza -->
+  <div id="efGoalModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="efGoalModalTitle">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="efGoalModalTitle" class="modal-title">Obiettivo Fondo Emergenza (BBVA)</h2>
+        <button id="closeEfGoalBtn" class="icon-btn" type="button" aria-label="Chiudi">✕</button>
+      </div>
+      <div class="pac-modal-summary">
+        <div><span class="helper-text">Versato</span><strong id="efModalSaved" class="mono money">—</strong></div>
+        <div><span class="helper-text">Rimanente</span><strong id="efModalGap" class="mono money">—</strong></div>
+        <div><span class="helper-text">Quota mensile suggerita</span><strong id="efModalMonthly" class="mono money">—</strong></div>
+      </div>
+      <div class="field">
+        <label for="efModalTarget">Importo obiettivo (€)</label>
+        <input id="efModalTarget" class="input mono" type="number" min="0" step="50" placeholder="es. 6000" />
+      </div>
+      <div class="btn-row" id="efMonthsPresets" style="flex-wrap:wrap;gap:6px;">
+        <button type="button" class="btn btn-secondary btn-sm" data-ef-preset="3">3 mesi di spese</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-ef-preset="6">6 mesi</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-ef-preset="12">12 mesi</button>
+      </div>
+      <div class="field">
+        <label for="efModalDate">Data in cui vuoi raggiungerlo</label>
+        <input id="efModalDate" class="input mono" type="date" />
+      </div>
+      <p id="efModalHint" class="helper-text" style="margin:0;"></p>
+      <div class="btn-row" style="margin-top:6px;">
+        <button id="saveEfGoalBtn" class="btn btn-primary" type="button" style="flex:1;">Salva</button>
+        <button id="resetEfGoalBtn" class="btn btn-secondary" type="button">Automatico</button>
       </div>
     </div>
   </div>
