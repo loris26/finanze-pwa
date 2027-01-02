@@ -152,7 +152,7 @@ export function saveSettings(settings) {
 }
 
 export function loadUiPrefs() {
-  return loadJsonStorage(STORAGE_KEYS.UI, {
+  const prefs = loadJsonStorage(STORAGE_KEYS.UI, {
     activeTab: 'panoramica',
     shareMode: '50',
     period: '12m',
@@ -189,6 +189,10 @@ export function loadUiPrefs() {
     },
     theme: 'dark',
   });
+  if (prefs.detailAccount === 'couple100') {
+    prefs.detailAccount = 'Revolut';
+  }
+  return prefs;
 }
 
 export function formatTokenCount(n) {

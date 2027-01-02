@@ -348,8 +348,8 @@ function recordTokenUsage(ss, source, usageMeta) {
   return current;
 }
 
-const DASH_CACHE_PREFIX = 'finanze_dash_v28_';
-const DET_CACHE_PREFIX = 'finanze_det_v28_';
+const DASH_CACHE_PREFIX = 'finanze_dash_v29_';
+const DET_CACHE_PREFIX = 'finanze_det_v29_';
 const DASH_REV_KEY = 'finanze_dash_rev_v28';
 const DASH_CACHE_CHUNK_SIZE = 85000;
 const DASH_CACHE_TTL_SEC = 1800;
@@ -4931,6 +4931,7 @@ function handleGetAccountDetail(payload) {
   let txCount = 0;
   let refundedExcludedCount = 0;
   const catMap = {};
+  const accCatMap = {};
   const matchingTx = [];
 
   const analyticsTx = applyForfaitAdjustment(sortedAll, configMap).analyticsTx;
@@ -5010,6 +5011,8 @@ function handleGetAccountDetail(payload) {
 
     if (account !== 'all' && t.Conto !== account) return;
     catMap[effCat] = round2((catMap[effCat] || 0) + effAmt);
+    if (!accCatMap[t.Conto]) accCatMap[t.Conto] = {};
+    accCatMap[t.Conto][effCat] = round2((accCatMap[t.Conto][effCat] || 0) + effAmt);
     const bk = bucketKeyForDate(t.Data);
     ensureBucket(bk);
     spendOverallMap[bk] = round2((spendOverallMap[bk] || 0) + effAmt);
@@ -5041,6 +5044,26 @@ function handleGetAccountDetail(payload) {
     .map((k) => ({ name: k, amount: catMap[k], pct: totalCatRef > 0 ? round2((catMap[k] / totalCatRef) * 100) : 0 }))
     .sort((a, b) => b.amount - a.amount);
 
+  const topSankeyMap = {};
+  categories.slice(0, 8).forEach((c) => { topSankeyMap[c.name] = true; });
+  const sankeyGrouped = {};
+  Object.keys(accCatMap).forEach((accName) => {
+    const cObj = accCatMap[accName];
+    Object.keys(cObj).forEach((cName) => {
+      const val = cObj[cName];
+      if (val <= 0) return;
+      const target = topSankeyMap[cName] ? cName : 'Altre categorie';
+      const k = accName + '|||' + target;
+      sankeyGrouped[k] = round2((sankeyGrouped[k] || 0) + val);
+    });
+  });
+  const sankeyLinks = Object.keys(sankeyGrouped)
+    .map((k) => {
+      const parts = k.split('|||');
+      return { source: parts[0], target: parts[1], value: sankeyGrouped[k] };
+    })
+    .filter((l) => l.value > 0);
+
   const totalTransactionsCount = matchingTx.length;
   const txLimit = category !== 'all' ? 5000 : 500;
   const topExpenses = matchingTx.slice().sort((a, b) => b.amount - a.amount).slice(0, 100);
@@ -5062,6 +5085,7 @@ function handleGetAccountDetail(payload) {
     refundedExcludedCount: refundedExcludedCount,
     perAccountNet: perAccountNet,
     categories: categories,
+    sankeyLinks: sankeyLinks,
     topExpenses: topExpenses,
     transactions: transactions,
     trends: {
@@ -6444,7 +6468,7 @@ function applyForfaitAdjustment(sortedAll, configMap) {
 
 function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates, lastDate, shareMode, activeOutCats, refundMatching, configMap, options) {
   const mode = String(shareMode) === '100' ? '100' : '50';
-  const includePersonal = mode === '100' ? Boolean(options && options.includePersonal) : true;
+  const includePersonal = mode === '100' ? (options && options.includePersonal === false ? false : true) : true;
   const coupleOnly = mode === '100' && !includePersonal;
   const revFactor = mode === '50' ? 0.5 : 1.0;
   const refDate = String(lastDate || todayIso()).slice(0, 10);
@@ -6456,12 +6480,12 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
   const daysRemaining = Math.max(0, daysInMonth - dayOfMonth);
   const pacePct = round2((dayOfMonth / daysInMonth) * 100);
 
-  const has50 = configMap && Object.prototype.hasOwnProperty.call(configMap, 'budget_mensili_custom_50') && String(configMap.budget_mensili_custom_50 || '').trim() !== '';
+  const hasCfg = (k) => configMap && Object.prototype.hasOwnProperty.call(configMap, k) && String(configMap[k] || '').trim() !== '' && String(configMap[k] || '').trim() !== '{}';
   const customBudgets = mode === '50'
-    ? parseJsonObjectConfig(has50 ? configMap.budget_mensili_custom_50 : (configMap && configMap.budget_mensili_custom))
+    ? parseJsonObjectConfig(hasCfg('budget_mensili_custom_50') ? configMap.budget_mensili_custom_50 : (configMap && configMap.budget_mensili_custom))
     : (coupleOnly
       ? parseJsonObjectConfig(configMap && configMap.budget_mensili_custom_100)
-      : parseJsonObjectConfig(configMap && configMap.budget_mensili_custom_100_all));
+      : parseJsonObjectConfig(hasCfg('budget_mensili_custom_100_all') ? configMap.budget_mensili_custom_100_all : (configMap && configMap.budget_mensili_custom_100)));
   const estByCat = {};
   (categoryEstimates || []).forEach((e) => {
     const key = normalizeDesc(e.category || e.titolo);
@@ -6474,7 +6498,7 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
   const yrStr = String(yr);
   const yearMonthsMap = {};
   const yearTotalsByCat = {};
-  const last12Start = addMonthsIso(refDate, -12).slice(0, 7);
+  const last12Start = addMonthsIso(ym + '-01', -12).slice(0, 7);
   const m12MonthsMap = {};
   const m12TotalsByCat = {};
 
@@ -6504,11 +6528,12 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
       spentByCat[cat] = round2((spentByCat[cat] || 0) + amt);
       totalSpent = round2(totalSpent + amt);
     }
-    if (txYm.indexOf(yrStr) === 0 && txYm <= ym) {
+    // Esclude il mese corrente incompleto (txYm < ym) per non abbassare la media storica
+    if (txYm.indexOf(yrStr) === 0 && txYm < ym) {
       yearMonthsMap[txYm] = true;
       yearTotalsByCat[cat] = round2((yearTotalsByCat[cat] || 0) + amt);
     }
-    if (txYm >= last12Start && txYm <= ym) {
+    if (txYm >= last12Start && txYm < ym) {
       m12MonthsMap[txYm] = true;
       m12TotalsByCat[cat] = round2((m12TotalsByCat[cat] || 0) + amt);
     }
@@ -6517,8 +6542,9 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
   const yearMonthsCount = Object.keys(yearMonthsMap).length;
   const m12MonthsCount = Object.keys(m12MonthsMap).length;
   const useYearBasis = yearMonthsCount >= 2;
-  const basisMonths = Math.max(1, useYearBasis ? yearMonthsCount : m12MonthsCount);
-  const basisTotals = useYearBasis ? yearTotalsByCat : m12TotalsByCat;
+  const hasCompletedHistory = useYearBasis || m12MonthsCount >= 1;
+  const basisMonths = hasCompletedHistory ? Math.max(1, useYearBasis ? yearMonthsCount : m12MonthsCount) : 1;
+  const basisTotals = useYearBasis ? yearTotalsByCat : (m12MonthsCount >= 1 ? m12TotalsByCat : spentByCat);
   const proposedByCat = {};
   (activeOutCats || CATEGORIES_OUT).forEach((c) => {
     const avg = round2((basisTotals[c] || 0) / basisMonths);
@@ -6562,7 +6588,7 @@ function computeCurrentMonthBudget(sortedAll, futureExpenses, categoryEstimates,
 
     let scaledBudget = rawAmt;
     const est = estByCat[normalizeDesc(catLabel)];
-    if (!coupleOnly && est && est.medianAmount50 > 0 && est.medianAmount100 > est.medianAmount50 * 1.15) {
+    if (est && est.medianAmount50 > 0 && est.medianAmount100 > est.medianAmount50 * 1.15) {
       const savedAs100 = Math.abs(rawAmt - est.medianAmount100) < Math.abs(rawAmt - est.medianAmount50);
       if (mode === '50' && savedAs100) {
         scaledBudget = round2(rawAmt * (est.medianAmount50 / est.medianAmount100));
@@ -7905,10 +7931,12 @@ function computeDashboardPayload(allTx, configMap, futureExpenses, reports, rule
     .filter(Boolean);
   const categoryEstimates = computeCategoryFutureEstimates(analyticsTx, lastDate, refundMatching);
   const activeOutCats = getActiveOutCategories(configMap);
+  const budget50 = computeCurrentMonthBudget(analyticsTx, futureExpenses, categoryEstimates, lastDate, '50', activeOutCats, refundMatching, configMap, { includePersonal: true });
+  const budget100 = computeCurrentMonthBudget(analyticsTx, futureExpenses, categoryEstimates, lastDate, '100', activeOutCats, refundMatching, configMap, { includePersonal: true });
   const currentMonthBudget = {
-    '50': computeCurrentMonthBudget(analyticsTx, futureExpenses, categoryEstimates, lastDate, '50', activeOutCats, refundMatching, configMap, { includePersonal: true }),
-    '100': computeCurrentMonthBudget(analyticsTx, futureExpenses, categoryEstimates, lastDate, '100', activeOutCats, refundMatching, configMap, { includePersonal: false }),
-    '100_all': computeCurrentMonthBudget(analyticsTx, futureExpenses, categoryEstimates, lastDate, '100', activeOutCats, refundMatching, configMap, { includePersonal: true }),
+    '50': budget50,
+    '100': budget100,
+    '100_all': budget100,
   };
   const currentMonthCoupleBalance = computeCurrentMonthCoupleBalance(sortedAll, lastDate, configMap);
   const netWorthHistory = computeNetWorthHistory(

@@ -122,9 +122,9 @@
 
       <!-- Barra controlli globali: quota Revolut + periodo unico (nessuna ripetizione) -->
       <div class="header-controls">
-        <div class="segmented" role="group" aria-label="Quota Revolut">
-          <button id="share50Btn" type="button" class="active" data-share="50">50% Mio</button>
-          <button id="share100Btn" type="button" data-share="100">100% Coppia</button>
+        <div class="segmented" role="group" aria-label="Vista globale 50% o 100%">
+          <button id="share50Btn" type="button" class="active" data-share="50" title="100% conti personali + 50% spese ed entrate su Revolut">50% Mio</button>
+          <button id="share100Btn" type="button" data-share="100" title="100% conti personali + 100% spese ed entrate su Revolut (incl. partner)">100% Coppia</button>
         </div>
         <div class="segmented compact" role="group" aria-label="Periodo globale">
           <button type="button" data-period="3m">3M</button>
@@ -226,13 +226,6 @@
               </button>
             </div>
           </div>
-          <div id="budgetCoupleScopeBar" class="budget-scope-bar" style="display:none;">
-            <span class="helper-text" style="margin:0;">Spese incluse nel budget coppia:</span>
-            <div class="segmented compact" role="group" aria-label="Includi o escludi spese personali nel budget coppia">
-              <button type="button" class="active" data-budget-couple-scope="couple">Solo coppia</button>
-              <button type="button" data-budget-couple-scope="all">Includi personali</button>
-            </div>
-          </div>
           <div id="budgetContent"></div>
         </div>
 
@@ -288,7 +281,6 @@
             <div class="detail-inline-filters">
               <div class="segmented compact wrap-pills" role="group" aria-label="Filtro conto">
                 <button type="button" class="active" data-detail-account="all">Tutti</button>
-                <button type="button" data-detail-account="couple100" title="Mostra il 100% delle spese di coppia (solo conto cointestato Revolut) nel periodo scelto">Coppia 100%</button>
                 <button type="button" data-detail-account="BBVA">BBVA</button>
                 <button type="button" data-detail-account="Webank">Webank</button>
                 <button type="button" data-detail-account="Revolut">Revolut</button>
@@ -990,11 +982,7 @@
         <h2 id="budgetEditorTitle" class="modal-title">Gestisci Budget Mensili</h2>
         <button id="closeBudgetEditorBtn" class="icon-btn" type="button" aria-label="Chiudi">✕</button>
       </div>
-      <div class="segmented compact wrap-pills" id="budgetEditorModeToggle" role="group" aria-label="Profilo budget da modificare" style="margin-bottom:8px;">
-        <button type="button" class="active" data-budget-editor-mode="50">50% Mio</button>
-        <button type="button" data-budget-editor-mode="100">100% Coppia</button>
-        <button type="button" data-budget-editor-mode="100_all">100% + Personali</button>
-      </div>
+      <div id="budgetEditorActiveScope" class="detail-active-chips" style="margin-bottom:8px;"></div>
       <p id="budgetEditorDesc" class="helper-text">I valori proposti derivano dalla media mensile storica dell'anno. Modifica qualsiasi categoria o lascia vuoto per usare la media automatica (0 = escludi dal monitoraggio).</p>
       <div class="budget-total-bar">
         <div class="budget-total-bar-top">

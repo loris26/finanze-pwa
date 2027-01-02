@@ -243,11 +243,7 @@ function redrawVisibleChartsOnly() {
       if (chartEl) {
         requestAnimationFrame(() => {
           if (state.ui.categoryChartType === 'sankey') {
-            const isCouple100 = state.ui.detailAccount === 'couple100';
-            const sankeyView = (isCouple100 && currentView('100')) || view;
-            const allLinks = buildSpendingSankeyLinks(sankeyView);
-            const accFilter = isCouple100 ? 'Revolut' : (state.ui.detailAccount || 'all');
-            const links = accFilter === 'all' ? allLinks : allLinks.filter((l) => l.source === accFilter);
+            const links = resolveSpendingSankeyLinks(det, view);
             renderSpendingSankeyChart(chartEl, links, state.ui.privacyMode, (cat) => drillDownToCategory(cat, null, { scroll: false }));
           } else {
             renderCategoriesChart(chartEl, activeCats, state.ui.categoryChartType, state.ui.privacyMode, (cat) => drillDownToCategory(cat, null, { scroll: false }));
@@ -684,9 +680,51 @@ function renderIncomeSection(view) {
   }
 }
 
-function buildSpendingSankeyLinks(view) {
+function resolveSpendingSankeyLinks(det, view) {
+  if (det && Array.isArray(det.sankeyLinks) && det.sankeyLinks.length > 0) {
+    return det.sankeyLinks;
+  }
+  const accFilter = (state.ui.detailAccount && state.ui.detailAccount !== 'couple100') ? state.ui.detailAccount : 'all';
+  if (det && Array.isArray(det.categories) && det.categories.length > 0) {
+    const topSet = new Set(det.categories.slice(0, 8).map((c) => c.name));
+    if (det.account && det.account !== 'all') {
+      const grouped = {};
+      det.categories.forEach((c) => {
+        if (!(c.amount > 0)) return;
+        const target = topSet.has(c.name) ? c.name : 'Altre categorie';
+        grouped[target] = round2((grouped[target] || 0) + c.amount);
+      });
+      return Object.keys(grouped)
+        .map((target) => ({ source: det.account, target, value: grouped[target] }))
+        .filter((l) => l.value > 0);
+    }
+    if (det.category === 'all' && Array.isArray(det.transactions) && det.transactions.length === det.totalTransactionsCount) {
+      const grouped = {};
+      det.transactions.forEach((tx) => {
+        if (!(tx.amount > 0)) return;
+        const target = topSet.has(tx.category) ? tx.category : 'Altre categorie';
+        const k = `${tx.account}|||${target}`;
+        grouped[k] = round2((grouped[k] || 0) + tx.amount);
+      });
+      return Object.keys(grouped)
+        .map((k) => {
+          const [source, target] = k.split('|||');
+          return { source, target, value: grouped[k] };
+        })
+        .filter((l) => l.value > 0);
+    }
+    const grouped = {};
+    det.categories.forEach((c) => {
+      if (!(c.amount > 0)) return;
+      const target = topSet.has(c.name) ? c.name : 'Altre categorie';
+      grouped[target] = round2((grouped[target] || 0) + c.amount);
+    });
+    return Object.keys(grouped)
+      .map((target) => ({ source: 'Tutti i conti', target, value: grouped[target] }))
+      .filter((l) => l.value > 0);
+  }
   const accDetails = (view && view.accountDetails) || {};
-  const accounts = ['BBVA', 'Webank', 'Revolut', 'Contanti'];
+  const accounts = accFilter === 'all' ? ['BBVA', 'Webank', 'Revolut', 'Contanti'] : [accFilter];
   const catTotals = {};
   accounts.forEach((acc) => {
     const cats = (accDetails[acc] && accDetails[acc].categories) || [];
@@ -958,11 +996,7 @@ function renderExploreSection() {
     if (chartEl && state.ui.activeTab === 'panoramica') {
       requestAnimationFrame(() => {
         if (state.ui.categoryChartType === 'sankey') {
-          const isCouple100 = state.ui.detailAccount === 'couple100';
-          const sankeyView = (isCouple100 && currentView('100')) || view;
-          const allLinks = buildSpendingSankeyLinks(sankeyView);
-          const accFilter = isCouple100 ? 'Revolut' : (state.ui.detailAccount || 'all');
-          const links = accFilter === 'all' ? allLinks : allLinks.filter((l) => l.source === accFilter);
+          const links = resolveSpendingSankeyLinks(det, view);
           renderSpendingSankeyChart(chartEl, links, state.ui.privacyMode, (cat) => drillDownToCategory(cat, null, { scroll: false }));
         } else {
           renderCategoriesChart(chartEl, activeCats, state.ui.categoryChartType, state.ui.privacyMode, (cat) => drillDownToCategory(cat, null, { scroll: false }));
@@ -1037,18 +1071,18 @@ function resolveDetailDateRange() {
 
 function buildDetailRequestParams() {
   const range = resolveDetailDateRange();
-  const isCouple100 = state.ui.detailAccount === 'couple100';
+  const acc = (state.ui.detailAccount && state.ui.detailAccount !== 'couple100') ? state.ui.detailAccount : 'all';
   return {
     startDate: range.startDate,
     endDate: range.endDate,
-    account: isCouple100 ? 'Revolut' : (state.ui.detailAccount || 'all'),
-    shareMode: isCouple100 ? '100' : (state.ui.shareMode || '50'),
+    account: acc,
+    shareMode: state.ui.shareMode || '50',
     category: state.ui.detailCategory || 'all',
   };
 }
 
 function detailParamsSignature(p) {
-  return `${p.startDate}|${p.endDate}|${p.account}|${p.shareMode}|${p.category}|${state.ui.detailAccount}`;
+  return `${p.startDate}|${p.endDate}|${p.account}|${p.shareMode}|${p.category}`;
 }
 
 let _lastYearPillsSig = '';
@@ -1146,11 +1180,8 @@ function renderDetailTopExpenses() {
   const view = currentView();
   if (!dash || !view) return;
   const det = state.detailResult;
-  const isCouple100 = state.ui.detailAccount === 'couple100';
-  const coupleView = currentView('100') || view;
-  const fallbackAcc = isCouple100
-    ? ((coupleView.accountDetails && coupleView.accountDetails.Revolut) || view.accountDetails.all)
-    : (view.accountDetails[state.ui.detailAccount] || view.accountDetails.all);
+  const accKey = (state.ui.detailAccount && state.ui.detailAccount !== 'couple100') ? state.ui.detailAccount : 'all';
+  const fallbackAcc = view.accountDetails[accKey] || view.accountDetails.all;
   const topExpensesAll = det ? det.topExpenses : fallbackAcc.topExpenses;
 
   const topLimRaw = state.ui.detailTopLimit;
@@ -1266,19 +1297,59 @@ function renderDetailActiveSubpanel() {
   }
 }
 
+function parseIsoDateUtcMs(iso) {
+  const p = String(iso || '').slice(0, 10).split('-').map(Number);
+  if (p.length !== 3 || p.some((n) => !Number.isFinite(n))) return NaN;
+  return Date.UTC(p[0], p[1] - 1, p[2]);
+}
+
+function resolveDetailPeriodMonths(range, preset) {
+  const earliest = (state.dashboard && state.dashboard.meta.earliestDate) || range.startDate;
+  const last = (state.dashboard && state.dashboard.meta.lastDate) || range.endDate;
+  const startMs = parseIsoDateUtcMs(range.startDate);
+  const endMs = parseIsoDateUtcMs(range.endDate);
+  const daysSpan = (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs)
+    ? Math.max(1, Math.round((endMs - startMs) / 86400000) + 1)
+    : 30;
+  if (preset === '15d') {
+    return { months: daysSpan / 30.4375, days: daysSpan, isSubMonth: true, label: `${daysSpan} giorni` };
+  }
+  const presetMap = { '1m': 1, '3m': 3, '6m': 6, '12m': 12 };
+  if (presetMap[preset]) {
+    const exactM = presetMap[preset];
+    const rawStart = addMonthsIso(last, -exactM);
+    if (rawStart >= earliest) {
+      return { months: exactM, days: daysSpan, isSubMonth: false, label: exactM === 1 ? '1 mese' : `${exactM} mesi` };
+    }
+  }
+  if (/^year:\d{4}$/.test(preset || '')) {
+    const yr = preset.slice(5);
+    if (earliest <= `${yr}-01-01` && last >= `${yr}-12-31`) {
+      return { months: 12, days: daysSpan, isSubMonth: false, label: '12 mesi' };
+    }
+  }
+  if (daysSpan < 28) {
+    return { months: daysSpan / 30.4375, days: daysSpan, isSubMonth: true, label: `${daysSpan} giorni` };
+  }
+  const m = Math.max(1, round2(daysSpan / 30.4375));
+  return { months: m, days: daysSpan, isSubMonth: false, label: `${m.toFixed(1).replace('.', ',')} mesi` };
+}
+
 function renderDetailSection() {
   const dash = state.dashboard;
   const view = currentView();
   if (!dash || !view) return;
 
   populateDetailFilterControls();
+  const accKey = (state.ui.detailAccount && state.ui.detailAccount !== 'couple100') ? state.ui.detailAccount : 'all';
+  if (state.ui.detailAccount === 'couple100') state.ui.detailAccount = 'Revolut';
   document.querySelectorAll('[data-detail-account]').forEach((b) => {
-    b.classList.toggle('active', b.dataset.detailAccount === state.ui.detailAccount);
+    b.classList.toggle('active', b.dataset.detailAccount === accKey);
   });
 
   const det = state.detailResult;
   const range = resolveDetailDateRange();
-  const isCouple100 = state.ui.detailAccount === 'couple100';
+  const is100 = state.ui.shareMode === '100';
   const activeCat = state.ui.detailCategory || 'all';
   const isCustomFilter = state.ui.detailPreset !== '12m' || activeCat !== 'all';
   const dot = document.getElementById('detailFilterDot');
@@ -1286,9 +1357,11 @@ function renderDetailSection() {
 
   const subEl = document.getElementById('detailRangeSubtitle');
   if (subEl) {
-    const scopeLabel = isCouple100
-      ? 'Spese Coppia 100% · Solo Revolut cointestato'
-      : (state.ui.shareMode === '50' ? '50% Mio: personali + metà Revolut' : '100% Coppia: personali + 100% Revolut');
+    const scopeLabel = accKey === 'Revolut'
+      ? (is100 ? 'Revolut 100% (cointestato)' : 'Revolut 50% (mia quota)')
+      : (accKey === 'all'
+        ? (is100 ? '100% Coppia: personali + 100% Revolut' : '50% Mio: personali + 50% Revolut')
+        : `${accKey} (100%)`);
     subEl.textContent = `Dal ${formatDateIT(range.startDate)} al ${formatDateIT(range.endDate)} (${scopeLabel})`;
   }
 
@@ -1299,23 +1372,18 @@ function renderDetailSection() {
       ? `${formatDateIT(range.startDate)} – ${formatDateIT(range.endDate)}`
       : (/^year:/.test(state.ui.detailPreset) ? `Anno ${state.ui.detailPreset.slice(5)}` : state.ui.detailPreset.toUpperCase());
     const refExclCnt = det && det.refundedExcludedCount ? det.refundedExcludedCount : 0;
-    const coupleChip = isCouple100
-      ? '<span class="active-chip accent">💑 Coppia 100% (Solo Revolut)</span>'
-      : '';
+    const scopeChip = `<span class="active-chip accent">${is100 ? '💑 100% Coppia' : '👤 50% Mio'}${accKey !== 'all' ? ` · ${escapeHtml(accKey)}` : ''}</span>`;
     const catChip = activeCat !== 'all'
       ? `<span class="active-chip accent">${escapeHtml(activeCat)} <button type="button" id="chipClearCatBtn" aria-label="Rimuovi filtro categoria">×</button></span>`
       : '';
     const refChip = refExclCnt > 0
       ? `<span class="active-chip refund">✓ ${refExclCnt} ${refExclCnt === 1 ? 'spesa rimborsata esclusa' : 'spese rimborsate escluse'}</span>`
       : '';
-    chipsEl.innerHTML = `<span class="active-chip">📅 ${escapeHtml(presetLabel)}</span>${coupleChip}${catChip}${refChip}`;
+    chipsEl.innerHTML = `<span class="active-chip">📅 ${escapeHtml(presetLabel)}</span>${scopeChip}${catChip}${refChip}`;
   }
 
   // Fallback immediato alla vista precalcolata mentre carica
-  const coupleView = currentView('100') || view;
-  const fallbackAcc = isCouple100
-    ? ((coupleView.accountDetails && coupleView.accountDetails.Revolut) || view.accountDetails.all)
-    : (view.accountDetails[state.ui.detailAccount] || view.accountDetails.all);
+  const fallbackAcc = view.accountDetails[accKey] || view.accountDetails.all;
   const perAcc = det ? det.perAccountNet : {
     BBVA: { gross: view.accountDetails.BBVA.expenses, refunds: view.accountDetails.BBVA.refunds || 0, net: view.accountDetails.BBVA.netExpenses || view.accountDetails.BBVA.expenses, count: view.accountDetails.BBVA.txCount },
     Webank: view.accountDetails.Webank
@@ -1347,26 +1415,72 @@ function renderDetailSection() {
   const refunds = det ? det.refunds : (fallbackAcc.refunds || 0);
   const txCount = det ? det.txCount : fallbackAcc.txCount;
 
+  const periodInfo = resolveDetailPeriodMonths(range, state.ui.detailPreset);
+  const monthlyAvgExp = periodInfo.isSubMonth
+    ? round2(netExpenses / periodInfo.days)
+    : round2(netExpenses / periodInfo.months);
+
   const detSummary = document.getElementById('detailAccountSummary');
   if (detSummary) {
-    const netNote = isCouple100
+    const isRev = accKey === 'Revolut';
+    const balLabel = isRev
+      ? (is100 ? 'Saldo medio Revolut (100%)' : 'Saldo medio Revolut (50%)')
+      : 'Saldo medio nel periodo';
+    const expLabel = isRev
+      ? (is100 ? 'Spese Revolut (100%)' : 'Spese Revolut (50%)')
+      : (accKey === 'all' ? (is100 ? 'Spese totali (100%)' : 'Spese totali (50% Mio)') : `Spese ${accKey}`);
+    const netNote = isRev && is100
       ? `<div class="kpi-note">50% a testa: <strong>${moneySpan(netExpenses / 2)}</strong>${refunds > 0 ? ` · Lordi ${moneySpan(grossExpenses)}` : ''}</div>`
       : (refunds > 0 ? `<div class="kpi-note">Lordi ${moneySpan(grossExpenses)} − Rimb. non verif. ${moneySpan(refunds)}</div>` : '');
+
+    let avgLabel;
+    let avgValHtml;
+    let avgNoteHtml;
+    if (periodInfo.isSubMonth) {
+      avgLabel = is100 ? 'Spesa media / giorno (100%)' : 'Spesa media / giorno (Mia)';
+      avgValHtml = `${moneySpan(monthlyAvgExp)}<span style="font-size:12px;font-weight:500;color:var(--text-secondary);">/g</span>`;
+      const monthlyProj = round2(monthlyAvgExp * 30.4375);
+      avgNoteHtml = `Su ${escapeHtml(periodInfo.label)} · proiez. ${moneySpan(monthlyProj)}/m`;
+    } else {
+      avgLabel = is100
+        ? (isRev ? 'Spesa media mensile coppia' : 'Spesa media mensile (100%)')
+        : (accKey === 'all' ? 'Spesa media mensile (Mia)' : (isRev ? 'Spesa media mensile (50%)' : 'Spesa media mensile'));
+      avgValHtml = `${moneySpan(monthlyAvgExp)}<span style="font-size:12px;font-weight:500;color:var(--text-secondary);">/m</span>`;
+      if (is100 && isRev) {
+        avgNoteHtml = `50% a testa: <strong>${moneySpan(round2(monthlyAvgExp / 2))}/m</strong> · su ${escapeHtml(periodInfo.label)}`;
+      } else if (accKey === 'all') {
+        avgNoteHtml = `${is100 ? 'Personali + 100% Revolut' : 'Personali + 50% Revolut'} · su ${escapeHtml(periodInfo.label)}`;
+      } else if (isRev) {
+        avgNoteHtml = `50% Revolut · su ${escapeHtml(periodInfo.label)}`;
+      } else {
+        avgNoteHtml = `${escapeHtml(accKey)} · su ${escapeHtml(periodInfo.label)}`;
+      }
+    }
+
+    const txScopeNote = accKey === 'all'
+      ? (is100 ? 'Tutti · 100% Coppia' : 'Tutti · 50% Mio')
+      : (isRev ? (is100 ? 'Revolut 100% (cointestato)' : 'Revolut 50% (mia quota)') : escapeHtml(accKey));
+
     detSummary.innerHTML = `
-      <div class="mini-stat" title="Media giornaliera della liquidità presente sul conto nel periodo selezionato">
-        <div class="mini-stat-label">${isCouple100 ? 'Saldo medio Revolut (100%)' : 'Saldo medio nel periodo'}</div>
+      <div class="mini-stat" title="Media giornaliera della liquidità presente nel periodo selezionato">
+        <div class="mini-stat-label">${escapeHtml(balLabel)}</div>
         <div class="mini-stat-val">${moneySpan(avgBalance)}</div>
         <div class="kpi-note">Giacenza media giornaliera</div>
       </div>
       <div class="mini-stat" title="Totale delle uscite reali nel periodo, al netto di eventuali rimborsi">
-        <div class="mini-stat-label">${isCouple100 ? 'Spese coppia (100%)' : 'Totale spese'}</div>
+        <div class="mini-stat-label">${escapeHtml(expLabel)}</div>
         <div class="mini-stat-val" style="color:var(--expense);">${moneySpan(netExpenses)}</div>
         ${netNote || '<div class="kpi-note">Al netto di rimborsi e giroconti</div>'}
       </div>
+      <div class="mini-stat" title="Media mensile delle spese nel periodo selezionato">
+        <div class="mini-stat-label">${escapeHtml(avgLabel)}</div>
+        <div class="mini-stat-val" style="color:var(--expense);">${avgValHtml}</div>
+        <div class="kpi-note">${avgNoteHtml}</div>
+      </div>
       <div class="mini-stat">
-        <div class="mini-stat-label">${isCouple100 ? 'N. spese coppia' : 'N. spese'}</div>
+        <div class="mini-stat-label">N. spese</div>
         <div class="mini-stat-val mono">${escapeHtml(String(txCount))}</div>
-        <div class="kpi-note">${isCouple100 ? 'Solo Revolut cointestato' : (state.ui.detailAccount === 'all' ? 'Tutti i conti' : escapeHtml(state.ui.detailAccount))}</div>
+        <div class="kpi-note">${txScopeNote}</div>
       </div>
     `;
   }
@@ -1448,7 +1562,7 @@ async function loadDetailAccountData({ skipExploreUpdate = false } = {}) {
   }
 }
 
-const DETAIL_ACCOUNT_HEX = { all: '#a78bfa', couple100: '#2dd4bf', BBVA: '#38bdf8', Webank: '#818cf8', Revolut: '#2dd4bf', Contanti: '#34d399' };
+const DETAIL_ACCOUNT_HEX = { all: '#a78bfa', BBVA: '#38bdf8', Webank: '#818cf8', Revolut: '#2dd4bf', Contanti: '#34d399' };
 const GRANULARITY_LABEL = { day: 'giornaliero', week: 'settimanale', month: 'mensile' };
 const GRANULARITY_UNIT = { day: 'giorno', week: 'settimana', month: 'mese' };
 
@@ -1480,8 +1594,10 @@ function renderDetailTrendChartSection(det) {
   const tr = det.trends;
   const gran = tr.granularity || 'month';
   const cat = det.category && det.category !== 'all' ? det.category : 'all';
-  const isCouple100 = state.ui.detailAccount === 'couple100';
-  const accLbl = isCouple100 ? 'Coppia 100% (Revolut)' : (det.account === 'all' ? 'tutti i conti' : det.account);
+  const is100 = state.ui.shareMode === '100';
+  const accLbl = det.account === 'all'
+    ? 'tutti i conti'
+    : (det.account === 'Revolut' ? (is100 ? 'Revolut 100%' : 'Revolut 50%') : det.account);
   const privacy = Boolean(state.ui.privacyMode);
   const eur = (v) => (privacy ? '•••• €' : formatEur(v));
 
@@ -1521,7 +1637,7 @@ function renderDetailTrendChartSection(det) {
 
   if (mode === 'balance') {
     series = Array.isArray(tr.balance) ? tr.balance : [];
-    color = DETAIL_ACCOUNT_HEX[state.ui.detailAccount] || DETAIL_ACCOUNT_HEX[det.account] || DETAIL_ACCOUNT_HEX.all;
+    color = DETAIL_ACCOUNT_HEX[det.account] || DETAIL_ACCOUNT_HEX.all;
     label = 'Saldo';
     avgLine = Number(det.avgBalance) || 0;
     if (series.length > 0) {
@@ -1542,7 +1658,7 @@ function renderDetailTrendChartSection(det) {
     const total = series.reduce((s, p) => s + (Number(p.value) || 0), 0);
     avgLine = series.length > 0 ? total / series.length : 0;
     const subject = isIncome
-      ? `Entrate${(state.ui.shareMode === '100' || isCouple100) && (det.account === 'all' || det.account === 'Revolut') ? ' (incl. partner)' : ''}`
+      ? `Entrate${is100 && (det.account === 'all' || det.account === 'Revolut') ? ' (incl. partner)' : ''}`
       : (cat !== 'all' ? `Spese «${cat}»` : 'Spese totali');
     metaTxt = `${subject} · ${accLbl} · trend ${GRANULARITY_LABEL[gran] || gran}: totale ${eur(total)} · media ${eur(avgLine)}/${GRANULARITY_UNIT[gran] || gran}`;
   }
@@ -1756,30 +1872,23 @@ function renderProjectionSection() {
 }
 
 function getActiveBudgetKey() {
-  if (state.ui.shareMode !== '100') return '50';
-  const incPersonal = Boolean(state.ui.budget100IncludePersonal);
-  return incPersonal ? '100_all' : '100';
+  return state.ui.shareMode === '100' ? '100' : '50';
 }
 
 function getActiveBudgetObj(modeOverride = null) {
   const dash = state.dashboard;
   if (!dash || !dash.currentMonthBudget) return null;
-  const key = modeOverride || getActiveBudgetKey();
-  return dash.currentMonthBudget[key] || dash.currentMonthBudget[key === '100_all' ? '100' : key] || null;
+  const key = (modeOverride === '100' || modeOverride === '50') ? modeOverride : getActiveBudgetKey();
+  if (key === '100') {
+    return dash.currentMonthBudget['100_all'] || dash.currentMonthBudget['100'] || null;
+  }
+  return dash.currentMonthBudget['50'] || null;
 }
 
 function renderCurrentMonthBudgetCard() {
   const dash = state.dashboard;
   if (!dash) return;
   const isCouple = state.ui.shareMode === '100';
-  const scopeBar = document.getElementById('budgetCoupleScopeBar');
-  if (scopeBar) {
-    scopeBar.style.display = isCouple ? 'flex' : 'none';
-    const curScope = state.ui.budget100IncludePersonal ? 'all' : 'couple';
-    scopeBar.querySelectorAll('[data-budget-couple-scope]').forEach((b) => {
-      b.classList.toggle('active', b.dataset.budgetCoupleScope === curScope);
-    });
-  }
 
   const budget = getActiveBudgetObj();
   const subEl = document.getElementById('budgetSubtitle');
@@ -1787,13 +1896,13 @@ function renderCurrentMonthBudgetCard() {
   if (!boxEl) return;
 
   if (!budget || !Array.isArray(budget.items) || budget.items.length === 0) {
-    if (subEl) subEl.textContent = isCouple && !state.ui.budget100IncludePersonal ? 'Solo coppia (Revolut) · nessun budget attivo' : 'Nessun budget mensile attivo';
+    if (subEl) subEl.textContent = 'Nessun budget mensile attivo';
     boxEl.innerHTML = '<div class="empty-state">Nessun budget mensile per categoria ancora disponibile. Premi <strong>Modifica budget</strong> per impostare i tuoi limiti mensili.</div>';
     return;
   }
 
   const monthLabel = budget.month ? `${budget.month.slice(5, 7)}/${budget.month.slice(0, 4)}` : '';
-  const scopeTag = isCouple ? (budget.coupleOnly ? ' · Solo coppia (Revolut)' : ' · Coppia + Personali') : '';
+  const scopeTag = isCouple ? ' · 100% Coppia' : ' · 50% Mio';
   if (subEl) {
     subEl.textContent = `${monthLabel} · Giorno ${budget.dayOfMonth}/${budget.daysInMonth} (${Math.round(budget.pacePct)}% del mese)${scopeTag}${budget.usingEstimatesFallback ? ' · media storica' : ''}`;
   }
@@ -2027,9 +2136,14 @@ function renderCoupleBalanceCard() {
 
 function getCustomBudgetMapForMode(mode) {
   const cfg = (state.dashboard && state.dashboard.config) || {};
-  if (mode === '100') return cfg.budget_mensili_custom_100 || {};
-  if (mode === '100_all') return cfg.budget_mensili_custom_100_all || {};
-  return cfg.budget_mensili_custom_50 || cfg.budget_mensili_custom || {};
+  if (mode === '100') {
+    const mAll = cfg.budget_mensili_custom_100_all;
+    if (mAll && typeof mAll === 'object' && Object.keys(mAll).length > 0) return mAll;
+    return cfg.budget_mensili_custom_100 || {};
+  }
+  const m50 = cfg.budget_mensili_custom_50;
+  if (m50 && typeof m50 === 'object' && Object.keys(m50).length > 0) return m50;
+  return cfg.budget_mensili_custom || {};
 }
 
 function updateBudgetEditorSum() {
@@ -2124,12 +2238,15 @@ function spreadBudgetTotalToInputs(targetTotal) {
 function renderBudgetEditorForMode(mode) {
   const dash = state.dashboard;
   if (!dash) return;
-  const validMode = ['50', '100', '100_all'].includes(mode) ? mode : getActiveBudgetKey();
+  const validMode = (mode === '100' || mode === '50') ? mode : getActiveBudgetKey();
   state.ui.budgetEditorMode = validMode;
 
-  document.querySelectorAll('#budgetEditorModeToggle [data-budget-editor-mode]').forEach((b) => {
-    b.classList.toggle('active', b.dataset.budgetEditorMode === validMode);
-  });
+  const scopeChipEl = document.getElementById('budgetEditorActiveScope');
+  if (scopeChipEl) {
+    scopeChipEl.innerHTML = validMode === '100'
+      ? '<span class="active-chip accent">💑 Profilo globale: 100% Coppia (personali + 100% Revolut)</span>'
+      : '<span class="active-chip accent">👤 Profilo globale: 50% Mio (personali + 50% Revolut)</span>';
+  }
 
   const budget = getActiveBudgetObj(validMode);
   const customMap = getCustomBudgetMapForMode(validMode);
@@ -2140,12 +2257,9 @@ function renderBudgetEditorForMode(mode) {
   if (totalInp) totalInp.value = '';
   if (hintEl) hintEl.textContent = 'Modifica il totale o usa ±% per spalmare su tutte le categorie';
 
-  const modeLabel = validMode === '50'
-    ? '50% Mio (conti personali + 50% Revolut)'
-    : (validMode === '100' ? '100% Coppia (solo conto cointestato Revolut)' : '100% Coppia + Spese personali');
   if (descEl) {
     const basisTxt = budget && budget.basisLabel ? budget.basisLabel : 'Media storica';
-    descEl.textContent = `Profilo: ${modeLabel} · Base auto: ${basisTxt}. Modifica singole categorie o spalma un nuovo totale (0 = escludi).`;
+    descEl.textContent = `Base auto: ${basisTxt} (mesi completati). Modifica singole categorie o spalma un nuovo totale (0 = escludi). Per modificare l’altro profilo cambia 50%/100% in alto.`;
   }
   if (!listEl) return;
 
@@ -2181,7 +2295,7 @@ function renderBudgetEditorForMode(mode) {
 function openBudgetEditorModal(modeOverride = null) {
   const dash = state.dashboard;
   if (!dash) return;
-  const targetMode = (typeof modeOverride === 'string' && ['50', '100', '100_all'].includes(modeOverride))
+  const targetMode = (modeOverride === '50' || modeOverride === '100')
     ? modeOverride
     : getActiveBudgetKey();
   renderBudgetEditorForMode(targetMode);
@@ -3697,9 +3811,6 @@ function applyFreshDashboard(dash) {
   state.dashboard = dash;
   state.detailParamsKey = '';
   markAllTabsDirty({ cash: true, review: true });
-  if (dash.config && typeof dash.config.budget_100_include_personal === 'boolean') {
-    state.ui.budget100IncludePersonal = dash.config.budget_100_include_personal;
-  }
   if (state.settings.mode === 'live' && dash.meta && dash.meta.mode === 'live') {
     saveLiveDashboardCache(state.settings, dash);
     state.liveCacheStatus = 'live';
@@ -4708,39 +4819,13 @@ function bindEvents() {
     });
   });
 
-  // Couple Budget Scope Toggle (100% Coppia: Solo coppia vs Includi personali) — targeted KPI+Budget only
-  document.querySelectorAll('#budgetCoupleScopeBar [data-budget-couple-scope]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const nextInc = btn.dataset.budgetCoupleScope === 'all';
-      if (Boolean(state.ui.budget100IncludePersonal) === nextInc) return;
-      const prevInc = Boolean(state.ui.budget100IncludePersonal);
-      state.ui.budget100IncludePersonal = nextInc;
-      saveUiPrefs(state.ui);
-      renderAnalisiKpisAndAlerts();
-      try {
-        const res = await saveConfigValues(state.settings, { budget_100_include_personal: nextInc });
-        applyFreshDashboard(res.dashboard);
-        renderAnalisiKpisAndAlerts();
-      } catch (err) {
-        state.ui.budget100IncludePersonal = prevInc;
-        renderAnalisiKpisAndAlerts();
-        showToast(err.message, 'error');
-      }
-    });
-  });
-
-  // Hybrid Monthly Budget Editor Modal (50% Mio | 100% Coppia | 100% + Personali + Total Spread)
+  // Hybrid Monthly Budget Editor Modal (follows global 50% Mio / 100% Coppia + Total Spread)
   document.getElementById('editBudgetBtn')?.addEventListener('click', () => openBudgetEditorModal());
   document.getElementById('openBudgetEditorTopBtn')?.addEventListener('click', () => openBudgetEditorModal());
   const closeBudgetModal = () => document.getElementById('budgetEditorModal')?.classList.remove('open');
   document.getElementById('closeBudgetEditorBtn')?.addEventListener('click', closeBudgetModal);
   document.getElementById('budgetEditorModal')?.addEventListener('click', (e) => {
     if (e.target.id === 'budgetEditorModal') closeBudgetModal();
-  });
-  document.querySelectorAll('#budgetEditorModeToggle [data-budget-editor-mode]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      renderBudgetEditorForMode(btn.dataset.budgetEditorMode);
-    });
   });
   document.getElementById('budgetEditorSpreadBtn')?.addEventListener('click', () => {
     const inp = document.getElementById('budgetEditorTotalInput');
@@ -4780,7 +4865,7 @@ function bindEvents() {
   });
   document.getElementById('saveBudgetEditorBtn')?.addEventListener('click', async () => {
     const btn = document.getElementById('saveBudgetEditorBtn');
-    const editMode = ['50', '100', '100_all'].includes(state.ui.budgetEditorMode) ? state.ui.budgetEditorMode : getActiveBudgetKey();
+    const editMode = getActiveBudgetKey();
     const nextMap = {};
     document.querySelectorAll('#budgetEditorList [data-budget-edit-cat]').forEach((inp) => {
       const raw = String(inp.value || '').trim();
@@ -4790,17 +4875,20 @@ function bindEvents() {
         nextMap[inp.dataset.budgetEditCat] = round2(num);
       }
     });
-    const configKey = editMode === '100'
-      ? 'budget_mensili_custom_100'
-      : (editMode === '100_all' ? 'budget_mensili_custom_100_all' : 'budget_mensili_custom_50');
-    const payload = { [configKey]: nextMap };
-    if (editMode === '50') payload.budget_mensili_custom = nextMap;
+    const payload = editMode === '100'
+      ? { budget_mensili_custom_100: nextMap, budget_mensili_custom_100_all: nextMap }
+      : { budget_mensili_custom_50: nextMap, budget_mensili_custom: nextMap };
 
     // Optimistic UI: close modal immediately and patch config in memory
-    const prevCfgVal = state.dashboard && state.dashboard.config ? state.dashboard.config[configKey] : undefined;
-    if (state.dashboard && state.dashboard.config) {
-      state.dashboard.config[configKey] = nextMap;
-      if (editMode === '50') state.dashboard.config.budget_mensili_custom = nextMap;
+    const cfg = state.dashboard && state.dashboard.config ? state.dashboard.config : null;
+    const prevSnapshot = cfg ? {
+      budget_mensili_custom: cfg.budget_mensili_custom,
+      budget_mensili_custom_50: cfg.budget_mensili_custom_50,
+      budget_mensili_custom_100: cfg.budget_mensili_custom_100,
+      budget_mensili_custom_100_all: cfg.budget_mensili_custom_100_all,
+    } : null;
+    if (cfg) {
+      Object.assign(cfg, payload);
     }
     closeBudgetModal();
 
@@ -4810,12 +4898,11 @@ function bindEvents() {
       applyFreshDashboard(res.dashboard);
       renderAnalisiKpisAndAlerts();
       renderHeader();
-      const lbl = editMode === '50' ? '50% Mio' : (editMode === '100' ? '100% Coppia' : '100% + Personali');
+      const lbl = editMode === '100' ? '100% Coppia' : '50% Mio';
       showToast(`Budget mensili (${lbl}) salvati.`, 'success');
     } catch (err) {
-      if (state.dashboard && state.dashboard.config) {
-        state.dashboard.config[configKey] = prevCfgVal;
-        if (editMode === '50') state.dashboard.config.budget_mensili_custom = prevCfgVal;
+      if (cfg && prevSnapshot) {
+        Object.assign(cfg, prevSnapshot);
       }
       renderAnalisiKpisAndAlerts();
       showToast(err.message, 'error');
@@ -5281,7 +5368,7 @@ function bindDelegatedEvents() {
     const monthStart = `${budget.month}-01`;
     state.ui.exploreMode = 'spending';
     state.ui.detailCategory = cat;
-    state.ui.detailAccount = budget.coupleOnly ? 'couple100' : 'all';
+    state.ui.detailAccount = 'all';
     state.ui.detailPreset = 'custom';
     state.ui.detailStartDate = monthStart;
     state.ui.detailEndDate = budget.referenceDate || todayIso();

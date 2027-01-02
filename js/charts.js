@@ -872,7 +872,8 @@ export function renderSpendingSankeyChart(el, links, privacyMode, onCategoryClic
   const t = getChartTheme();
   const totalOut = links.reduce((s, l) => s + l.value, 0);
   const clickable = typeof onCategoryClick === 'function';
-  const sig = `spSankey|${t.themeKey}|${privacyMode ? 1 : 0}|${clickable ? 1 : 0}|${links.length}|${totalOut.toFixed(2)}|${links[0]?.source}:${links[0]?.target}:${links[0]?.value}`;
+  const linksHash = links.map((l) => `${l.source}>${l.target}:${l.value}`).join('|');
+  const sig = `spSankey|${t.themeKey}|${privacyMode ? 1 : 0}|${clickable ? 1 : 0}|${links.length}|${totalOut.toFixed(2)}|${linksHash}`;
   if (chartLastSig.get(el) === sig) return;
 
   const accountColors = {
@@ -880,6 +881,7 @@ export function renderSpendingSankeyChart(el, links, privacyMode, onCategoryClic
     Webank: '#818cf8',
     Revolut: '#2dd4bf',
     Contanti: '#34d399',
+    'Tutti i conti': '#a78bfa',
   };
   const sourceSet = new Set();
   const targetSet = new Set();
@@ -927,7 +929,7 @@ export function renderSpendingSankeyChart(el, links, privacyMode, onCategoryClic
     series: [{
       type: 'sankey',
       left: 6,
-      right: 132,
+      right: 138,
       top: 12,
       bottom: 12,
       nodeWidth: 13,
@@ -942,9 +944,10 @@ export function renderSpendingSankeyChart(el, links, privacyMode, onCategoryClic
         fontSize: 10.5,
         fontFamily: 'Plus Jakarta Sans, sans-serif',
         formatter: (p) => {
-          const pct = totalOut > 0 ? Math.round((p.value / totalOut) * 100) : 0;
+          const pct = totalOut > 0 ? (p.value / totalOut) * 100 : 0;
+          const pctStr = pct >= 99.95 ? '100%' : formatPct(pct);
           const shortName = p.name.length > 16 ? `${p.name.slice(0, 15)}…` : p.name;
-          return `${shortName} ${pct}%`;
+          return `${shortName} ${pctStr}`;
         },
       },
       data: nodes,
