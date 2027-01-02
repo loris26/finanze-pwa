@@ -1,0 +1,108 @@
+name: Deploy Apps Script
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'backend/**'
+      - '.github/workflows/deploy-apps-script.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-apps-script
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Validate, Push & Deploy Apps Script
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validate backend syntax and manifest
+        run: |
+          node -e "
+            const fs = require('fs');
+            const vm = require('vm');
+            new vm.Script(fs.readFileSync('backend/Code.gs', 'utf8'), { filename: 'backend/Code.gs' });
+            const manifest = JSON.parse(fs.readFileSync('backend/appsscript.json', 'utf8'));
+            if (manifest.runtimeVersion !== 'V8') {
+              throw new Error('backend/appsscript.json must use runtimeVersion V8');
+            }
+            console.log('Validation OK: Code.gs syntax and appsscript.json manifest are valid.');
+          "
+
+      - name: Check required secrets
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+          APPS_SCRIPT_ID: ${{ secrets.APPS_SCRIPT_ID }}
+        run: |
+          missing=0
+          if [ -z "$CLASPRC_JSON" ]; then
+            echo "::error::Secret CLASPRC_JSON mancante. Configuralo in Settings -> Secrets and variables -> Actions."
+            missing=1
+          fi
+          if [ -z "$APPS_SCRIPT_ID" ]; then
+            echo "::error::Secret APPS_SCRIPT_ID mancante. Configuralo in Settings -> Secrets and variables -> Actions."
+            missing=1
+          fi
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Install @google/clasp
+        run: npm install -g @google/clasp@3
+
+      - name: Configure clasp
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+          APPS_SCRIPT_ID: ${{ secrets.APPS_SCRIPT_ID }}
+        run: |
+          umask 077
+          printf '%s' "$CLASPRC_JSON" > "$HOME/.clasprc.json"
+          node -e "
+            const fs = require('fs');
+            JSON.parse(fs.readFileSync(process.env.HOME + '/.clasprc.json', 'utf8'));
+            fs.writeFileSync('.clasp.json', JSON.stringify({
+              scriptId: process.env.APPS_SCRIPT_ID.trim(),
+              rootDir: 'backend'
+            }, null, 2));
+          "
+
+      - name: Push backend files to Apps Script
+        run: clasp push --force
+
+      - name: Update Web App deployment
+        env:
+          APPS_SCRIPT_DEPLOYMENT_ID: ${{ secrets.APPS_SCRIPT_DEPLOYMENT_ID }}
+        run: |
+          if [ -z "$APPS_SCRIPT_DEPLOYMENT_ID" ]; then
+            echo "::warning::Secret APPS_SCRIPT_DEPLOYMENT_ID non impostato: codice caricato su @HEAD ma il deployment Web App (/exec) non è stato aggiornato."
+            exit 0
+          fi
+
+          APP_VER=$(node -e "
+            const fs = require('fs');
+            const m = fs.readFileSync('backend/Code.gs', 'utf8').match(/APP_VERSION\s*=\s*['\"]([^'\"]+)['\"]/);
+            console.log(m ? m[1] : 'unknown');
+          ")
+          SHORT_SHA="${GITHUB_SHA::7}"
+          DESC="Auto-deploy v${APP_VER} (${SHORT_SHA})"
+          DEPLOYMENT_ID="$(printf '%s' "$APPS_SCRIPT_DEPLOYMENT_ID" | tr -d '[:space:]')"
+
+          clasp update-deployment "$DEPLOYMENT_ID" --description "$DESC"
+          echo "Deployment aggiornato: ${DESC}"
+
+      - name: Cleanup credentials
+        if: always()
+        run: rm -f "$HOME/.clasprc.json" .clasp.json

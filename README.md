@@ -73,6 +73,17 @@ In Apps Script vai su **Impostazioni progetto** (icona ⚙️ a sinistra) → sc
 
 > **Importante:** ogni volta che aggiorni `backend/Code.gs`, salva e fai **Esegui il deployment → Gestisci deployment → Modifica (✏️) → Versione: Nuova versione → Esegui deployment** per aggiornare l'URL attivo (altrimenti la PWA mostrerà un banner giallo di avviso).
 
+#### Deploy automatico su Apps Script (GitHub Actions + `clasp`)
+Il repository include il workflow [`.github/workflows/deploy-apps-script.yml`](.github/workflows/deploy-apps-script.yml) e il manifest [`backend/appsscript.json`](backend/appsscript.json) per sincronizzare e ridistribuire automaticamente `backend/Code.gs` a ogni push su `main` (senza cambiare l'URL `/exec`). Configurazione **una tantum**:
+1. Attiva **Google Apps Script API** da [script.google.com/home/usersettings](https://script.google.com/home/usersettings).
+2. Sul tuo PC (con Node.js installato), esegui `npx @google/clasp@3 login` e autorizza il tuo account Google: verrà creato il file `~/.clasprc.json`.
+3. In GitHub vai su **Settings → Secrets and variables → Actions → New repository secret** e aggiungi:
+   - **`CLASPRC_JSON`**: l'intero contenuto JSON del file `~/.clasprc.json`.
+   - **`APPS_SCRIPT_ID`**: l'ID script visibile in Apps Script → **Impostazioni progetto → ID script**.
+   - **`APPS_SCRIPT_DEPLOYMENT_ID`**: l'ID del deployment attivo visibile in Apps Script → **Gestisci deployment → ID deployment** (è la stringa tra `/macros/s/` e `/exec` nel tuo URL Web App).
+4. Per lanciare subito un primo allineamento manuale vai nella scheda **Actions → Deploy Apps Script → Run workflow**.
+> **Nota:** `clasp push --force` sostituisce i file su Apps Script con quelli della cartella `backend/` del repository: fai quindi tutte le modifiche al codice su GitHub/in locale, non direttamente nell'editor web di Apps Script.
+
 ### 6. Attivare GitHub Pages
 1. Apri il repository su GitHub → **Settings → Pages**.
 2. In **Build and deployment → Source**, seleziona **Deploy from a branch**.
