@@ -2730,18 +2730,48 @@ function callGeminiJsonGrounded(cfg, prompt, temperature, opts) {
   return { data: data, usedSearch: false };
 }
 
+function writeTxClassificationColumns(txSheet, allTx) {
+  const lastRow = txSheet.getLastRow();
+  if (lastRow < 2 || !allTx.length) return;
+  const colRange = txSheet.getRange(2, 13, lastRow - 1, 3);
+  const colValues = colRange.getValues();
+  allTx.forEach((tx) => {
+    const arrIdx = tx._row - 2;
+    if (arrIdx >= 0 && arrIdx < colValues.length) {
+      colValues[arrIdx][0] = tx.Categoria;
+      colValues[arrIdx][1] = tx.Fonte_Categoria;
+      colValues[arrIdx][2] = tx.Flag_Verifica;
+    }
+  });
+  colRange.setValues(colValues);
+  invalidateReqCache('tx');
+}
+
 function runGeminiCategorizationChunks(ss, cfg, startMs, maxChunks) {
   const txSheet = ss.getSheetByName(SHEET_NAMES.TX);
   const configMap = readConfigMap(ss);
   const activeCategories = getActiveOutCategories(configMap);
   const allTx = readTransactions(ss);
   const expenseRows = allTx.filter((t) => t.Tipo === 'Uscita' && t.Importo_Netto < 0);
+  let rentFixed = 0;
+  if (cfg.RENT_MATCH) {
+    allTx.forEach((t) => {
+      if (t.Fonte_Categoria === 'Da_Categorizzare' && t.Importo_Netto < 0 &&
+          matchesAnyName((t.Descrizione || '') + ' ' + (t.Dettaglio_Raw || ''), cfg.RENT_MATCH)) {
+        t.Categoria = 'Casa';
+        t.Fonte_Categoria = 'Regola_Affitto';
+        t.Flag_Verifica = '';
+        rentFixed++;
+      }
+    });
+    if (rentFixed > 0) writeTxClassificationColumns(txSheet, allTx);
+  }
   const pending = allTx.filter((t) => t.Fonte_Categoria === 'Da_Categorizzare' && t.Importo_Netto < 0);
 
   if (pending.length === 0) {
     const totExp = expenseRows.length;
     return {
-      categorized: 0,
+      categorized: rentFixed,
       remaining: 0,
       totalExpenses: totExp,
       categorizedExpenses: totExp,
@@ -2937,7 +2967,7 @@ function runGeminiCategorizationChunks(ss, cfg, startMs, maxChunks) {
   const pctComplete = totalExpenses > 0 ? Math.round((categorizedExpenses / totalExpenses) * 100) : 100;
 
   return {
-    categorized: categorizedRows,
+    categorized: categorizedRows + rentFixed,
     remaining: remaining,
     totalExpenses: totalExpenses,
     categorizedExpenses: categorizedExpenses,
@@ -2971,6 +3001,40 @@ function handleCategorizePendingAI(payload) {
     tokenUsage: res.tokenUsage,
     dashboard: buildDashboardResponse(ss).dashboard,
   };
+}
+
+// Batch automatico ogni 3 ore (trigger a tempo). Esegue l'AI solo se ci sono movimenti 'Da_Categorizzare'.
+function scheduledCategorizePending() {
+  const startMs = Date.now();
+  resetReqCache();
+  try {
+    withScriptLock(() => {
+      const cfg = getScriptConfig();
+      const ss = getSpreadsheet();
+      const pending = readTransactions(ss).filter((t) => t.Fonte_Categoria === 'Da_Categorizzare' && t.Importo_Netto < 0);
+      if (pending.length === 0) return;
+      invalidateDashboardCache();
+      if (!cfg.GEMINI_API_KEY) {
+        // Senza AI applichiamo comunque la regola affitto
+        runGeminiCategorizationChunks(ss, { RENT_MATCH: cfg.RENT_MATCH, GEMINI_ENABLE_SEARCH: false }, startMs, 0.0001);
+        return;
+      }
+      runGeminiCategorizationChunks(ss, cfg, startMs, 5);
+    }, 5000);
+  } catch (err) {
+    console.error('scheduledCategorizePending: ' + (err && err.message ? err.message : err));
+  } finally {
+    clearReqCache();
+  }
+}
+
+// Da eseguire UNA VOLTA dall'editor Apps Script: crea il trigger ogni 3 ore (idempotente).
+function installCategorizationTrigger() {
+  ScriptApp.getProjectTriggers().forEach((t) => {
+    if (t.getHandlerFunction() === 'scheduledCategorizePending') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('scheduledCategorizePending').timeBased().everyHours(3).create();
+  return 'Trigger creato: scheduledCategorizePending ogni 3 ore.';
 }
 
 function generateAndSaveWeeklyReport(ss, cfg) {
@@ -4495,7 +4559,11 @@ function handleIngestNotification(payload) {
   const rules = readRules(ss);
   if (tx.Tipo === 'Uscita') {
     const matchedRule = findRuleMatch(tx.Descrizione, rules);
-    if (matchedRule) {
+    if (cfg.RENT_MATCH && matchesAnyName(tx.Descrizione + ' ' + tx.Dettaglio_Raw, cfg.RENT_MATCH)) {
+      tx.Categoria = 'Casa';
+      tx.Fonte_Categoria = 'Regola_Affitto';
+      tx.Flag_Verifica = 'Push';
+    } else if (matchedRule) {
       applyRuleOverride(tx, matchedRule);
       tx.Flag_Verifica = 'Push';
     }
