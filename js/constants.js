@@ -1,4 +1,4 @@
-export const REQUIRED_BACKEND_VERSION = '3.0.0';
+export const REQUIRED_BACKEND_VERSION = '3.1.0';
 export const DEFAULT_LIVE_API_URL = 'https://script.google.com/macros/s/AKfycbxskAS3IlgkSXwEAU7eGIEUhFiIVlGMqWIki0XOio03foEaqsAY9ve3VZ1qtSFJoXeNjg/exec';
 
 export const CATEGORIES_OUT = [
@@ -98,13 +98,13 @@ export function getCategoryColor(name) {
 export const SILO_META = {
   bbva: {
     label: 'BBVA',
-    sublabel: 'Conto personale',
+    sublabel: 'Fondo emergenza',
     color: '#38bdf8',
     bgGrad: 'linear-gradient(180deg, rgba(56,189,248,0.92) 0%, rgba(14,165,233,0.78) 100%)',
   },
   webank: {
     label: 'Webank',
-    sublabel: 'Conto personale',
+    sublabel: 'Conto principale',
     color: '#818cf8',
     bgGrad: 'linear-gradient(180deg, rgba(129,140,248,0.92) 0%, rgba(99,102,241,0.78) 100%)',
   },
@@ -115,8 +115,8 @@ export const SILO_META = {
     bgGrad: 'linear-gradient(180deg, rgba(45,212,191,0.92) 0%, rgba(20,184,166,0.78) 100%)',
   },
   pac: {
-    label: 'PAC / Titoli',
-    sublabel: 'Solo versato',
+    label: 'Conto Titoli',
+    sublabel: 'Investimenti',
     color: '#f5c451',
     bgGrad: 'linear-gradient(180deg, rgba(245,196,81,0.92) 0%, rgba(217,155,38,0.78) 100%)',
   },

@@ -1097,6 +1097,7 @@ export async function saveConfigValues(settings, payload) {
       'spese_mensili_prospetto',
       'pac_rendimento_attuale_pct',
       'pac_rendimento_atteso_pct',
+      'fondo_emergenza_mesi',
     ].forEach((k) => {
       if (Object.prototype.hasOwnProperty.call(payload, k)) {
         state.config[k] = payload[k] === '' ? '' : String(payload[k]);
@@ -1121,6 +1122,8 @@ export async function saveConfigValues(settings, payload) {
       'budget_mensili_custom_100_all',
       'couple_transfer_month_overrides',
       'forfait_tx_ids',
+      'spese_fisse_manuali',
+      'spese_fisse_escluse',
     ].forEach((jk) => {
       if (Object.prototype.hasOwnProperty.call(payload, jk)) {
         const val = payload[jk];

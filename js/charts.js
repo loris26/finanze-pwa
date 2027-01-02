@@ -186,7 +186,7 @@ export function renderFlowsBarChart(el, monthlySeries, privacyMode) {
         itemStyle: { color: '#818cf8' },
       },
       {
-        name: '→ PAC',
+        name: '→ Conto Titoli',
         type: 'bar',
         stack: 'flows',
         data: pacData,
@@ -227,6 +227,7 @@ export function renderFlowsSankeyChart(el, sankeyLinks, privacyMode) {
     'Entrate BBVA': '#38bdf8',
     'Revolut': '#2dd4bf',
     'Webank': '#818cf8',
+    'Conto Titoli': '#f5c451',
     'PAC (Versato)': '#f5c451',
     'Contanti': '#34d399',
     'Spese dirette BBVA': '#fb923c',
@@ -803,7 +804,7 @@ export function renderNetWorthHistoryChart(el, points, shareMode = '50', privacy
         return `<div>
           <div style="color:${t.tooltipSub};font-size:11px;margin-bottom:4px;">${escapeHtml(formatMonthLabel(pt.month))} (${escapeHtml(formatDateIT(pt.date))})</div>
           <div style="display:flex;justify-content:space-between;gap:14px;"><span>Liquidità</span><strong style="font-family:JetBrains Mono,monospace;color:#38bdf8;">${escapeHtml(moneyExactLabel(liqVals[idx], privacyMode))}</strong></div>
-          <div style="display:flex;justify-content:space-between;gap:14px;"><span>PAC versato</span><strong style="font-family:JetBrains Mono,monospace;color:#f5c451;">${escapeHtml(moneyExactLabel(pacVals[idx], privacyMode))}</strong></div>
+          <div style="display:flex;justify-content:space-between;gap:14px;"><span>Conto Titoli</span><strong style="font-family:JetBrains Mono,monospace;color:#f5c451;">${escapeHtml(moneyExactLabel(pacVals[idx], privacyMode))}</strong></div>
           <div style="display:flex;justify-content:space-between;gap:14px;border-top:1px solid ${t.tooltipBorder};margin-top:4px;padding-top:4px;"><span>Totale</span><strong style="font-family:JetBrains Mono,monospace;">${escapeHtml(moneyExactLabel(totVals[idx], privacyMode))}</strong></div>
           ${deltaHtml}
         </div>`;
@@ -841,7 +842,7 @@ export function renderNetWorthHistoryChart(el, points, shareMode = '50', privacy
         areaStyle: { color: 'rgba(56,189,248,0.28)' },
       },
       {
-        name: 'PAC (versato)',
+        name: 'Conto Titoli',
         type: 'line',
         stack: 'nw',
         smooth: true,
@@ -1012,7 +1013,7 @@ export function renderProjectionTimelineChart(el, timeline, privacyMode = false)
         return `<div>
           <div style="color:${t.tooltipSub};font-size:11px;margin-bottom:4px;">${escapeHtml(formatMonthLabel(pt.month))}</div>
           <div style="display:flex;justify-content:space-between;gap:14px;"><span>Liquidità</span><strong style="font-family:JetBrains Mono,monospace;color:#38bdf8;">${escapeHtml(moneyExactLabel(liqVals[idx], privacyMode))}</strong></div>
-          <div style="display:flex;justify-content:space-between;gap:14px;"><span>PAC stimato</span><strong style="font-family:JetBrains Mono,monospace;color:#f5c451;">${escapeHtml(moneyExactLabel(pacVals[idx], privacyMode))}</strong></div>
+          <div style="display:flex;justify-content:space-between;gap:14px;"><span>Conto Titoli stimato</span><strong style="font-family:JetBrains Mono,monospace;color:#f5c451;">${escapeHtml(moneyExactLabel(pacVals[idx], privacyMode))}</strong></div>
           <div style="display:flex;justify-content:space-between;gap:14px;border-top:1px solid ${t.tooltipBorder};margin-top:4px;padding-top:4px;"><span>Totale</span><strong style="font-family:JetBrains Mono,monospace;">${escapeHtml(moneyExactLabel(totVals[idx], privacyMode))}</strong></div>
         </div>`;
       },
@@ -1049,7 +1050,7 @@ export function renderProjectionTimelineChart(el, timeline, privacyMode = false)
         areaStyle: { color: 'rgba(56,189,248,0.26)' },
       },
       {
-        name: 'PAC stimato',
+        name: 'Conto Titoli stimato',
         type: 'line',
         stack: 'proj',
         smooth: true,
@@ -1099,7 +1100,7 @@ export function renderPacMonthlyTrendChart(el, monthlySeries, privacyMode = fals
         if (!p) return '';
         const valStr = privacyMode ? '•••• €' : formatEur(p.value);
         const avgStr = privacyMode ? '•••• €' : formatEur(avg);
-        return `<strong>${p.axisValue}</strong><br/>Versato PAC: <strong>${valStr}</strong><br/><span style="opacity:0.75;">Media periodo: ${avgStr}/mese</span>`;
+        return `<strong>${p.axisValue}</strong><br/>Versato Conto Titoli: <strong>${valStr}</strong><br/><span style="opacity:0.75;">Media periodo: ${avgStr}/mese</span>`;
       },
     },
     grid: { top: 28, left: 8, right: 16, bottom: 26, containLabel: true },
@@ -1121,7 +1122,7 @@ export function renderPacMonthlyTrendChart(el, monthlySeries, privacyMode = fals
     },
     series: [
       {
-        name: 'PAC Trade Republic',
+        name: 'Conto Titoli',
         type: 'bar',
         barMaxWidth: 28,
         data: vals,

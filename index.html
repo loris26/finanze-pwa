@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="description" content="Progressive Web App personale per tracciare i 5 silos finanziari (BBVA, Webank, Revolut cointestato, PAC, Contanti) con Google Drive e Gemini AI." />
+  <meta name="description" content="Progressive Web App personale per tracciare i 5 silos finanziari (BBVA, Webank, Revolut cointestato, Conto Titoli, Contanti) con Google Drive e Gemini AI." />
   <meta name="theme-color" id="themeColorMeta" content="#090c10" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -81,7 +81,7 @@
         </nav>
 
         <div class="header-actions">
-          <button id="headerNetChipBtn" class="net-chip net-chip-btn desktop-only-chip" type="button" title="Imposta rendimento attuale Trade Republic" aria-label="Patrimonio netto, clicca per gestire rendimento Trade Republic">
+          <button id="headerNetChipBtn" class="net-chip net-chip-btn desktop-only-chip" type="button" title="Imposta rendimento attuale Conto Titoli" aria-label="Patrimonio netto, clicca per gestire rendimento Conto Titoli">
             <span>Patrimonio</span>
             <strong id="headerNetWorth" class="money">—</strong>
           </button>
@@ -178,10 +178,10 @@
             <div class="wealth-hero-controls">
               <div class="segmented compact" role="group" aria-label="Vista patrimonio liquido o totale">
                 <button id="wealthLiquidBtn" type="button" class="active" data-wealth-mode="liquid">Liquido</button>
-                <button id="wealthTotalBtn" type="button" data-wealth-mode="total">Totale (+PAC)</button>
+                <button id="wealthTotalBtn" type="button" data-wealth-mode="total">Totale (+Titoli)</button>
               </div>
-              <button id="silosTrBadgeBtn" class="badge ai clickable-badge" type="button" title="Modifica rendimento attuale Trade Republic">
-                Rend. TR: 0%
+              <button id="silosTrBadgeBtn" class="badge ai clickable-badge" type="button" title="Modifica rendimento attuale Conto Titoli">
+                Rend. Titoli: 0%
               </button>
             </div>
           </div>
@@ -202,6 +202,32 @@
             </div>
           </div>
           <div id="kpiGrid" class="kpi-grid"></div>
+        </div>
+      </div>
+
+      <!-- 1B. ASSET ALLOCATION & FONDO EMERGENZA (BBVA) + CASH DRAG -->
+      <div class="card card-allocation" id="assetAllocationCard">
+        <div class="collapsible-head">
+          <div class="collapsible-head-main">
+            <h2 class="card-title">Asset Allocation &amp; Fondo Emergenza</h2>
+            <p id="assetAllocSubtitle" class="card-subtitle">Operativo (Webank/Revolut/Contanti) · Emergenza (BBVA) · Investimenti (Conto Titoli)</p>
+          </div>
+          <div class="card-header-actions">
+            <div id="efTargetGroup" class="segmented compact" role="group" aria-label="Target fondo emergenza in mesi" title="Target mesi fondo emergenza BBVA">
+              <button type="button" data-ef-months="3">3M</button>
+              <button type="button" data-ef-months="6" class="active">6M</button>
+              <button type="button" data-ef-months="9">9M</button>
+              <button type="button" data-ef-months="12">12M</button>
+            </div>
+            <button class="collapse-btn" type="button" data-collapse="assetAllocation" aria-expanded="true" aria-controls="assetAllocationBody" aria-label="Comprimi o espandi asset allocation" title="Comprimi / Espandi">
+              <svg class="collapse-chevron" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div id="assetAllocationBody" class="collapsible-body">
+          <div id="assetAllocationContent"></div>
         </div>
       </div>
 
@@ -262,7 +288,7 @@
           <div class="card-header">
             <div>
               <h2 class="card-title">Evoluzione Patrimonio</h2>
-              <p id="netWorthHistorySub" class="card-subtitle">Liquidità + PAC mese per mese</p>
+              <p id="netWorthHistorySub" class="card-subtitle">Liquidità + Conto Titoli mese per mese</p>
             </div>
             <span id="netWorthDeltaPill" class="nw-delta-pill pos" style="display:none;">—</span>
           </div>
@@ -270,11 +296,11 @@
         </div>
       </div>
 
-      <!-- 4. ANALISI UNIFICATA: Categorie di spesa (+ Trend mensile & Movimenti) | Flussi | Entrate | Trend PAC | Entrate vs Spese -->
+      <!-- 4. ANALISI UNIFICATA: Categorie di spesa | Flussi | Entrate | Conto Titoli | Entrate vs Spese | Costi Fissi -->
       <div class="card" id="detailContiCard">
         <div class="card-header detail-header-clean">
           <div>
-            <h2 class="card-title">Analisi Spese, Flussi &amp; PAC</h2>
+            <h2 class="card-title">Analisi Spese, Flussi &amp; Titoli</h2>
             <p id="detailRangeSubtitle" class="card-subtitle">Tocca una categoria per vedere subito movimenti e trend qui accanto</p>
           </div>
           <div class="detail-header-actions">
@@ -292,8 +318,9 @@
               <button id="exploreSpendingBtn" type="button" class="active" data-explore="spending">Categorie di spesa</button>
               <button id="exploreFlowsBtn" type="button" data-explore="flows">Flussi tra conti</button>
               <button id="exploreIncomeBtn" type="button" data-explore="income">Entrate</button>
-              <button id="explorePacBtn" type="button" data-explore="pac">Trend PAC</button>
+              <button id="explorePacBtn" type="button" data-explore="pac">Conto Titoli</button>
               <button id="exploreCashflowBtn" type="button" data-explore="cashflow">Entrate vs Spese</button>
+              <button id="exploreFixedBtn" type="button" data-explore="fixed">Costi Fissi</button>
             </div>
             <div id="catChartToggle" class="segmented compact" role="group" aria-label="Tipo grafico categorie">
               <button type="button" class="active" data-cat-chart="donut">Ciambella</button>
@@ -426,6 +453,9 @@
                       <button type="button" data-detail-sort="amount">Importo ↓</button>
                     </div>
                   </div>
+                  <div class="detail-tx-search-wrap">
+                    <input id="detailTxSearchInput" class="input input-sm" type="search" placeholder="Cerca esercente, categoria, conto o importo..." autocomplete="off" />
+                  </div>
                   <div id="detailTxList" class="tx-list detail-scroll-list"></div>
                 </div>
 
@@ -493,16 +523,63 @@
             <div id="incomeListEl" class="tx-list" style="margin-top:12px;"></div>
           </div>
 
-          <!-- SEZIONE D: TREND MENSILE PAC / TRADE REPUBLIC -->
+          <!-- SEZIONE D: TREND MENSILE CONTO TITOLI -->
           <div id="pacTrendSection" style="display:none;">
             <div id="pacTrendSummaryGrid" class="flows-summary-grid"></div>
-            <div id="pacTrendChartEl" class="chart-box tall" aria-label="Grafico andamento mensile PAC Trade Republic"></div>
+            <div id="pacTrendChartEl" class="chart-box tall" aria-label="Grafico andamento mensile Conto Titoli"></div>
           </div>
 
-          <!-- SEZIONE E: ENTRATE VS SPESE (AREA SOVRAPPOSTA) -->
+          <!-- SEZIONE E: ENTRATE VS SPESE (AREA SOVRAPPOSTA + SURPLUS/DEFICIT & MESI IN VERDE) -->
           <div id="cashflowSection" style="display:none;">
             <div id="cashflowSummaryGrid" class="flows-summary-grid"></div>
             <div id="cashflowAreaChartEl" class="chart-box tall" aria-label="Grafico ad area sovrapposta entrate e spese"></div>
+            <div id="cashflowMonthlyPills" class="cashflow-monthly-pills"></div>
+          </div>
+
+          <!-- SEZIONE F: SPESE FISSE & ABBONAMENTI (AUTO + MANUALI + ALERT AUMENTI) -->
+          <div id="fixedExpensesSection" style="display:none;">
+            <div id="fixedExpensesSummaryGrid" class="flows-summary-grid"></div>
+            <div class="fixed-toolbar-row">
+              <span id="fixedExpensesHint" class="detail-hint">Raccolte automaticamente dalle spese ricorrenti + voci manuali</span>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button id="restoreExcludedFixedBtn" class="btn btn-secondary btn-sm" type="button" style="display:none;">Ripristina nascoste</button>
+                <button id="toggleFixedFormBtn" class="btn btn-primary btn-sm" type="button">+ Aggiungi spesa fissa</button>
+              </div>
+            </div>
+            <form id="fixedExpenseForm" class="form-grid fixed-add-form" style="display:none;">
+              <div class="field">
+                <label for="fixedTitle">Nome spesa / abbonamento</label>
+                <input id="fixedTitle" class="input input-sm" type="text" maxlength="80" placeholder="Es. Palestra, Affitto, Fibra..." required />
+              </div>
+              <div class="field">
+                <label for="fixedAmount">Importo (€)</label>
+                <input id="fixedAmount" class="input input-sm mono" type="number" step="0.01" min="0.01" placeholder="45.00" required />
+              </div>
+              <div class="field">
+                <label for="fixedRecurrence">Frequenza</label>
+                <select id="fixedRecurrence" class="select select-sm">
+                  <option value="mensile">Mensile</option>
+                  <option value="bimestrale">Bimestrale</option>
+                  <option value="annuale">Annuale</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="fixedScope">Modalità</label>
+                <select id="fixedScope" class="select select-sm">
+                  <option value="personal">Personale (100%)</option>
+                  <option value="couple">Coppia · Revolut (50% / 100%)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="fixedCategory">Categoria</label>
+                <select id="fixedCategory" class="select select-sm"></select>
+              </div>
+              <div class="field" style="display:flex;align-items:flex-end;gap:6px;">
+                <button id="fixedSaveBtn" class="btn btn-primary btn-sm" type="submit" style="flex:1;">Salva</button>
+                <button id="fixedCancelBtn" class="btn btn-secondary btn-sm" type="button">Annulla</button>
+              </div>
+            </form>
+            <div id="fixedExpensesList" class="tx-list" style="margin-top:10px;"></div>
           </div>
         </div>
       </div>
@@ -573,7 +650,7 @@
           <div class="card-header">
             <div>
               <h2 class="card-title">Prospetto Futuro</h2>
-              <p id="projectionSubtitle" class="card-subtitle">Simulazione liquida netta + PAC (0% = solo capitale versato)</p>
+              <p id="projectionSubtitle" class="card-subtitle">Simulazione liquida netta + Conto Titoli (0% = solo capitale versato)</p>
             </div>
             <div class="segmented compact" role="group" aria-label="Orizzonte temporale">
               <button type="button" data-horizon="6">6M</button>
@@ -602,15 +679,15 @@
               <small id="projExpensesHint" class="helper-text" style="margin:3px 0 0;font-size:11px;">Proposto: personali + 50% Revolut</small>
             </div>
             <div class="field">
-              <label for="projPacMonthly">PAC mensile (€)</label>
+              <label for="projPacMonthly">Conto Titoli (€/mese)</label>
               <input id="projPacMonthly" class="input mono" type="number" min="0" step="10" value="200" placeholder="200" />
             </div>
             <div class="field">
               <label for="projTargetYear">Anno obiettivo (opz.)</label>
               <input id="projTargetYear" class="input mono" type="number" min="2027" max="2075" step="1" placeholder="es. 2037" />
             </div>
-            <div class="field" title="Guadagno/perdita attuale % visibile oggi su Trade Republic">
-              <label for="projCurrentReturn">Rendimento attuale TR (%)</label>
+            <div class="field" title="Guadagno/perdita attuale % accumulato sul Conto Titoli">
+              <label for="projCurrentReturn">Rendimento attuale (%)</label>
               <input id="projCurrentReturn" class="input mono" type="number" min="-95" max="500" step="0.1" value="0" placeholder="0" />
             </div>
             <div class="field" title="Rendimento medio annuo ipotizzato da oggi in avanti">
@@ -626,7 +703,7 @@
           </div>
           <div id="projPacHistoryBar" class="proj-pac-history">
             <div class="proj-pac-history-left">
-              <label for="projPacAvgSelect">Media PAC storica</label>
+              <label for="projPacAvgSelect">Media versamenti storica</label>
               <select id="projPacAvgSelect" class="select select-sm"></select>
             </div>
             <div class="proj-pac-history-right">
@@ -816,7 +893,7 @@
           <div class="card-header" style="margin-bottom:10px;">
             <div>
               <h3 class="card-title">Sincronizzazione Google Drive</h3>
-              <p id="lastSyncLabel" class="card-subtitle">Importa nuovi file BBVA, Webank, Revolut e Trade Republic senza duplicati</p>
+              <p id="lastSyncLabel" class="card-subtitle">Importa nuovi file BBVA, Webank, Revolut e Conto Titoli senza duplicati</p>
             </div>
             <button id="openRulesManagerBtn" class="btn btn-secondary btn-sm" type="button">Regole &amp; Categorie</button>
           </div>
@@ -951,11 +1028,11 @@
     </div>
   </div>
 
-  <!-- Modale Rendimento Attuale PAC / Trade Republic -->
+  <!-- Modale Rendimento Attuale Conto Titoli -->
   <div id="pacReturnModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pacReturnModalTitle">
     <div class="modal-sheet">
       <div class="modal-header">
-        <h2 id="pacReturnModalTitle" class="modal-title">Rendimento attuale PAC / Titoli</h2>
+        <h2 id="pacReturnModalTitle" class="modal-title">Rendimento attuale Conto Titoli</h2>
         <button id="closePacReturnBtn" class="icon-btn" type="button" aria-label="Chiudi">✕</button>
       </div>
       <div class="pac-modal-summary">
@@ -973,14 +1050,14 @@
         </div>
       </div>
       <div class="field">
-        <label for="pacModalReturnPct">Rendimento attuale % (da Trade Republic)</label>
+        <label for="pacModalReturnPct">Rendimento attuale accumulato (%)</label>
         <input id="pacModalReturnPct" class="input mono" type="number" min="-95" max="500" step="0.1" placeholder="es. 6.4 oppure -3.2" />
       </div>
       <label class="checkbox-row">
         <input id="pacModalUseReturn" type="checkbox" />
-        <span>Applica questo rendimento al Patrimonio Netto e al silos PAC</span>
+        <span>Applica questo rendimento al Patrimonio Netto e al Conto Titoli</span>
       </label>
-      <p class="helper-text" style="margin:0;">Se disattivato, Patrimonio e silos PAC mostrano solo il capitale effettivamente versato (zero doppio conteggio nel Prospetto Futuro).</p>
+      <p class="helper-text" style="margin:0;">Se disattivato, Patrimonio e Conto Titoli mostrano solo il capitale effettivamente versato (zero doppio conteggio nel Prospetto Futuro).</p>
       <div class="btn-row" style="margin-top:6px;">
         <button id="savePacReturnBtn" class="btn btn-primary" type="button" style="flex:1;">Salva</button>
         <button id="cancelPacReturnBtn" class="btn btn-secondary" type="button">Chiudi</button>

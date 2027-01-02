@@ -158,6 +158,7 @@ const state = {
   cashDirty: true,
   detailResult: null,
   detailSortedRows: [],
+  detailTxSearch: '',
   detailVisibleCount: DETAIL_TX_INITIAL_LIMIT,
   detailParamsKey: '',
   detailAbortCtrl: null,
@@ -1099,6 +1100,14 @@ function renderCashflowSection(view) {
   const savingsRate = totalInc > 0 ? round2((net / totalInc) * 100) : 0;
   const divisor = Math.max(1, periodInfo.isSubMonth ? 1 : (periodInfo.months || series.length || 1));
 
+  // Conteggio Mesi / Periodi in verde vs in rosso
+  const activePeriods = series.filter((p) => p.income > 0 || p.expenses > 0);
+  const greenCount = activePeriods.filter((p) => (p.income - p.expenses) >= -0.01).length;
+  const redCount = activePeriods.length - greenCount;
+  const greenRatio = activePeriods.length > 0 ? greenCount / activePeriods.length : 1;
+  const greenColor = greenRatio >= 0.7 ? 'var(--contanti)' : (greenRatio >= 0.5 ? 'var(--warn)' : 'var(--expense)');
+  const periodUnit = granularity === 'month' ? 'Mesi in verde' : (granularity === 'week' ? 'Settimane in verde' : 'Giorni in verde');
+
   const grid = document.getElementById('cashflowSummaryGrid');
   if (grid) {
     const netColor = net >= 0 ? 'var(--contanti)' : 'var(--expense)';
@@ -1116,9 +1125,38 @@ function renderCashflowSection(view) {
       <div class="mini-stat">
         <div class="mini-stat-label">Saldo netto</div>
         <div class="mini-stat-val" style="color:${netColor};">${moneySpan(net, { signed: true })}</div>
-        <div class="kpi-note">${totalInc > 0 ? `Tasso risparmio ${escapeHtml(formatPct(savingsRate, { decimals: 1 }))}` : `Su ${escapeHtml(periodInfo.label)}`}</div>
+        <div class="kpi-note">${totalInc > 0 ? `Risparmio ${escapeHtml(formatPct(savingsRate, { decimals: 1 }))}` : `Su ${escapeHtml(periodInfo.label)}`}</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">${escapeHtml(periodUnit)}</div>
+        <div class="mini-stat-val" style="color:${greenColor};">${activePeriods.length > 0 ? `${greenCount} / ${activePeriods.length}` : '—'}</div>
+        <div class="kpi-note">${activePeriods.length === 0 ? 'Nessun movimento' : (redCount === 0 ? 'Tutti chiusi in verde ✓' : `${redCount} in rosso`)}</div>
       </div>
     `;
+  }
+
+  const pillsEl = document.getElementById('cashflowMonthlyPills');
+  if (pillsEl) {
+    if (granularity === 'month' && activePeriods.length > 0) {
+      pillsEl.style.display = 'flex';
+      pillsEl.innerHTML = series
+        .filter((p) => p.income > 0 || p.expenses > 0)
+        .map((p) => {
+          const diff = round2(p.income - p.expenses);
+          const isPos = diff >= -0.01;
+          const lbl = `${p.key.slice(5, 7)}/${p.key.slice(2, 4)}`;
+          return `
+            <span class="cf-month-pill ${isPos ? 'pos' : 'neg'}" title="Entrate ${formatEur(p.income)} · Spese ${formatEur(p.expenses)}">
+              <span class="cf-month-lbl">${escapeHtml(lbl)}</span>
+              <strong class="mono">${moneySpan(diff, { signed: true, compact: true })}</strong>
+            </span>
+          `;
+        })
+        .join('');
+    } else {
+      pillsEl.style.display = 'none';
+      pillsEl.innerHTML = '';
+    }
   }
 
   const chartEl = document.getElementById('cashflowAreaChartEl');
@@ -1129,6 +1167,197 @@ function renderCashflowSection(view) {
       privacyMode: state.ui.privacyMode,
     }));
   }
+}
+
+function getActiveFixedExpensesObj() {
+  const dash = state.dashboard;
+  if (!dash || !dash.fixedExpenses) return null;
+  const key = activeViewKey();
+  return dash.fixedExpenses[key] || dash.fixedExpenses[state.ui.shareMode === '100' ? '100' : '50'] || null;
+}
+
+function populateFixedCategorySelect() {
+  const sel = document.getElementById('fixedCategory');
+  if (!sel) return;
+  const cur = sel.value || 'Casa';
+  const cats = activeOutCategories();
+  sel.innerHTML = cats.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+  if (cats.includes(cur)) sel.value = cur;
+}
+
+function renderFixedExpensesSection() {
+  const dash = state.dashboard;
+  if (!dash) return;
+  populateFixedCategorySelect();
+
+  const fe = getActiveFixedExpensesObj();
+  const isCouple = isCoupleMode();
+  const scopeSel = document.getElementById('fixedScope');
+  if (scopeSel && !document.getElementById('fixedExpenseForm')?.dataset.userTouched) {
+    scopeSel.value = isCouple ? 'couple' : 'personal';
+  }
+
+  const grid = document.getElementById('fixedExpensesSummaryGrid');
+  const listEl = document.getElementById('fixedExpensesList');
+  const hintEl = document.getElementById('fixedExpensesHint');
+  const restoreBtn = document.getElementById('restoreExcludedFixedBtn');
+
+  if (!fe) {
+    if (grid) grid.innerHTML = '';
+    if (listEl) listEl.innerHTML = '<div class="empty-state">Nessuna spesa fissa rilevata. Aggiungine una con <strong>+ Aggiungi spesa fissa</strong>.</div>';
+    return;
+  }
+
+  if (restoreBtn) {
+    restoreBtn.style.display = fe.excludedCount > 0 ? 'inline-flex' : 'none';
+    restoreBtn.textContent = `Ripristina nascoste (${fe.excludedCount})`;
+  }
+  if (hintEl) {
+    hintEl.textContent = isCouple
+      ? `Modalità Coppia (Revolut 100%) · ${fe.autoCount} auto + ${fe.manualCount} manuali`
+      : `Modalità Personale (conti 100% + Revolut 50%) · ${fe.autoCount} auto + ${fe.manualCount} manuali`;
+  }
+
+  const ratioColor = fe.commitRatioPct >= 65 ? 'var(--danger)' : (fe.commitRatioPct >= 50 ? 'var(--warn)' : 'var(--contanti)');
+  const incColor = fe.priceIncreaseCount > 0 ? 'var(--warn)' : 'var(--contanti)';
+
+  if (grid) {
+    grid.innerHTML = `
+      <div class="mini-stat">
+        <div class="mini-stat-label">Impegnati / mese</div>
+        <div class="mini-stat-val">${moneySpan(fe.totalMonthly)}</div>
+        <div class="kpi-note">${moneySpan(fe.totalAnnual)} / anno</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">Reddito impegnato</div>
+        <div class="mini-stat-val" style="color:${ratioColor};">${fe.monthlyIncomeRef > 0 ? escapeHtml(formatPct(fe.commitRatioPct, { decimals: 0 })) : '—'}</div>
+        <div class="kpi-note">${fe.monthlyIncomeRef > 0 ? `Su ${moneySpan(fe.monthlyIncomeRef)}/m` : 'Reddito base n/d'}</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">Reddito libero / mese</div>
+        <div class="mini-stat-val" style="color:var(--contanti);">${fe.monthlyIncomeRef > 0 ? moneySpan(fe.freeMonthlyIncome) : '—'}</div>
+        <div class="kpi-note">Prima delle spese variabili</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">Alert aumenti</div>
+        <div class="mini-stat-val" style="color:${incColor};">${fe.priceIncreaseCount > 0 ? `${fe.priceIncreaseCount} ↑` : '0 ✓'}</div>
+        <div class="kpi-note">${fe.priceIncreaseCount > 0 ? 'Rincari rilevati su ricorrenti' : 'Prezzi stabili'}</div>
+      </div>
+    `;
+  }
+
+  if (listEl) {
+    if (!fe.items || fe.items.length === 0) {
+      listEl.innerHTML = '<div class="empty-state">Nessuna spesa fissa attiva in questa modalità. Premi <strong>+ Aggiungi spesa fissa</strong> per inserirne una.</div>';
+    } else {
+      listEl.innerHTML = fe.items.map((it) => {
+        const ricLbl = it.ricorrenza === 'annuale' ? 'Annuale' : (it.ricorrenza === 'bimestrale' ? 'Bimestrale' : 'Mensile');
+        const eqNote = it.ricorrenza !== 'mensile' ? ` · ${moneySpan(it.amount)}/${it.ricorrenza === 'annuale' ? 'anno' : '2m'}` : '';
+        const incBadge = it.hasPriceIncrease
+          ? `<span class="badge verifica" title="Media precedente ${formatEur(it.prevAmount)} → ultimo ${formatEur(it.amount)}">↑ +${Math.round(it.priceDeltaPct)}%</span>`
+          : '';
+        const srcBadge = it.source === 'manual'
+          ? '<span class="badge manuale">Manuale</span>'
+          : '<span class="badge ai">Auto</span>';
+        const actionBtn = it.source === 'manual'
+          ? `<button type="button" class="btn btn-secondary btn-sm" data-fixed-delete="${escapeHtml(it.id)}" title="Elimina spesa fissa manuale">✕</button>`
+          : `<button type="button" class="btn btn-secondary btn-sm" data-fixed-hide="${escapeHtml(it.patternKey)}" title="Nascondi dalle spese fisse">✕</button>`;
+        return `
+          <div class="tx-row">
+            <div class="tx-main">
+              <div class="tx-desc">${escapeHtml(it.titolo)}</div>
+              <div class="tx-meta">
+                <span class="badge">${escapeHtml(it.category)}</span>
+                <span class="badge">${escapeHtml(ricLbl)}</span>
+                <span class="badge">${escapeHtml(it.account)}</span>
+                ${srcBadge}
+                ${incBadge}
+              </div>
+            </div>
+            <div class="detail-tx-right">
+              <div style="text-align:right;">
+                <div class="tx-amt neg">${moneySpan(-it.monthlyAmount)}<small style="font-weight:400;opacity:0.7;">/m</small></div>
+                ${eqNote ? `<div class="helper-text" style="margin:0;font-size:10.5px;">${eqNote}</div>` : ''}
+              </div>
+              ${actionBtn}
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+  }
+}
+
+function renderAssetAllocationCard() {
+  const dash = state.dashboard;
+  const card = document.getElementById('assetAllocationCard');
+  const box = document.getElementById('assetAllocationContent');
+  if (!dash || !card || !box) return;
+
+  if (isCoupleMode() || !dash.assetAllocation) {
+    card.style.display = 'none';
+    return;
+  }
+  card.style.display = 'block';
+
+  const aa = dash.assetAllocation;
+  document.querySelectorAll('#efTargetGroup [data-ef-months]').forEach((b) => {
+    b.classList.toggle('active', Number(b.dataset.efMonths) === aa.emergencyTargetMonths);
+  });
+
+  const efFillW = Math.min(100, Math.max(0, aa.emergencyProgressPct));
+  const efStatusCls = aa.emergencyProgressPct >= 100 ? 'ok' : (aa.emergencyProgressPct >= 50 ? 'warn' : 'over');
+
+  let actionLine = '';
+  if (aa.emergencyGapEur > 0) {
+    if (aa.suggestedToEmergencyEur >= 50) {
+      actionLine = `Mancano <strong>${moneySpan(aa.emergencyGapEur)}</strong> al target BBVA (${aa.emergencyTargetMonths} mesi) · puoi spostare circa <strong>${moneySpan(aa.suggestedToEmergencyEur)}</strong> da Webank al Fondo Emergenza.`;
+    } else {
+      actionLine = `Fondo Emergenza BBVA in costruzione: mancano <strong>${moneySpan(aa.emergencyGapEur)}</strong> per raggiungere ${aa.emergencyTargetMonths} mesi di autonomia.`;
+    }
+  } else if (aa.cashDragEur >= 100) {
+    actionLine = `Fondo Emergenza completo ✓ · <strong>Cash Drag: ${moneySpan(aa.cashDragEur)}</strong> di liquidità oltre target (valutabile per Conto Titoli).`;
+  } else {
+    actionLine = `Fondo Emergenza completo (${aa.emergencyCoverageMonths.toFixed(1).replace('.', ',')} mesi su BBVA) · allocazione equilibrata ✓`;
+  }
+
+  box.innerHTML = `
+    <div class="alloc-bar-track" aria-label="Ripartizione patrimonio">
+      <div class="alloc-seg op" style="width:${aa.operationalPct}%;" title="Operativo: ${formatPct(aa.operationalPct)}"></div>
+      <div class="alloc-seg ef" style="width:${aa.emergencyPct}%;" title="Fondo Emergenza BBVA: ${formatPct(aa.emergencyPct)}"></div>
+      <div class="alloc-seg inv" style="width:${aa.investmentsPct}%;" title="Conto Titoli: ${formatPct(aa.investmentsPct)}"></div>
+    </div>
+    <div class="alloc-legend-grid">
+      <div class="alloc-legend-item">
+        <span class="dot" style="background:var(--webank);"></span>
+        <span class="alloc-lbl">Operativo <small>(Webank · Rev · Cash)</small></span>
+        <strong class="mono">${moneySpan(aa.operationalBalance)}</strong>
+        <span class="alloc-pct mono">${escapeHtml(formatPct(aa.operationalPct, { decimals: 0 }))}</span>
+      </div>
+      <div class="alloc-legend-item">
+        <span class="dot" style="background:var(--bbva);"></span>
+        <span class="alloc-lbl">Fondo Emergenza <small>(BBVA)</small></span>
+        <strong class="mono">${moneySpan(aa.emergencyBalance)}</strong>
+        <span class="alloc-pct mono">${escapeHtml(formatPct(aa.emergencyPct, { decimals: 0 }))}</span>
+      </div>
+      <div class="alloc-legend-item">
+        <span class="dot" style="background:var(--pac);"></span>
+        <span class="alloc-lbl">Investimenti <small>(Conto Titoli)</small></span>
+        <strong class="mono">${moneySpan(aa.investmentsBalance)}</strong>
+        <span class="alloc-pct mono">${escapeHtml(formatPct(aa.investmentsPct, { decimals: 0 }))}</span>
+      </div>
+    </div>
+    <div class="alloc-ef-box">
+      <div class="alloc-ef-meta">
+        <span>Copertura Fondo Emergenza (BBVA): <strong class="mono">${escapeHtml(aa.emergencyCoverageMonths.toFixed(1).replace('.', ','))} / ${aa.emergencyTargetMonths} mesi</strong></span>
+        <span class="mono" style="color:var(--text-secondary);">Target: ${moneySpan(aa.emergencyTargetEur)}</span>
+      </div>
+      <div class="budget-pace-track" style="height:7px;">
+        <div class="budget-pace-fill ${efStatusCls}" style="width:${efFillW}%;"></div>
+      </div>
+      <div class="alloc-action-note">${actionLine}</div>
+    </div>
+  `;
 }
 
 function renderPacTrendSection(view) {
@@ -1240,8 +1469,8 @@ function renderSilosHeroAndGrid() {
   if (trBtn) {
     trBtn.style.display = isCouple ? 'none' : '';
     trBtn.textContent = pacUsingRet
-      ? `Rend. TR: ${formatPct(pacRetPct, { signed: true })}`
-      : 'Rend. TR: 0%';
+      ? `Rend. Titoli: ${formatPct(pacRetPct, { signed: true })}`
+      : 'Rend. Titoli: 0%';
     trBtn.className = `badge ${pacUsingRet ? 'manuale' : 'ai'} clickable-badge`;
   }
 
@@ -1339,13 +1568,14 @@ function renderExploreSection() {
   if (!dash || !view) return;
 
   const rawMode = state.ui.exploreMode;
-  const mode = ['flows', 'income', 'pac', 'cashflow'].includes(rawMode) ? rawMode : 'spending';
+  const mode = ['flows', 'income', 'pac', 'cashflow', 'fixed'].includes(rawMode) ? rawMode : 'spending';
 
   document.getElementById('exploreSpendingBtn')?.classList.toggle('active', mode === 'spending');
   document.getElementById('exploreFlowsBtn')?.classList.toggle('active', mode === 'flows');
   document.getElementById('exploreIncomeBtn')?.classList.toggle('active', mode === 'income');
   document.getElementById('explorePacBtn')?.classList.toggle('active', mode === 'pac');
   document.getElementById('exploreCashflowBtn')?.classList.toggle('active', mode === 'cashflow');
+  document.getElementById('exploreFixedBtn')?.classList.toggle('active', mode === 'fixed');
 
   document.getElementById('spendingSection').style.display = mode === 'spending' ? 'block' : 'none';
   document.getElementById('flowsSection').style.display = mode === 'flows' ? 'block' : 'none';
@@ -1354,6 +1584,11 @@ function renderExploreSection() {
   if (pacSec) pacSec.style.display = mode === 'pac' ? 'block' : 'none';
   const cfSec = document.getElementById('cashflowSection');
   if (cfSec) cfSec.style.display = mode === 'cashflow' ? 'block' : 'none';
+  const fixedSec = document.getElementById('fixedExpensesSection');
+  if (fixedSec) fixedSec.style.display = mode === 'fixed' ? 'block' : 'none';
+
+  const periodBar = document.querySelector('#detailContiBody .detail-period-bar');
+  if (periodBar) periodBar.style.display = mode === 'fixed' ? 'none' : '';
 
   document.getElementById('flowsChartToggle').style.display = mode === 'flows' ? 'inline-flex' : 'none';
   document.getElementById('catChartToggle').style.display = mode === 'spending' ? 'inline-flex' : 'none';
@@ -1392,6 +1627,8 @@ function renderExploreSection() {
     renderPacTrendSection(view);
   } else if (mode === 'cashflow') {
     renderCashflowSection(view);
+  } else if (mode === 'fixed') {
+    renderFixedExpensesSection();
   } else {
     renderIncomeSection(view);
   }
@@ -1663,11 +1900,7 @@ function renderDetailTxList({ appendOnly = false, prevCount = 0 } = {}) {
 
   const det = state.detailResult;
   const txRows = det ? (det.transactions || []) : [];
-  const txCntLbl = document.getElementById('detailTxCountLabel');
-  if (txCntLbl) {
-    const totalCnt = det && Number.isFinite(det.totalTransactionsCount) ? det.totalTransactionsCount : txRows.length;
-    txCntLbl.textContent = totalCnt > txRows.length ? `${txRows.length}/${totalCnt}` : String(txRows.length);
-  }
+  const searchQuery = String(state.detailTxSearch || '').trim().toLowerCase();
 
   if (state.detailLoading && txRows.length === 0) {
     txListEl.innerHTML = '<div class="empty-state">Aggiornamento dettaglio...</div>';
@@ -1675,6 +1908,8 @@ function renderDetailTxList({ appendOnly = false, prevCount = 0 } = {}) {
   }
   if (!txRows || txRows.length === 0) {
     state.detailSortedRows = [];
+    const txCntLbl = document.getElementById('detailTxCountLabel');
+    if (txCntLbl) txCntLbl.textContent = '0';
     txListEl.innerHTML = '<div class="empty-state">Nessun movimento di spesa in questo intervallo.</div>';
     return;
   }
@@ -1682,7 +1917,13 @@ function renderDetailTxList({ appendOnly = false, prevCount = 0 } = {}) {
   const manualForfaitSet = new Set((dash.config && Array.isArray(dash.config.forfait_tx_ids)) ? dash.config.forfait_tx_ids : []);
 
   if (!appendOnly) {
-    state.detailSortedRows = txRows.slice().sort((a, b) => {
+    const filtered = searchQuery
+      ? txRows.filter((r) => {
+          const hay = `${r.desc || ''} ${r.category || ''} ${r.account || ''} ${r.date || ''} ${formatDateIT(r.date || '')} ${r.amount || ''}`.toLowerCase();
+          return hay.includes(searchQuery);
+        })
+      : txRows;
+    state.detailSortedRows = filtered.slice().sort((a, b) => {
       if (sortMode === 'amount') {
         if (b.amount !== a.amount) return b.amount - a.amount;
         return b.date < a.date ? -1 : (b.date > a.date ? 1 : 0);
@@ -1693,6 +1934,20 @@ function renderDetailTxList({ appendOnly = false, prevCount = 0 } = {}) {
   }
 
   const sortedRows = state.detailSortedRows;
+  const txCntLbl = document.getElementById('detailTxCountLabel');
+  if (txCntLbl) {
+    const totalCnt = det && Number.isFinite(det.totalTransactionsCount) ? det.totalTransactionsCount : txRows.length;
+    if (searchQuery) {
+      txCntLbl.textContent = `${sortedRows.length}/${txRows.length}`;
+    } else {
+      txCntLbl.textContent = totalCnt > txRows.length ? `${txRows.length}/${totalCnt}` : String(txRows.length);
+    }
+  }
+
+  if (sortedRows.length === 0) {
+    txListEl.innerHTML = '<div class="empty-state">Nessun movimento trovato per questa ricerca.</div>';
+    return;
+  }
   const limit = Math.min(sortedRows.length, state.detailVisibleCount || DETAIL_TX_INITIAL_LIMIT);
   const remaining = sortedRows.length - limit;
   const moreHtml = remaining > 0
@@ -2290,15 +2545,15 @@ function renderProjectionSection() {
   const trNote = document.getElementById('projTrValueNote');
   if (trNote) {
     const flagTxt = useCurrentReturn ? 'attivo nel Patrimonio' : 'non applicato al Patrimonio (solo versato)';
-    trNote.innerHTML = `PAC attuale Trade Republic (rend. manuale <strong>${escapeHtml(formatPct(proj.currentReturnPct, { signed: true }))}</strong> · ${flagTxt}): versato ${moneySpan(proj.pacCurrent)} → valore stimato <strong>${moneySpan(proj.pacCurrentMarketValue)}</strong> (${moneySpan(proj.pacCurrentGain, { signed: true })})`;
+    trNote.innerHTML = `Conto Titoli attuale (rend. accumulato <strong>${escapeHtml(formatPct(proj.currentReturnPct, { signed: true }))}</strong> · ${flagTxt}): versato ${moneySpan(proj.pacCurrent)} → valore stimato <strong>${moneySpan(proj.pacCurrentMarketValue)}</strong> (${moneySpan(proj.pacCurrentGain, { signed: true })})`;
   }
 
   const sub = document.getElementById('projectionSubtitle');
   if (sub) {
     const yrsText = useYear ? `Fino al ${targetYearNum} (${horizonMonths} mesi)` : `${horizonMonths} mesi`;
     sub.textContent = Math.abs(expectedReturnPct) < 1e-6
-      ? `${yrsText} · PAC ${formatEur(proj.pacMonthly)}/mese, rendimento futuro 0%`
-      : `${yrsText} · PAC ${formatEur(proj.pacMonthly)}/mese, atteso ${formatPct(expectedReturnPct, { signed: true })}/anno`;
+      ? `${yrsText} · Conto Titoli ${formatEur(proj.pacMonthly)}/mese, rendimento futuro 0%`
+      : `${yrsText} · Conto Titoli ${formatEur(proj.pacMonthly)}/mese, atteso ${formatPct(expectedReturnPct, { signed: true })}/anno`;
   }
 
   const projGrid = document.getElementById('projectionGrid');
@@ -2310,7 +2565,7 @@ function renderProjectionSection() {
 
     projGrid.innerHTML = `
       <div class="mini-stat">
-        <div class="mini-stat-label"><span class="dot" style="background:var(--pac);"></span>PAC stimato</div>
+        <div class="mini-stat-label"><span class="dot" style="background:var(--pac);"></span>Conto Titoli stimato</div>
         <div class="mini-stat-val" style="color:var(--pac);">${moneySpan(proj.pacEstimated)}</div>
         <div class="kpi-note">${yieldNote}</div>
       </div>
@@ -2435,6 +2690,11 @@ function renderCurrentMonthBudgetCard() {
     ? `<div class="budget-unbudgeted-note">Spese fuori budget nel mese: <strong>${moneySpan(budget.totalUnbudgetedSpent)}</strong> (${budget.unbudgeted.slice(0, 4).map((u) => `${escapeHtml(u.category)} ${moneySpan(u.spent)}`).join(' · ')})</div>`
     : '';
 
+  const fc = budget.forecast;
+  const fcHtml = (fc && fc.projectedMonthEnd > 0 && budget.daysRemaining > 0)
+    ? `<div class="budget-forecast-line">Stima chiusura mese: <strong class="mono" style="color:${fc.projectedStatus === 'over' ? 'var(--danger)' : (fc.projectedStatus === 'warn' ? 'var(--warn)' : 'var(--contanti)')};">${moneySpan(fc.projectedMonthEnd)}</strong>${budget.totalBudget > 0 ? ` <span style="color:var(--text-muted);">(${fc.projectedDeltaVsBudget > 0 ? '+' : ''}${moneySpan(fc.projectedDeltaVsBudget)} vs budget)</span>` : ''}</div>`
+    : '';
+
   boxEl.innerHTML = `
     <div class="budget-summary-grid">
       <div class="mini-stat">
@@ -2459,6 +2719,7 @@ function renderCurrentMonthBudgetCard() {
         <div class="budget-pace-fill ${overallCls}" style="width:${fillW}%;"></div>
         <div class="budget-pace-marker" style="left:${paceW}%;" title="Giorno ${budget.dayOfMonth} di ${budget.daysInMonth}"></div>
       </div>
+      ${fcHtml}
     </div>
     <div id="budgetListCollapse" class="collapsible-body${isSectionCollapsed('budgetList') ? ' collapsed' : ''}" style="margin-top:0;">
       <div class="budget-list">${rowsHtml}</div>
@@ -2985,6 +3246,44 @@ function renderPeriodTrendsBox() {
         `).join('')}</div>`
       : '<div class="helper-text" style="margin-top:6px;">Nessuno scostamento rilevante rispetto alla media storica nel periodo scelto.</div>');
 
+  const yoyMap = dash.yoyComparison || {};
+  const yoyObj = yoyMap[activeViewKey()] || yoyMap[state.ui.shareMode === '100' ? '100' : '50'] || null;
+  let yoyHtml = '';
+  if (yoyObj) {
+    if (yoyObj.hasTtm || yoyObj.hasYoy) {
+      const blocks = [];
+      if (yoyObj.hasTtm && yoyObj.ttm) {
+        const t = yoyObj.ttm;
+        const creepCls = t.lifestyleCreepPct > 3 ? 'up' : (t.lifestyleCreepPct < -3 ? 'down' : '');
+        blocks.push(`
+          <div class="yoy-mini-card">
+            <span class="yoy-label">Ultimi 12M vs 12M prec. (TTM)</span>
+            <div class="yoy-vals">
+              <span>Spese <strong class="mono ${t.expensesDeltaPct > 0 ? 'neg' : 'pos'}">${escapeHtml(formatPct(t.expensesDeltaPct, { signed: true, decimals: 1 }))}</strong></span>
+              <span>Entrate <strong class="mono ${t.incomeDeltaPct >= 0 ? 'pos' : 'neg'}">${escapeHtml(formatPct(t.incomeDeltaPct, { signed: true, decimals: 1 }))}</strong></span>
+              <span class="yoy-creep ${creepCls}" title="Differenza crescita spese − crescita entrate">Lifestyle ${escapeHtml(formatPct(t.lifestyleCreepPct, { signed: true, decimals: 1 }))}</span>
+            </div>
+          </div>
+        `);
+      }
+      if (yoyObj.hasYoy && yoyObj.yoy) {
+        const y = yoyObj.yoy;
+        blocks.push(`
+          <div class="yoy-mini-card">
+            <span class="yoy-label">Anno su Anno (${escapeHtml(y.currentYear)} vs ${escapeHtml(y.priorYear)} · ${y.monthsCompared}m)</span>
+            <div class="yoy-vals">
+              <span>Spese <strong class="mono ${y.expensesDeltaPct > 0 ? 'neg' : 'pos'}">${escapeHtml(formatPct(y.expensesDeltaPct, { signed: true, decimals: 1 }))}</strong> (${moneySpan(y.currentExpenses, { compact: true })})</span>
+              <span>Entrate <strong class="mono ${y.incomeDeltaPct >= 0 ? 'pos' : 'neg'}">${escapeHtml(formatPct(y.incomeDeltaPct, { signed: true, decimals: 1 }))}</strong></span>
+            </div>
+          </div>
+        `);
+      }
+      yoyHtml = `<div class="yoy-strip">${blocks.join('')}</div>`;
+    } else {
+      yoyHtml = `<div class="yoy-pending-note">Confronto Anno su Anno (YoY / TTM): si attiva automaticamente al raggiungimento di 2 anni di storico (${yoyObj.monthsAvailable || 0} mesi completi disponibili).</div>`;
+    }
+  }
+
   trendsBox.innerHTML = `
     <div class="trend-alerts-head">
       <span class="trend-alerts-title">Tendenze Periodo <small style="font-weight:400;color:var(--text-muted);">(${escapeHtml(formatDateIT(range.startDate))} – ${escapeHtml(formatDateIT(range.endDate))})</small></span>
@@ -2999,6 +3298,7 @@ function renderPeriodTrendsBox() {
     </div>
     ${customDatesHtml}
     ${chipsHtml}
+    ${yoyHtml}
   `;
 }
 
@@ -3194,12 +3494,14 @@ function renderAnalisiKpisAndAlerts() {
 
   const isCouple = state.ui.shareMode === '100';
   const srVal = view.kpis.savingsRate;
+  const srOrd = Number.isFinite(view.kpis.ordinarySavingsRate) ? view.kpis.ordinarySavingsRate : srVal;
+  const invRate = Number.isFinite(view.kpis.investmentRate) ? view.kpis.investmentRate : 0;
   const srLabel = isCouple ? 'Savings Rate (Coppia)' : 'Savings Rate';
   const srNote = isCouple
-    ? `Spese nette: ${moneySpan(view.kpis.netExpenses)} · Incl. Partner ${moneySpan(view.kpis.partnerIncome || 0)}`
-    : `Spese nette: ${moneySpan(view.kpis.netExpenses)}`;
+    ? `Ordinario: <strong>${escapeHtml(formatPct(srOrd, { decimals: 0 }))}</strong> · Partner ${moneySpan(view.kpis.partnerIncome || 0)}`
+    : `Ordinario: <strong title="Senza 13ª/14ª ed extra">${escapeHtml(formatPct(srOrd, { decimals: 0 }))}</strong> · Investito: <strong style="color:var(--pac);" title="Quota entrate versata sul Conto Titoli">${escapeHtml(formatPct(invRate, { decimals: 0 }))}</strong>`;
 
-  // KPI 1: Ritmo mese corrente (allarme immediato su spesa mese vs budget ibrido)
+  // KPI 1: Ritmo mese corrente + Stima realistica di fine mese
   let paceTitle = 'Ritmo Mese Corrente';
   let paceValueHtml = moneySpan(view.kpis.avgMonthlyExpenses);
   let paceNoteHtml = 'Media mensile spese nel periodo';
@@ -3214,10 +3516,21 @@ function renderAnalisiKpisAndAlerts() {
     const overCats = budget.items.filter((x) => x.status === 'over').length;
     paceTitle = overCats > 0 ? `Mese Corrente · ${overCats} over` : 'Ritmo Mese Corrente';
     paceValueHtml = `${escapeHtml(formatPct(budget.overallPct, { decimals: 0 }))} <span style="font-size:12px;font-weight:500;color:var(--text-secondary);">vs ${escapeHtml(formatPct(budget.pacePct, { decimals: 0 }))}</span>`;
-    paceNoteHtml = budget.remaining >= 0
-      ? `Residuo ${moneySpan(budget.remaining)} (${moneySpan(budget.dailyRecommended)}/g)`
-      : `Sforamento ${moneySpan(budget.remaining, { signed: true })} sul budget`;
+    const fc = budget.forecast;
+    if (fc && fc.projectedMonthEnd > 0 && budget.daysRemaining > 0) {
+      const fcClr = fc.projectedStatus === 'over' ? 'var(--danger)' : (fc.projectedStatus === 'warn' ? 'var(--warn)' : 'var(--contanti)');
+      paceNoteHtml = `Stima fine mese: <strong style="color:${fcClr};">${moneySpan(fc.projectedMonthEnd, { compact: true })}</strong> · ${moneySpan(budget.dailyRecommended, { compact: true })}/g`;
+    } else {
+      paceNoteHtml = budget.remaining >= 0
+        ? `Residuo ${moneySpan(budget.remaining)} (${moneySpan(budget.dailyRecommended)}/g)`
+        : `Sforamento ${moneySpan(budget.remaining, { signed: true })} sul budget`;
+    }
   }
+
+  const essRunway = Number(view.kpis.essentialRunwayMonths) || 0;
+  const runwayNoteHtml = essRunway > 0
+    ? `Media: ${moneySpan(view.kpis.avgMonthlyExpenses, { compact: true })}/m · Solo fisse: <strong>${escapeHtml(essRunway.toFixed(1).replace('.', ','))}m</strong>`
+    : `Media: ${moneySpan(view.kpis.avgMonthlyExpenses)}/mese`;
 
   const kpiGrid = document.getElementById('kpiGrid');
   if (kpiGrid) {
@@ -3235,7 +3548,7 @@ function renderAnalisiKpisAndAlerts() {
       <div class="kpi-tile">
         <div class="kpi-label">Autonomia / Runway</div>
         <div class="kpi-value" style="color:var(--revolut);">${escapeHtml(view.kpis.runwayMonths.toFixed(1).replace('.', ','))} mesi</div>
-        <div class="kpi-note">Media: ${moneySpan(view.kpis.avgMonthlyExpenses)}/mese</div>
+        <div class="kpi-note">${runwayNoteHtml}</div>
       </div>
       <div class="kpi-tile">
         <div class="kpi-label">Stipendio base · Extra ${escapeHtml(dash.meta.latestYear)}</div>
@@ -3245,6 +3558,7 @@ function renderAnalisiKpisAndAlerts() {
     `;
   }
 
+  renderAssetAllocationCard();
   renderCurrentMonthBudgetCard();
   renderNetWorthHistoryCard();
   renderCoupleBalanceCard();
@@ -4070,7 +4384,7 @@ function renderPushNotificationsCard() {
               <option value="BBVA">BBVA</option>
               <option value="Webank">Webank</option>
               <option value="Revolut">Revolut</option>
-              <option value="PAC">Trade Republic (PAC)</option>
+              <option value="PAC">Conto Titoli</option>
             </select>
           </div>
           <div class="field">
@@ -4095,7 +4409,7 @@ function renderPushNotificationsCard() {
       <div class="settings-details-body">
         <ol class="helper-text" style="margin:0 0 8px;padding-left:18px;line-height:1.55;">
           <li>Installa <strong>MacroDroid</strong> su Android e concedi <em>Accesso alle notifiche</em> (disattiva ottimizzazione batteria per MacroDroid).</li>
-          <li>Crea una Macro → Trigger: <strong>Notifica ricevuta</strong> → seleziona le app <code>BBVA</code>, <code>Webank</code>, <code>Revolut</code>, <code>Trade Republic</code>.</li>
+          <li>Crea una Macro → Trigger: <strong>Notifica ricevuta</strong> → seleziona le app <code>BBVA</code>, <code>Webank</code>, <code>Revolut</code> e l'app del tuo <code>Conto Titoli</code>.</li>
           <li>Azione: <strong>Richiesta HTTP</strong> → Metodo <code>POST</code> · Content-Type <code>application/json</code> · URL:<br/><code class="mono" style="word-break:break-all;">${escapeHtml(apiUrl)}</code></li>
           <li>Incolla il corpo JSON qui sotto sostituendo <code>IL_TUO_APP_TOKEN</code> col tuo App Token:</li>
         </ol>
@@ -4727,7 +5041,7 @@ function openSiloActionMenu(accountKey) {
   if (!ov || !optsEl) return;
 
   const curW = getAccountWeight(accountKey, state.accountWeights);
-  if (titleEl) titleEl.textContent = accountKey === 'PAC' ? 'PAC (Trade Republic)' : accountKey;
+  if (titleEl) titleEl.textContent = accountKey === 'PAC' ? 'Conto Titoli' : accountKey;
   if (subEl) {
     subEl.textContent = accountKey === 'Revolut'
       ? 'Scegli la quota di Revolut in Modalità Personale'
@@ -4779,7 +5093,7 @@ function openSiloActionMenu(accountKey) {
     </button>
   `).join('') + (accountKey === 'PAC'
     ? `<button type="button" class="silo-menu-opt" data-silo-open-pac-return="1">
-        <span>Modifica rendimento Trade Republic<small>Aggiorna % rendimento attuale del PAC</small></span>
+        <span>Modifica rendimento Conto Titoli<small>Aggiorna % rendimento accumulato</small></span>
         <span>›</span>
       </button>`
     : '');
@@ -6030,6 +6344,111 @@ function bindEvents() {
     }
     applyCategoryChangeOptimistic({ saveRuleObj: { pattern, applyExisting } });
   });
+
+  // Ricerca testuale diretta nell'Ispettore Movimenti
+  const debouncedDetailSearch = debounce((val) => {
+    state.detailTxSearch = String(val || '');
+    state.detailVisibleCount = DETAIL_TX_INITIAL_LIMIT;
+    renderDetailTxList();
+  }, 120);
+  document.getElementById('detailTxSearchInput')?.addEventListener('input', (e) => {
+    debouncedDetailSearch(e.target.value);
+  });
+
+  // Target mesi Fondo Emergenza (BBVA)
+  document.querySelectorAll('#efTargetGroup [data-ef-months]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const m = Number(btn.dataset.efMonths);
+      if (!Number.isFinite(m) || m < 1 || m > 24) return;
+      if (state.dashboard && state.dashboard.assetAllocation && state.dashboard.assetAllocation.emergencyTargetMonths === m) return;
+      document.querySelectorAll('#efTargetGroup [data-ef-months]').forEach((b) => b.classList.toggle('active', b === btn));
+      try {
+        const res = await saveConfigValues(state.settings, { fondo_emergenza_mesi: m });
+        applyFreshDashboard(res.dashboard);
+        renderAssetAllocationCard();
+        showToast(`Target Fondo Emergenza impostato a ${m} mesi.`, 'success');
+      } catch (err) {
+        renderAssetAllocationCard();
+        showToast(err.message, 'error');
+      }
+    });
+  });
+
+  // Form aggiunta Spesa Fissa manuale
+  const fixedForm = document.getElementById('fixedExpenseForm');
+  const toggleFixedFormBtn = document.getElementById('toggleFixedFormBtn');
+  toggleFixedFormBtn?.addEventListener('click', () => {
+    if (!fixedForm) return;
+    const isOpen = fixedForm.style.display !== 'none';
+    fixedForm.style.display = isOpen ? 'none' : 'grid';
+    if (!isOpen) {
+      populateFixedCategorySelect();
+      document.getElementById('fixedTitle')?.focus();
+    }
+  });
+  document.getElementById('fixedCancelBtn')?.addEventListener('click', () => {
+    if (fixedForm) {
+      fixedForm.reset();
+      delete fixedForm.dataset.userTouched;
+      fixedForm.style.display = 'none';
+    }
+  });
+  document.getElementById('fixedScope')?.addEventListener('change', () => {
+    if (fixedForm) fixedForm.dataset.userTouched = '1';
+  });
+  fixedForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const dash = state.dashboard;
+    if (!dash) return;
+    const titolo = String(document.getElementById('fixedTitle')?.value || '').trim();
+    const importo = round2(Number(document.getElementById('fixedAmount')?.value || 0));
+    const ricorrenza = String(document.getElementById('fixedRecurrence')?.value || 'mensile');
+    const scope = String(document.getElementById('fixedScope')?.value || 'personal');
+    const categoria = String(document.getElementById('fixedCategory')?.value || 'Casa');
+    if (!titolo || !Number.isFinite(importo) || importo <= 0) {
+      showToast('Inserisci nome e importo validi.', 'error');
+      return;
+    }
+    const saveBtn = document.getElementById('fixedSaveBtn');
+    if (saveBtn) saveBtn.disabled = true;
+    try {
+      const prev = (dash.config && Array.isArray(dash.config.spese_fisse_manuali)) ? dash.config.spese_fisse_manuali.slice() : [];
+      const next = [...prev, {
+        id: `mf_${Date.now().toString(36)}`,
+        titolo,
+        importo,
+        ricorrenza,
+        scope,
+        categoria,
+      }];
+      const res = await saveConfigValues(state.settings, { spese_fisse_manuali: next });
+      applyFreshDashboard(res.dashboard);
+      fixedForm.reset();
+      delete fixedForm.dataset.userTouched;
+      fixedForm.style.display = 'none';
+      renderAll({ skipDetail: true });
+      showToast('Spesa fissa aggiunta.', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+    }
+  });
+
+  document.getElementById('restoreExcludedFixedBtn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await saveConfigValues(state.settings, { spese_fisse_escluse: [] });
+      applyFreshDashboard(res.dashboard);
+      renderAll({ skipDetail: true });
+      showToast('Spese fisse nascoste ripristinate.', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
 }
 
 function bindDelegatedEvents() {
@@ -6722,6 +7141,46 @@ function bindDelegatedEvents() {
       desc: tx.Descrizione,
       source: 'review',
     });
+  });
+
+  // 21. Fixed Expenses List (delete manual / hide auto)
+  document.getElementById('fixedExpensesList')?.addEventListener('click', async (e) => {
+    const dash = state.dashboard;
+    if (!dash) return;
+    const delBtn = e.target.closest('[data-fixed-delete]');
+    if (delBtn) {
+      const id = delBtn.dataset.fixedDelete;
+      delBtn.disabled = true;
+      try {
+        const prev = (dash.config && Array.isArray(dash.config.spese_fisse_manuali)) ? dash.config.spese_fisse_manuali : [];
+        const next = prev.filter((x) => String(x.id) !== String(id));
+        const res = await saveConfigValues(state.settings, { spese_fisse_manuali: next });
+        applyFreshDashboard(res.dashboard);
+        renderAll({ skipDetail: true });
+        showToast('Spesa fissa rimossa.', 'success');
+      } catch (err) {
+        delBtn.disabled = false;
+        showToast(err.message, 'error');
+      }
+      return;
+    }
+    const hideBtn = e.target.closest('[data-fixed-hide]');
+    if (hideBtn) {
+      const pk = hideBtn.dataset.fixedHide;
+      if (!pk) return;
+      hideBtn.disabled = true;
+      try {
+        const prev = (dash.config && Array.isArray(dash.config.spese_fisse_escluse)) ? dash.config.spese_fisse_escluse : [];
+        const next = prev.includes(pk) ? prev : [...prev, pk];
+        const res = await saveConfigValues(state.settings, { spese_fisse_escluse: next });
+        applyFreshDashboard(res.dashboard);
+        renderAll({ skipDetail: true });
+        showToast('Spesa nascosta dalle spese fisse.', 'info');
+      } catch (err) {
+        hideBtn.disabled = false;
+        showToast(err.message, 'error');
+      }
+    }
   });
 }
 

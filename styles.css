@@ -4018,3 +4018,212 @@ summary,
 
 
 
+
+/* === Nuove sezioni v3.1: Asset Allocation, Cashflow Pills, Costi Fissi, YoY/TTM, Ricerca Movimenti === */
+.detail-tx-search-wrap {
+  margin: 0 0 8px;
+}
+
+.budget-forecast-line {
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.cashflow-monthly-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.cf-month-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+}
+
+.cf-month-pill .cf-month-lbl {
+  color: var(--text-muted);
+  font-size: 10.5px;
+}
+
+.cf-month-pill.pos {
+  border-color: rgba(52, 211, 153, 0.35);
+  background: rgba(52, 211, 153, 0.08);
+  color: var(--contanti);
+}
+
+.cf-month-pill.neg {
+  border-color: rgba(248, 113, 113, 0.35);
+  background: rgba(248, 113, 113, 0.08);
+  color: var(--expense);
+}
+
+.alloc-bar-track {
+  display: flex;
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  margin: 4px 0 12px;
+}
+
+.alloc-seg {
+  height: 100%;
+  transition: width 0.25s ease;
+}
+
+.alloc-seg.op { background: var(--webank); }
+.alloc-seg.ef { background: var(--bbva); }
+.alloc-seg.inv { background: var(--pac); }
+
+.alloc-legend-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+@media (max-width: 720px) {
+  .alloc-legend-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.alloc-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.alloc-legend-item .alloc-lbl {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-secondary);
+}
+
+.alloc-legend-item .alloc-lbl small {
+  color: var(--text-muted);
+  font-size: 10.5px;
+}
+
+.alloc-legend-item .alloc-pct {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.alloc-ef-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+}
+
+.alloc-ef-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+
+.alloc-action-note {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.fixed-toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 10px 0;
+}
+
+.fixed-add-form {
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  margin-bottom: 10px;
+}
+
+.yoy-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.yoy-mini-card {
+  flex: 1 1 220px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+}
+
+.yoy-label {
+  display: block;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  margin-bottom: 4px;
+}
+
+.yoy-vals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  color: var(--text-secondary);
+}
+
+.yoy-vals strong.pos { color: var(--contanti); }
+.yoy-vals strong.neg { color: var(--expense); }
+
+.yoy-creep {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.yoy-creep.up {
+  border-color: rgba(248, 113, 113, 0.4);
+  color: var(--expense);
+}
+
+.yoy-creep.down {
+  border-color: rgba(52, 211, 153, 0.4);
+  color: var(--contanti);
+}
+
+.yoy-pending-note {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  font-size: 11px;
+  color: var(--text-muted);
+}
