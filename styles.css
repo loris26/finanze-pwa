@@ -1208,6 +1208,24 @@ body.privacy-mode .money {
   border-color: rgba(52, 211, 153, 0.45);
   color: var(--toast-success-text);
 }
+.toast.toast-warn {
+  border-color: rgba(245, 196, 81, 0.55);
+  color: var(--pac);
+}
+.prospetto-personal-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: var(--radius-md, 12px);
+  border: 1px solid rgba(245, 196, 81, 0.5);
+  background: rgba(245, 196, 81, 0.12);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
 
 .empty-state {
   text-align: center;

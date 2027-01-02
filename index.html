@@ -480,6 +480,10 @@
 
     <!-- VISTA 2: PROSPETTO FUTURO & SPESE PROGRAMMATE (2 colonne su PC) -->
     <section id="view-prospetto" class="view-panel" aria-label="Prospetto Futuro e Spese Programmate">
+      <div id="prospettoPersonalOnlyNotice" class="prospetto-personal-notice" role="alert" style="display:none;">
+        <span>⚠️ Il <strong>Prospetto Futuro</strong> può essere calcolato solo in modalità personale (<strong>50% Mio</strong>: spese personali + 50% Revolut). Passa a <strong>Panoramica</strong> per usare 100% Coppia.</span>
+        <button id="dismissProspettoNoticeBtn" type="button" class="icon-btn" aria-label="Chiudi avviso" style="width:26px;height:26px;flex-shrink:0;">✕</button>
+      </div>
       <div class="desktop-grid-prospetto">
         <div class="card">
           <div class="card-header">
@@ -504,8 +508,9 @@
               <input id="projOtherIncomeOverride" class="input mono" type="number" min="0" step="10" placeholder="Auto (extra/altre)" />
             </div>
             <div class="field">
-              <label for="projExpensesOverride">Spese mensili stimate (€)</label>
-              <input id="projExpensesOverride" class="input mono" type="number" min="0" step="10" placeholder="Media ultimo anno" />
+              <label for="projExpensesOverride">Spese mensili medie (€/mese)</label>
+              <input id="projExpensesOverride" class="input mono" type="number" min="0" step="10" placeholder="Auto (personali + 50% Revolut)" />
+              <small id="projExpensesHint" class="helper-text" style="margin:3px 0 0;font-size:11px;">Proposto: personali + 50% Revolut</small>
             </div>
             <div class="field">
               <label for="projPacMonthly">PAC mensile (€)</label>

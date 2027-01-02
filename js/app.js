@@ -1726,7 +1726,7 @@ function renderProjectionSection() {
   if (!dash) return;
   if (!state.projDraftInitialized) syncProjDraftFromDashboard();
 
-  const projBase = dash.projectionBase[state.ui.shareMode];
+  const projBase = dash.projectionBase['50'];
   const refYear = parseInt(String(projBase.referenceDate || todayIso()).slice(0, 4), 10) || 2026;
   const targetYearRaw = String(state.ui.projTargetYear || '').trim();
   const targetYearNum = targetYearRaw ? parseInt(targetYearRaw, 10) : NaN;
@@ -1761,10 +1761,17 @@ function renderProjectionSection() {
     othEl.placeholder = `Auto (${Math.round(defOther)}€)`;
   }
 
+  const isCustomExp = state.projDraft.expensesOverride !== '';
   const expEl = document.getElementById('projExpensesOverride');
   if (expEl && document.activeElement !== expEl) {
-    expEl.value = state.projDraft.expensesOverride;
-    expEl.placeholder = `Auto (${Math.round(defExp)}€)`;
+    expEl.value = isCustomExp ? state.projDraft.expensesOverride : String(defExp);
+    expEl.placeholder = `Proposto (${Math.round(defExp)}€)`;
+  }
+  const expHintEl = document.getElementById('projExpensesHint');
+  if (expHintEl) {
+    expHintEl.innerHTML = isCustomExp
+      ? `Modificato · Proposto (personali + 50% Revolut): <strong>${moneySpan(defExp)}/m</strong>`
+      : `Proposto (personali + 50% Revolut): <strong>${moneySpan(defExp)}/m</strong>`;
   }
 
   const curRetEl = document.getElementById('projCurrentReturn');
@@ -1793,7 +1800,7 @@ function renderProjectionSection() {
   if (sumBar) {
     sumBar.innerHTML = `
       <span>Stipendio base <strong>${moneySpan(proj.monthlySalary)}</strong> + Altre entrate <strong>${moneySpan(proj.monthlyOtherIncome)}</strong> = Totale entrate <strong style="color:var(--contanti);">${moneySpan(proj.avgMonthlyIncome)}/mese</strong></span>
-      <span>Spese stimate: <strong style="color:var(--expense);">${moneySpan(proj.avgMonthlyExpenses)}/mese</strong></span>
+      <span>Spese medie (${isCustomExp ? 'modificate' : 'personali + 50% Revolut'}): <strong style="color:var(--expense);">${moneySpan(proj.avgMonthlyExpenses)}/mese</strong></span>
     `;
   }
 
@@ -3731,6 +3738,19 @@ function switchTab(tab) {
   const safeTab = ['panoramica', 'prospetto', 'contanti'].includes(normalized) ? normalized : 'panoramica';
   const changed = state.ui.activeTab !== safeTab;
   state.ui.activeTab = safeTab;
+
+  let forcedPersonal = false;
+  if (safeTab === 'prospetto') {
+    const noticeEl = document.getElementById('prospettoPersonalOnlyNotice');
+    if (noticeEl) noticeEl.style.display = 'none';
+    if (state.ui.shareMode !== '50') {
+      state.ui.shareMode = '50';
+      state.detailParamsKey = '';
+      markAllTabsDirty();
+      forcedPersonal = true;
+    }
+  }
+
   saveUiPrefs(state.ui);
   document.querySelectorAll('.view-panel').forEach((p) => {
     p.classList.toggle('active', p.id === `view-${safeTab}`);
@@ -3738,7 +3758,14 @@ function switchTab(tab) {
   document.querySelectorAll('.nav-btn, .desktop-nav-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.tab === safeTab);
   });
-  if (!state.dashboard) return;
+  if (!state.dashboard) {
+    if (forcedPersonal) renderHeader();
+    return;
+  }
+  if (forcedPersonal) {
+    renderHeader();
+    showToast('Selezionato automaticamente 50% Mio (il Prospetto è solo personale).', 'info');
+  }
 
   if (safeTab === 'panoramica') {
     const params = buildDetailRequestParams();
@@ -4110,10 +4137,20 @@ function bindEvents() {
     }, 60);
   });
 
-  // Switch 50% / 100% — single-pass render with instant sync cache hit
+  // Switch 50% / 100% — single-pass render with instant sync cache hit (Prospetto is personal-only 50%)
   document.querySelectorAll('[data-share]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const nextShare = btn.dataset.share;
+      if (state.ui.activeTab === 'prospetto' && nextShare === '100') {
+        const noticeEl = document.getElementById('prospettoPersonalOnlyNotice');
+        if (noticeEl) {
+          noticeEl.style.display = 'flex';
+          noticeEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+        showToast('Il Prospetto Futuro è disponibile solo in modalità personale (50% Mio).', 'warn');
+        renderHeader();
+        return;
+      }
       if (state.ui.shareMode === nextShare) return;
       state.ui.shareMode = nextShare;
       saveUiPrefs(state.ui);
@@ -4137,6 +4174,11 @@ function bindEvents() {
         renderAll();
       }
     });
+  });
+
+  document.getElementById('dismissProspettoNoticeBtn')?.addEventListener('click', () => {
+    const noticeEl = document.getElementById('prospettoPersonalOnlyNotice');
+    if (noticeEl) noticeEl.style.display = 'none';
   });
 
   // Theme toggle
@@ -4291,8 +4333,22 @@ function bindEvents() {
   });
 
   document.getElementById('projExpensesOverride')?.addEventListener('input', (e) => {
-    state.projDraft.expensesOverride = String(e.target.value || '').trim();
+    const raw = String(e.target.value || '').trim();
+    const pb50 = state.dashboard && state.dashboard.projectionBase && state.dashboard.projectionBase['50'];
+    const defExp = pb50 ? round2(Number(pb50.avgMonthlyExpenses) || 0) : NaN;
+    const num = parseFloat(raw);
+    if (raw === '' || (Number.isFinite(num) && Number.isFinite(defExp) && Math.abs(num - defExp) < 0.01)) {
+      state.projDraft.expensesOverride = '';
+    } else {
+      state.projDraft.expensesOverride = raw;
+    }
     debouncedRenderProjection();
+  });
+  document.getElementById('projExpensesOverride')?.addEventListener('blur', (e) => {
+    if (String(e.target.value || '').trim() === '') {
+      const pb50 = state.dashboard && state.dashboard.projectionBase && state.dashboard.projectionBase['50'];
+      if (pb50) e.target.value = String(round2(Number(pb50.avgMonthlyExpenses) || 0));
+    }
   });
 
   document.getElementById('projCurrentReturn')?.addEventListener('input', (e) => {
@@ -4353,7 +4409,7 @@ function bindEvents() {
   document.getElementById('applyPacAvgBtn')?.addEventListener('click', () => {
     const dash = state.dashboard;
     if (!dash) return;
-    const pb = dash.projectionBase[state.ui.shareMode];
+    const pb = dash.projectionBase['50'];
     const info = pb && pb.pacAvgByPeriod && pb.pacAvgByPeriod[state.ui.pacAvgWindow];
     const val = info ? info.monthly : (pb ? pb.pacMonthlyHistorical12m : 200);
     state.projDraft.pacMonthly = round2(val);
