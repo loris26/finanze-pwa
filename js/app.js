@@ -1061,6 +1061,42 @@ function renderSpendingMonthlyLineSection() {
   }
 }
 
+function buildDailyPaceStatsHtml() {
+  const dash = state.dashboard;
+  const budget = getActiveBudgetObj();
+  const fc = budget && budget.forecast;
+  if (!dash || !budget || !fc) return '';
+  const ym = budget.month;
+  const allV = allPeriodView();
+  const rawMonthly = (allV && allV.flows && Array.isArray(allV.flows.monthly)) ? allV.flows.monthly : [];
+  const monthIncome = round2(rawMonthly.filter((m) => m.month === ym).reduce((sum, m) => sum + (Number(m.income) || 0), 0));
+  const v12 = dash.views && dash.views['50'] && dash.views['50']['12m'];
+  const baseSalary = isCoupleMode() ? 0 : round2((v12 && v12.kpis && v12.kpis.baseMonthlySalary) || 0);
+  const usingSalaryRef = baseSalary > monthIncome;
+  const incomeRef = Math.max(monthIncome, baseSalary);
+  const spent = round2(fc.spentSoFar || 0);
+  const future = round2(fc.expectedRemainingFixed || 0);
+  const daysElapsed = Math.max(1, budget.dayOfMonth || 1);
+  const daysLeft = Math.max(0, budget.daysRemaining || 0);
+  const currentPerDay = round2(spent / daysElapsed);
+  const room = round2(incomeRef - spent - future);
+  const allowedPerDay = daysLeft > 0 ? round2(room / daysLeft) : 0;
+  const over = room < 0;
+  const allowedColor = over ? 'var(--expense)' : (currentPerDay > allowedPerDay ? 'var(--warn)' : 'var(--contanti)');
+  const mLbl = `${ym.slice(5, 7)}/${ym.slice(0, 4)}`;
+  return `
+      <div class="mini-stat">
+        <div class="mini-stat-label">Consumo attuale / giorno</div>
+        <div class="mini-stat-val" style="color:var(--expense);">${moneySpan(currentPerDay)}</div>
+        <div class="kpi-note">Media ${escapeHtml(mLbl)} su ${daysElapsed} gg${future > 0 ? ` · +${moneySpan(future, { compact: true })} spese future` : ''}</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">Disponibile / giorno per pareggiare</div>
+        <div class="mini-stat-val" style="color:${allowedColor};">${daysLeft > 0 ? moneySpan(allowedPerDay) : '—'}</div>
+        <div class="kpi-note">${over ? 'Già oltre le entrate del mese' : `${daysLeft} gg rimasti · ${usingSalaryRef ? 'su stipendio base' : 'su entrate mese'} ${moneySpan(incomeRef, { compact: true })}`}</div>
+      </div>`;
+}
+
 function renderCashflowSection(view) {
   const dash = state.dashboard;
   if (!dash || !view) return;
@@ -1154,6 +1190,7 @@ function renderCashflowSection(view) {
         <div class="mini-stat-val" style="color:${greenColor};">${activePeriods.length > 0 ? `${greenCount} / ${activePeriods.length}` : '—'}</div>
         <div class="kpi-note">${activePeriods.length === 0 ? 'Nessun movimento' : (redCount === 0 ? 'Tutti chiusi in verde ✓' : `${redCount} in rosso`)}</div>
       </div>
+      ${buildDailyPaceStatsHtml()}
     `;
   }
 
