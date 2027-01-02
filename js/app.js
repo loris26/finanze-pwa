@@ -4308,6 +4308,184 @@ async function runCategorizeAILoop() {
   }
 }
 
+function closeModeSwitcherMenu() {
+  const menu = document.getElementById('modeSwitcherMenu');
+  const btn = document.getElementById('modeSwitcherBtn');
+  if (menu) menu.style.display = 'none';
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
+function refreshViewAfterWeightOrModeChange() {
+  ensureValidDetailAccount();
+  markAllTabsDirty();
+  const isPanoramica = (state.ui.activeTab || 'panoramica') === 'panoramica';
+  if (isPanoramica && state.dashboard) {
+    const params = buildDetailRequestParams();
+    const cached = getCachedAccountDetailSync(state.settings, params);
+    if (cached) {
+      state.detailResult = cached;
+      state.detailParamsKey = detailParamsSignature(params);
+      state.detailVisibleCount = DETAIL_TX_INITIAL_LIMIT;
+      state.detailLoading = false;
+      state.detailFetchedOnce = true;
+      renderAll({ skipDetail: false });
+    } else {
+      renderAll({ skipDetail: true });
+      loadDetailAccountData();
+    }
+    loadPeriodTrends();
+  } else {
+    renderAll();
+  }
+}
+
+function setAppMode(nextMode) {
+  closeModeSwitcherMenu();
+  const wantCouple = nextMode === 'couple';
+  const nextShare = wantCouple ? '100' : '50';
+  const nextWeights = wantCouple ? { ...DEFAULT_COUPLE_WEIGHTS } : { ...DEFAULT_PERSONAL_WEIGHTS };
+  const changedMode = state.ui.shareMode !== nextShare;
+  const changedWeights = weightsSignature(state.accountWeights) !== weightsSignature(nextWeights);
+  if (!changedMode && !changedWeights) return;
+
+  state.ui.shareMode = nextShare;
+  state.accountWeights = nextWeights;
+  ensureValidDetailAccount();
+  refreshViewAfterWeightOrModeChange();
+  showToast(
+    wantCouple
+      ? 'Modalità Coppia attiva (solo Revolut 100%).'
+      : 'Modalità Personale attiva (conti 100% + Revolut 50%).',
+    'info'
+  );
+}
+
+let _customWeightsReqSeq = 0;
+async function applySiloWeightChange(accountKey, newWeight) {
+  if (isCoupleMode()) {
+    showToast('In Modalità Coppia è attivo solo Revolut (100%). Passa a Personale per personalizzare i silos.', 'warn');
+    return;
+  }
+  const nextWeights = { ...state.accountWeights, [accountKey]: newWeight };
+  const allZero = (nextWeights.BBVA || 0) === 0
+    && (nextWeights.Webank || 0) === 0
+    && (nextWeights.Revolut || 0) === 0
+    && (nextWeights.PAC || 0) === 0
+    && (nextWeights.Contanti || 0) === 0;
+  if (allZero) {
+    showToast('Devi lasciare almeno un silos attivo.', 'warn');
+    return;
+  }
+  if (weightsSignature(nextWeights) === weightsSignature(state.accountWeights)) return;
+
+  state.accountWeights = nextWeights;
+  ensureValidDetailAccount();
+
+  if (isDefaultPersonalWeights(nextWeights)) {
+    refreshViewAfterWeightOrModeChange();
+    showToast('Ripristinata Modalità Personale default (conti 100% + Revolut 50%).', 'info');
+    return;
+  }
+
+  const reqSeq = ++_customWeightsReqSeq;
+  renderHeader();
+  renderSilosHeroAndGrid();
+  try {
+    const fresh = await fetchDashboard(state.settings, { accountWeights: nextWeights });
+    if (reqSeq !== _customWeightsReqSeq) return;
+    state.dashboard = fresh;
+    refreshViewAfterWeightOrModeChange();
+    const label = newWeight === 0
+      ? `${accountKey} escluso dalla vista`
+      : (accountKey === 'Revolut' ? `Quota Revolut impostata al ${Math.round(newWeight * 100)}%` : `${accountKey} riattivato (100%)`);
+    showToast(label, 'info');
+  } catch (err) {
+    if (reqSeq !== _customWeightsReqSeq) return;
+    showToast(`Errore aggiornamento filtro conti: ${err.message}`, 'error');
+  }
+}
+
+function resetSiloWeightsToDefault() {
+  setAppMode('personal');
+}
+
+function closeSiloActionMenu() {
+  const ov = document.getElementById('siloActionOverlay');
+  if (ov) ov.style.display = 'none';
+}
+
+function openSiloActionMenu(accountKey) {
+  if (isCoupleMode()) {
+    showToast('In Modalità Coppia solo Revolut (100%) è attivo. Passa a Personale per modificare i silos.', 'info');
+    return;
+  }
+  const ov = document.getElementById('siloActionOverlay');
+  const titleEl = document.getElementById('siloActionTitle');
+  const subEl = document.getElementById('siloActionSub');
+  const optsEl = document.getElementById('siloActionOptions');
+  if (!ov || !optsEl) return;
+
+  const curW = getAccountWeight(accountKey, state.accountWeights);
+  if (titleEl) titleEl.textContent = accountKey === 'PAC' ? 'PAC (Trade Republic)' : accountKey;
+  if (subEl) {
+    subEl.textContent = accountKey === 'Revolut'
+      ? 'Scegli la quota di Revolut in Modalità Personale'
+      : 'Includi o escludi questo conto da spese, entrate e saldo';
+  }
+
+  const opts = [];
+  if (accountKey === 'Revolut') {
+    opts.push({
+      label: 'Quota 50% (Default)',
+      desc: 'Metà delle spese/entrate e saldo Revolut',
+      weight: 0.5,
+      active: curW === 0.5,
+    });
+    opts.push({
+      label: 'Quota 100% (Tutto Revolut)',
+      desc: 'Includi il 100% di Revolut + entrate partner',
+      weight: 1,
+      active: curW === 1,
+    });
+    opts.push({
+      label: 'Escludi Revolut (0%)',
+      desc: 'Nascondi tutte le spese, entrate e saldo Revolut',
+      weight: 0,
+      active: curW === 0,
+    });
+  } else {
+    opts.push({
+      label: `Includi ${accountKey} (100%)`,
+      desc: 'Default in Modalità Personale',
+      weight: 1,
+      active: curW === 1,
+    });
+    opts.push({
+      label: `Escludi ${accountKey} (0%)`,
+      desc: `Nascondi spese, entrate e saldo di ${accountKey}`,
+      weight: 0,
+      active: curW === 0,
+    });
+  }
+
+  optsEl.innerHTML = opts.map((o) => `
+    <button type="button" class="silo-menu-opt${o.active ? ' active' : ''}" data-silo-set-account="${escapeHtml(accountKey)}" data-silo-set-weight="${o.weight}">
+      <span>
+        ${escapeHtml(o.label)}
+        <small>${escapeHtml(o.desc)}</small>
+      </span>
+      <span>${o.active ? '✓' : ''}</span>
+    </button>
+  `).join('') + (accountKey === 'PAC'
+    ? `<button type="button" class="silo-menu-opt" data-silo-open-pac-return="1">
+        <span>Modifica rendimento Trade Republic<small>Aggiorna % rendimento attuale del PAC</small></span>
+        <span>›</span>
+      </button>`
+    : '');
+
+  ov.style.display = 'flex';
+}
+
 function bindEvents() {
   bindDelegatedEvents();
 
@@ -4339,184 +4517,6 @@ function bindEvents() {
       document.getElementById('aiChatInput')?.focus();
     }, 60);
   });
-
-  function closeModeSwitcherMenu() {
-    const menu = document.getElementById('modeSwitcherMenu');
-    const btn = document.getElementById('modeSwitcherBtn');
-    if (menu) menu.style.display = 'none';
-    if (btn) btn.setAttribute('aria-expanded', 'false');
-  }
-
-  function refreshViewAfterWeightOrModeChange() {
-    ensureValidDetailAccount();
-    markAllTabsDirty();
-    const isPanoramica = (state.ui.activeTab || 'panoramica') === 'panoramica';
-    if (isPanoramica && state.dashboard) {
-      const params = buildDetailRequestParams();
-      const cached = getCachedAccountDetailSync(state.settings, params);
-      if (cached) {
-        state.detailResult = cached;
-        state.detailParamsKey = detailParamsSignature(params);
-        state.detailVisibleCount = DETAIL_TX_INITIAL_LIMIT;
-        state.detailLoading = false;
-        state.detailFetchedOnce = true;
-        renderAll({ skipDetail: false });
-      } else {
-        renderAll({ skipDetail: true });
-        loadDetailAccountData();
-      }
-      loadPeriodTrends();
-    } else {
-      renderAll();
-    }
-  }
-
-  function setAppMode(nextMode) {
-    closeModeSwitcherMenu();
-    const wantCouple = nextMode === 'couple';
-    const nextShare = wantCouple ? '100' : '50';
-    const nextWeights = wantCouple ? { ...DEFAULT_COUPLE_WEIGHTS } : { ...DEFAULT_PERSONAL_WEIGHTS };
-    const changedMode = state.ui.shareMode !== nextShare;
-    const changedWeights = weightsSignature(state.accountWeights) !== weightsSignature(nextWeights);
-    if (!changedMode && !changedWeights) return;
-
-    state.ui.shareMode = nextShare;
-    state.accountWeights = nextWeights;
-    ensureValidDetailAccount();
-    refreshViewAfterWeightOrModeChange();
-    showToast(
-      wantCouple
-        ? 'Modalità Coppia attiva (solo Revolut 100%).'
-        : 'Modalità Personale attiva (conti 100% + Revolut 50%).',
-      'info'
-    );
-  }
-
-  let _customWeightsReqSeq = 0;
-  async function applySiloWeightChange(accountKey, newWeight) {
-    if (isCoupleMode()) {
-      showToast('In Modalità Coppia è attivo solo Revolut (100%). Passa a Personale per personalizzare i silos.', 'warn');
-      return;
-    }
-    const nextWeights = { ...state.accountWeights, [accountKey]: newWeight };
-    const allZero = (nextWeights.BBVA || 0) === 0
-      && (nextWeights.Webank || 0) === 0
-      && (nextWeights.Revolut || 0) === 0
-      && (nextWeights.PAC || 0) === 0
-      && (nextWeights.Contanti || 0) === 0;
-    if (allZero) {
-      showToast('Devi lasciare almeno un silos attivo.', 'warn');
-      return;
-    }
-    if (weightsSignature(nextWeights) === weightsSignature(state.accountWeights)) return;
-
-    state.accountWeights = nextWeights;
-    ensureValidDetailAccount();
-
-    if (isDefaultPersonalWeights(nextWeights)) {
-      refreshViewAfterWeightOrModeChange();
-      showToast('Ripristinata Modalità Personale default (conti 100% + Revolut 50%).', 'info');
-      return;
-    }
-
-    const reqSeq = ++_customWeightsReqSeq;
-    renderHeader();
-    renderSilosHeroAndGrid();
-    try {
-      const fresh = await fetchDashboard(state.settings, { accountWeights: nextWeights });
-      if (reqSeq !== _customWeightsReqSeq) return;
-      state.dashboard = fresh;
-      refreshViewAfterWeightOrModeChange();
-      const label = newWeight === 0
-        ? `${accountKey} escluso dalla vista`
-        : (accountKey === 'Revolut' ? `Quota Revolut impostata al ${Math.round(newWeight * 100)}%` : `${accountKey} riattivato (100%)`);
-      showToast(label, 'info');
-    } catch (err) {
-      if (reqSeq !== _customWeightsReqSeq) return;
-      showToast(`Errore aggiornamento filtro conti: ${err.message}`, 'error');
-    }
-  }
-
-  function resetSiloWeightsToDefault() {
-    setAppMode('personal');
-  }
-
-  function closeSiloActionMenu() {
-    const ov = document.getElementById('siloActionOverlay');
-    if (ov) ov.style.display = 'none';
-  }
-
-  function openSiloActionMenu(accountKey) {
-    if (isCoupleMode()) {
-      showToast('In Modalità Coppia solo Revolut (100%) è attivo. Passa a Personale per modificare i silos.', 'info');
-      return;
-    }
-    const ov = document.getElementById('siloActionOverlay');
-    const titleEl = document.getElementById('siloActionTitle');
-    const subEl = document.getElementById('siloActionSub');
-    const optsEl = document.getElementById('siloActionOptions');
-    if (!ov || !optsEl) return;
-
-    const curW = getAccountWeight(accountKey, state.accountWeights);
-    if (titleEl) titleEl.textContent = accountKey === 'PAC' ? 'PAC (Trade Republic)' : accountKey;
-    if (subEl) {
-      subEl.textContent = accountKey === 'Revolut'
-        ? 'Scegli la quota di Revolut in Modalità Personale'
-        : 'Includi o escludi questo conto da spese, entrate e saldo';
-    }
-
-    const opts = [];
-    if (accountKey === 'Revolut') {
-      opts.push({
-        label: 'Quota 50% (Default)',
-        desc: 'Metà delle spese/entrate e saldo Revolut',
-        weight: 0.5,
-        active: curW === 0.5,
-      });
-      opts.push({
-        label: 'Quota 100% (Tutto Revolut)',
-        desc: 'Includi il 100% di Revolut + entrate partner',
-        weight: 1,
-        active: curW === 1,
-      });
-      opts.push({
-        label: 'Escludi Revolut (0%)',
-        desc: 'Nascondi tutte le spese, entrate e saldo Revolut',
-        weight: 0,
-        active: curW === 0,
-      });
-    } else {
-      opts.push({
-        label: `Includi ${accountKey} (100%)`,
-        desc: 'Default in Modalità Personale',
-        weight: 1,
-        active: curW === 1,
-      });
-      opts.push({
-        label: `Escludi ${accountKey} (0%)`,
-        desc: `Nascondi spese, entrate e saldo di ${accountKey}`,
-        weight: 0,
-        active: curW === 0,
-      });
-    }
-
-    optsEl.innerHTML = opts.map((o) => `
-      <button type="button" class="silo-menu-opt${o.active ? ' active' : ''}" data-silo-set-account="${escapeHtml(accountKey)}" data-silo-set-weight="${o.weight}">
-        <span>
-          ${escapeHtml(o.label)}
-          <small>${escapeHtml(o.desc)}</small>
-        </span>
-        <span>${o.active ? '✓' : ''}</span>
-      </button>
-    `).join('') + (accountKey === 'PAC'
-      ? `<button type="button" class="silo-menu-opt" data-silo-open-pac-return="1">
-          <span>Modifica rendimento Trade Republic<small>Aggiorna % rendimento attuale del PAC</small></span>
-          <span>›</span>
-        </button>`
-      : '');
-
-    ov.style.display = 'flex';
-  }
 
   // Header Mode Switcher dropdown events
   document.getElementById('modeSwitcherBtn')?.addEventListener('click', (e) => {
