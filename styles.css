@@ -3825,5 +3825,196 @@ summary,
   text-decoration: line-through;
 }
 
+/* Barra periodo interattiva con icona calendario -> mini menu */
+.detail-period-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.detail-period-bar .detail-active-chips {
+  margin-bottom: 0;
+}
+
+.period-picker-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.period-picker-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.period-picker-btn:hover,
+.period-picker-btn.open {
+  border-color: var(--bbva);
+  background: var(--surface-soft);
+}
+
+.period-picker-btn.open {
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.18);
+}
+
+.period-cal-icon {
+  color: var(--bbva);
+  flex-shrink: 0;
+}
+
+.period-chevron {
+  color: var(--text-secondary);
+  transition: transform 0.16s ease;
+  flex-shrink: 0;
+}
+
+.period-picker-btn.open .period-chevron {
+  transform: rotate(180deg);
+}
+
+.period-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 60;
+  width: 310px;
+  max-width: calc(100vw - 32px);
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+}
+
+[data-theme="light"] .period-popover {
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.14);
+}
+
+.period-popover-section + .period-popover-section {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.period-popover-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+
+.period-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.period-year-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.period-preset-btn {
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.period-year-grid .period-preset-btn {
+  text-align: center;
+  min-width: 58px;
+}
+
+.period-preset-btn:hover {
+  border-color: var(--bbva);
+  color: var(--text);
+  background: var(--surface-soft);
+}
+
+.period-preset-btn.active {
+  border-color: var(--bbva);
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--bbva);
+}
+
+.period-custom-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.period-date-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.period-date-field .input-sm {
+  width: 100%;
+  min-width: 0;
+}
+
+/* Pannello grafico a linea trend mensile (Spese / Entrate) */
+.monthly-trend-panel {
+  margin: 12px 0 14px;
+  padding: 12px 14px 8px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+
+.monthly-trend-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.monthly-trend-title {
+  display: block;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.monthly-trend-sub {
+  display: block;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.monthly-line-chart {
+  height: 220px;
+  min-height: 200px;
+}
+
 
 

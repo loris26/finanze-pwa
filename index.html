@@ -270,7 +270,7 @@
         </div>
       </div>
 
-      <!-- 4. ANALISI UNIFICATA: Dove vanno i soldi (+ Movimenti/Trend subito affiancati!) | Flussi | Entrate | Trend PAC -->
+      <!-- 4. ANALISI UNIFICATA: Categorie di spesa (+ Trend mensile & Movimenti) | Flussi | Entrate | Trend PAC | Entrate vs Spese -->
       <div class="card" id="detailContiCard">
         <div class="card-header detail-header-clean">
           <div>
@@ -287,12 +287,13 @@
         </div>
 
         <div id="detailContiBody" class="collapsible-body">
-          <div class="toolbar-row" style="margin-bottom:12px;">
+          <div class="toolbar-row" style="margin-bottom:10px;">
             <div class="segmented wrap-pills" role="group" aria-label="Modalità analisi">
-              <button id="exploreSpendingBtn" type="button" class="active" data-explore="spending">Dove vanno i soldi</button>
+              <button id="exploreSpendingBtn" type="button" class="active" data-explore="spending">Categorie di spesa</button>
               <button id="exploreFlowsBtn" type="button" data-explore="flows">Flussi tra conti</button>
               <button id="exploreIncomeBtn" type="button" data-explore="income">Entrate</button>
               <button id="explorePacBtn" type="button" data-explore="pac">Trend PAC</button>
+              <button id="exploreCashflowBtn" type="button" data-explore="cashflow">Entrate vs Spese</button>
             </div>
             <div id="catChartToggle" class="segmented compact" role="group" aria-label="Tipo grafico categorie">
               <button type="button" class="active" data-cat-chart="donut">Ciambella</button>
@@ -305,7 +306,59 @@
             </div>
           </div>
 
-          <!-- SEZIONE A: DOVE VANNO I SOLDI + ISPETTORE IMMEDIATO AFFIANCATO -->
+          <!-- Barra periodo interattiva (icona calendario -> mini menu) + chip stato attivo -->
+          <div class="detail-period-bar">
+            <div class="period-picker-wrap" id="detailPeriodWrap">
+              <button id="detailPeriodBtn" class="period-picker-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="detailPeriodPopover" title="Cambia periodo in esame">
+                <svg class="period-cal-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
+                  <line x1="16" y1="2" x2="16" y2="6"></line>
+                  <line x1="8" y1="2" x2="8" y2="6"></line>
+                  <line x1="3" y1="10" x2="21" y2="10"></line>
+                </svg>
+                <span id="detailPeriodBtnLabel">Ultimi 12 mesi</span>
+                <svg class="period-chevron" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="6 9 12 15 18 9"></polyline>
+                </svg>
+              </button>
+
+              <div id="detailPeriodPopover" class="period-popover" role="dialog" aria-label="Seleziona periodo di analisi" style="display:none;">
+                <div class="period-popover-section">
+                  <div class="period-popover-title">Periodo rapido</div>
+                  <div id="detailPresetGrid" class="period-preset-grid" role="group" aria-label="Indicatori temporali">
+                    <button type="button" class="period-preset-btn" data-detail-preset="15d">Ultimi 15 giorni</button>
+                    <button type="button" class="period-preset-btn" data-detail-preset="this_month">Questo mese</button>
+                    <button type="button" class="period-preset-btn" data-detail-preset="last_month">Lo scorso mese</button>
+                    <button type="button" class="period-preset-btn" data-detail-preset="30d">Ultimi 30 giorni</button>
+                    <button type="button" class="period-preset-btn" data-detail-preset="3m">3 mesi</button>
+                    <button type="button" class="period-preset-btn" data-detail-preset="6m">6 mesi</button>
+                    <button type="button" class="period-preset-btn active" data-detail-preset="12m">12 mesi</button>
+                    <button type="button" class="period-preset-btn" data-detail-preset="all">Tutto</button>
+                  </div>
+                </div>
+                <div id="detailYearSection" class="period-popover-section">
+                  <div class="period-popover-title">Anno</div>
+                  <div id="detailYearPills" class="period-year-grid" role="group" aria-label="Filtra per anno"></div>
+                </div>
+                <div class="period-popover-section">
+                  <div class="period-popover-title">Periodo personalizzato</div>
+                  <div class="period-custom-grid">
+                    <label class="period-date-field">
+                      <span>Da</span>
+                      <input id="detailStartDate" class="input input-sm mono" type="date" />
+                    </label>
+                    <label class="period-date-field">
+                      <span>A</span>
+                      <input id="detailEndDate" class="input input-sm mono" type="date" />
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div id="detailActiveChips" class="detail-active-chips"></div>
+          </div>
+
+          <!-- SEZIONE A: CATEGORIE DI SPESA + TREND MENSILE + ISPETTORE IMMEDIATO AFFIANCATO -->
           <div id="spendingSection">
             <div class="detail-inline-filters">
               <div class="segmented compact wrap-pills" role="group" aria-label="Filtro conto">
@@ -315,30 +368,21 @@
                 <button type="button" data-detail-account="Revolut">Revolut</button>
                 <button type="button" data-detail-account="Contanti">Contanti</button>
               </div>
-              <div id="detailPresetBar" class="segmented compact wrap-pills" role="group" aria-label="Periodo analisi spese">
-                <button type="button" data-detail-preset="15d">15G</button>
-                <button type="button" data-detail-preset="1m">1M</button>
-                <button type="button" data-detail-preset="3m">3M</button>
-                <button type="button" data-detail-preset="6m">6M</button>
-                <button type="button" data-detail-preset="12m" class="active">12M</button>
-                <button type="button" data-detail-preset="all">Tutto</button>
-                <button id="detailFilterToggleBtn" type="button" aria-expanded="false" aria-controls="detailFilterDrawer" title="Scegli anno o date personalizzate">Date…</button>
-              </div>
             </div>
-
-            <div id="detailFilterDrawer" class="detail-custom-bar" style="display:none;">
-              <div id="detailYearPills" class="segmented compact wrap-pills" role="group" aria-label="Filtra per anno"></div>
-              <div class="detail-custom-dates-inline">
-                <label for="detailStartDate" class="helper-text">Da</label>
-                <input id="detailStartDate" class="input input-sm mono" type="date" />
-                <label for="detailEndDate" class="helper-text">A</label>
-                <input id="detailEndDate" class="input input-sm mono" type="date" />
-              </div>
-            </div>
-
-            <div id="detailActiveChips" class="detail-active-chips"></div>
 
             <div id="detailAccountSummary" class="flows-summary-grid"></div>
+
+            <!-- Grafico a linea: trend mensile spese personali / coppia -->
+            <div id="spendingMonthlyLineWrap" class="monthly-trend-panel">
+              <div class="monthly-trend-head">
+                <div>
+                  <span id="spendingMonthlyLineTitle" class="monthly-trend-title">Trend mensile spese (Personale)</span>
+                  <span id="spendingMonthlyLineSub" class="monthly-trend-sub">Andamento mese per mese con media del periodo</span>
+                </div>
+                <span id="spendingMonthlyLineAvgBadge" class="badge mono"></span>
+              </div>
+              <div id="spendingMonthlyLineChartEl" class="chart-box monthly-line-chart" aria-label="Grafico a linea trend mensile spese"></div>
+            </div>
 
             <div class="analisi-unified-grid">
               <!-- Sinistra: Grafico categorie + lista categorie cliccabile (richiudibile) -->
@@ -436,7 +480,16 @@
               <button type="button" data-income-filter="refunds">Rimborsi</button>
             </div>
             <div id="incomeSummaryGrid" class="flows-summary-grid"></div>
-            <div id="incomeChartEl" class="chart-box"></div>
+            <div class="monthly-trend-panel" style="margin-bottom:12px;">
+              <div class="monthly-trend-head">
+                <div>
+                  <span id="incomeMonthlyLineTitle" class="monthly-trend-title">Trend mensile entrate</span>
+                  <span class="monthly-trend-sub">Andamento mese per mese con media del periodo</span>
+                </div>
+                <span id="incomeMonthlyLineAvgBadge" class="badge mono"></span>
+              </div>
+              <div id="incomeChartEl" class="chart-box monthly-line-chart" aria-label="Grafico a linea trend mensile entrate"></div>
+            </div>
             <div id="incomeListEl" class="tx-list" style="margin-top:12px;"></div>
           </div>
 
@@ -444,6 +497,12 @@
           <div id="pacTrendSection" style="display:none;">
             <div id="pacTrendSummaryGrid" class="flows-summary-grid"></div>
             <div id="pacTrendChartEl" class="chart-box tall" aria-label="Grafico andamento mensile PAC Trade Republic"></div>
+          </div>
+
+          <!-- SEZIONE E: ENTRATE VS SPESE (AREA SOVRAPPOSTA) -->
+          <div id="cashflowSection" style="display:none;">
+            <div id="cashflowSummaryGrid" class="flows-summary-grid"></div>
+            <div id="cashflowAreaChartEl" class="chart-box tall" aria-label="Grafico ad area sovrapposta entrate e spese"></div>
           </div>
         </div>
       </div>

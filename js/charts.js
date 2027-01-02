@@ -1153,6 +1153,273 @@ export function renderPacMonthlyTrendChart(el, monthlySeries, privacyMode = fals
   }), true);
 }
 
+/**
+ * Grafico a linea per il trend mese per mese (Spese personali/coppia o Entrate)
+ * con linea orizzontale tratteggiata della media del periodo.
+ */
+export function renderMonthlyLineTrendChart(el, {
+  series = [],
+  avgLine = 0,
+  color = '#f87171',
+  seriesName = 'Spese',
+  privacyMode = false,
+} = {}) {
+  if (!el || !isElementVisible(el)) return;
+  const chart = ensureInstance(el);
+  if (!chart) {
+    if (el && typeof window.echarts === 'undefined') el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline</div>';
+    return;
+  }
+  if (!series || series.length === 0) {
+    chartLastSig.delete(el);
+    chart.clear();
+    return;
+  }
+  const t = getChartTheme();
+  const vals = series.map((m) => Number(m.amount) || 0);
+  const total = vals.reduce((s, v) => s + v, 0);
+  const avgVal = Number.isFinite(avgLine) && avgLine > 0 ? avgLine : (vals.length > 0 ? total / vals.length : 0);
+  const sig = `mLine|${seriesName}|${color}|${t.themeKey}|${privacyMode ? 1 : 0}|${series.length}|${series[0].month}|${series[series.length - 1].month}|${total.toFixed(2)}|${avgVal.toFixed(2)}`;
+  if (chartLastSig.get(el) === sig) return;
+
+  const labels = series.map((m) => formatMonthLabel(m.month));
+  const isGreen = color === '#34d399' || color === '#10b981';
+  const fillTop = isGreen ? 'rgba(52, 211, 153, 0.22)' : 'rgba(248, 113, 113, 0.20)';
+  const fillBot = isGreen ? 'rgba(52, 211, 153, 0.01)' : 'rgba(248, 113, 113, 0.01)';
+  const avgColor = isGreen ? '#38bdf8' : '#f5c451';
+
+  applyChartOption(el, chart, sig, () => ({
+    backgroundColor: 'transparent',
+    animationDuration: 220,
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'line', lineStyle: { color: t.axisLine, type: 'dashed' } },
+      backgroundColor: t.tooltipBg,
+      borderColor: t.tooltipBorder,
+      textStyle: { color: t.tooltipText, fontFamily: 'Plus Jakarta Sans, sans-serif', fontSize: 12 },
+      formatter: (params) => {
+        const p = Array.isArray(params) ? params[0] : params;
+        if (!p) return '';
+        const val = Number(p.value) || 0;
+        const delta = avgVal > 0 ? val - avgVal : 0;
+        const deltaSign = delta > 0 ? '+' : '';
+        const deltaHtml = avgVal > 0 && !privacyMode
+          ? `<div style="font-size:11px;opacity:0.8;margin-top:2px;">Media: ${escapeHtml(formatEur(avgVal))}/m (${deltaSign}${escapeHtml(formatEur(delta))})</div>`
+          : (avgVal > 0 ? `<div style="font-size:11px;opacity:0.8;margin-top:2px;">Media: •••• €</div>` : '');
+        return `<div>
+          <div style="color:${t.tooltipSub};font-size:11px;margin-bottom:2px;">${escapeHtml(p.axisValue || '')}</div>
+          <div><span style="color:${color};">● ${escapeHtml(seriesName)}</span>: <strong style="font-family:JetBrains Mono,monospace;">${escapeHtml(moneyExactLabel(val, privacyMode))}</strong></div>
+          ${deltaHtml}
+        </div>`;
+      },
+    },
+    grid: { top: 24, left: 8, right: 16, bottom: 24, containLabel: true },
+    xAxis: {
+      type: 'category',
+      data: labels,
+      boundaryGap: series.length === 1,
+      axisLine: { lineStyle: { color: t.axisLine } },
+      axisTick: { show: false },
+      axisLabel: { color: t.axisLabel, fontSize: 10.5, hideOverlap: true },
+    },
+    yAxis: {
+      type: 'value',
+      splitLine: { lineStyle: { color: t.splitLine } },
+      axisLabel: {
+        color: t.yAxisLabel,
+        fontSize: 10,
+        formatter: (v) => (privacyMode ? '••' : (Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${Math.round(v)}€`)),
+      },
+    },
+    series: [
+      {
+        name: seriesName,
+        type: 'line',
+        data: vals,
+        smooth: 0.28,
+        showSymbol: series.length <= 24,
+        symbol: 'circle',
+        symbolSize: 6,
+        lineStyle: { width: 2.6, color },
+        itemStyle: { color, borderColor: t.tooltipBg, borderWidth: 1.5 },
+        areaStyle: {
+          color: {
+            type: 'linear',
+            x: 0,
+            y: 0,
+            x2: 0,
+            y2: 1,
+            colorStops: [
+              { offset: 0, color: fillTop },
+              { offset: 1, color: fillBot },
+            ],
+          },
+        },
+        markLine: avgVal > 0
+          ? {
+              silent: true,
+              symbol: 'none',
+              lineStyle: { color: avgColor, width: 1.8, type: 'dashed' },
+              label: {
+                show: true,
+                position: 'insideStartTop',
+                formatter: () => (privacyMode ? 'Media ••' : `Media ${formatEur(avgVal, { compact: true })}/m`),
+                color: avgColor,
+                fontSize: 10.5,
+                fontWeight: 600,
+                backgroundColor: t.tooltipBg,
+                padding: [2, 6],
+                borderRadius: 6,
+              },
+              data: [{ yAxis: avgVal }],
+            }
+          : undefined,
+      },
+    ],
+  }), true);
+}
+
+/**
+ * Grafico ad area sovrapposta Entrate vs Spese in un determinato lasso di tempo.
+ */
+export function renderCashflowAreaChart(el, {
+  series = [],
+  granularity = 'month',
+  privacyMode = false,
+} = {}) {
+  if (!el || !isElementVisible(el)) return;
+  const chart = ensureInstance(el);
+  if (!chart) {
+    if (el && typeof window.echarts === 'undefined') el.innerHTML = '<div class="chart-empty">Grafico non disponibile offline</div>';
+    return;
+  }
+  if (!series || series.length === 0) {
+    chartLastSig.delete(el);
+    chart.clear();
+    return;
+  }
+  const t = getChartTheme();
+  const keys = series.map((p) => p.key);
+  const incVals = series.map((p) => Number(p.income) || 0);
+  const expVals = series.map((p) => Number(p.expenses) || 0);
+  const totInc = incVals.reduce((s, v) => s + v, 0);
+  const totExp = expVals.reduce((s, v) => s + v, 0);
+  const sig = `cfArea|${granularity}|${t.themeKey}|${privacyMode ? 1 : 0}|${keys.length}|${keys[0]}|${keys[keys.length - 1]}|${totInc.toFixed(2)}|${totExp.toFixed(2)}`;
+  if (chartLastSig.get(el) === sig) return;
+
+  const years = new Set(keys.map((k) => String(k || '').slice(0, 4)));
+  const multiYear = years.size > 1;
+  const labels = keys.map((k) => trendBucketLabel(k, granularity, multiYear));
+
+  applyChartOption(el, chart, sig, () => ({
+    backgroundColor: 'transparent',
+    animationDuration: 240,
+    legend: {
+      top: 0,
+      left: 'center',
+      itemWidth: 14,
+      itemHeight: 8,
+      textStyle: { color: t.axisLabel, fontSize: 11.5, fontFamily: 'Plus Jakarta Sans, sans-serif' },
+      data: ['Entrate', 'Spese'],
+    },
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'line', lineStyle: { color: t.axisLine, type: 'dashed' } },
+      backgroundColor: t.tooltipBg,
+      borderColor: t.tooltipBorder,
+      textStyle: { color: t.tooltipText, fontFamily: 'Plus Jakarta Sans, sans-serif', fontSize: 12 },
+      formatter: (params) => {
+        const idx = params && params[0] ? params[0].dataIndex : 0;
+        const rawKey = keys[idx] || '';
+        let periodLabel = params && params[0] ? params[0].axisValue : '';
+        if (granularity === 'day') periodLabel = formatDateIT(rawKey);
+        else if (granularity === 'week') periodLabel = `Settimana dal ${formatDateIT(rawKey)}`;
+        const inc = incVals[idx] || 0;
+        const sp = expVals[idx] || 0;
+        const net = inc - sp;
+        const netColor = net >= 0 ? '#34d399' : '#f87171';
+        const netSign = net > 0 ? '+' : '';
+        return `<div>
+          <div style="color:${t.tooltipSub};font-size:11px;margin-bottom:4px;">${escapeHtml(periodLabel)}</div>
+          <div style="display:flex;justify-content:space-between;gap:14px;"><span style="color:#34d399;">● Entrate</span><strong style="font-family:JetBrains Mono,monospace;">${escapeHtml(moneyExactLabel(inc, privacyMode))}</strong></div>
+          <div style="display:flex;justify-content:space-between;gap:14px;"><span style="color:#f87171;">● Spese</span><strong style="font-family:JetBrains Mono,monospace;">${escapeHtml(moneyExactLabel(sp, privacyMode))}</strong></div>
+          <div style="display:flex;justify-content:space-between;gap:14px;margin-top:4px;padding-top:4px;border-top:1px solid ${t.tooltipBorder};"><span>Netto</span><strong style="color:${netColor};font-family:JetBrains Mono,monospace;">${privacyMode ? '•••• €' : `${netSign}${escapeHtml(moneyExactLabel(net, false))}`}</strong></div>
+        </div>`;
+      },
+    },
+    grid: { top: 34, left: 8, right: 14, bottom: 26, containLabel: true },
+    xAxis: {
+      type: 'category',
+      data: labels,
+      boundaryGap: keys.length === 1,
+      axisLine: { lineStyle: { color: t.axisLine } },
+      axisTick: { show: false },
+      axisLabel: { color: t.axisLabel, fontSize: 10.5, hideOverlap: true },
+    },
+    yAxis: {
+      type: 'value',
+      splitLine: { lineStyle: { color: t.splitLine } },
+      axisLabel: {
+        color: t.yAxisLabel,
+        fontSize: 10,
+        formatter: (v) => (privacyMode ? '••' : (Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${Math.round(v)}€`)),
+      },
+    },
+    series: [
+      {
+        name: 'Entrate',
+        type: 'line',
+        data: incVals,
+        smooth: 0.34,
+        showSymbol: keys.length <= 24,
+        symbol: 'circle',
+        symbolSize: 5.5,
+        lineStyle: { width: 2.5, color: '#34d399' },
+        itemStyle: { color: '#34d399', borderColor: t.tooltipBg, borderWidth: 1.5 },
+        areaStyle: {
+          color: {
+            type: 'linear',
+            x: 0,
+            y: 0,
+            x2: 0,
+            y2: 1,
+            colorStops: [
+              { offset: 0, color: 'rgba(52, 211, 153, 0.36)' },
+              { offset: 1, color: 'rgba(52, 211, 153, 0.03)' },
+            ],
+          },
+        },
+        z: 2,
+      },
+      {
+        name: 'Spese',
+        type: 'line',
+        data: expVals,
+        smooth: 0.34,
+        showSymbol: keys.length <= 24,
+        symbol: 'circle',
+        symbolSize: 5.5,
+        lineStyle: { width: 2.5, color: '#f87171' },
+        itemStyle: { color: '#f87171', borderColor: t.tooltipBg, borderWidth: 1.5 },
+        areaStyle: {
+          color: {
+            type: 'linear',
+            x: 0,
+            y: 0,
+            x2: 0,
+            y2: 1,
+            colorStops: [
+              { offset: 0, color: 'rgba(248, 113, 113, 0.34)' },
+              { offset: 1, color: 'rgba(248, 113, 113, 0.03)' },
+            ],
+          },
+        },
+        z: 3,
+      },
+    ],
+  }), true);
+}
+
 export function resizeAllCharts() {
   chartInstances.forEach((chart, el) => {
     if (chart && !chart.isDisposed() && isElementVisible(el)) {

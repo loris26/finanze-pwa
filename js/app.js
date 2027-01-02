@@ -76,11 +76,13 @@ import {
   weightsSignature,
 } from './analytics.js';
 import {
+  renderCashflowAreaChart,
   renderCategoriesChart,
   renderDetailTrendChart,
   renderFlowsBarChart,
   renderFlowsSankeyChart,
   renderIncomeBarChart,
+  renderMonthlyLineTrendChart,
   renderNetWorthHistoryChart,
   renderPacMonthlyTrendChart,
   renderProjectionTimelineChart,
@@ -261,6 +263,15 @@ function currentView(shareOverride = null) {
   return byShare[period];
 }
 
+function allPeriodView(shareOverride = null) {
+  if (!state.dashboard) return null;
+  const share = shareOverride || activeViewKey();
+  const byShare = (state.dashboard.views && state.dashboard.views[share])
+    || (state.dashboard.views && state.dashboard.views[isCoupleMode() ? '100' : '50']);
+  if (!byShare) return null;
+  return byShare.all || byShare['12m'] || currentView(shareOverride);
+}
+
 function registerServiceWorker() {
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
     let refreshing = false;
@@ -292,7 +303,7 @@ function redrawVisibleChartsOnly() {
   if (!view) return;
   if (state.ui.activeTab === 'panoramica') {
     const rawMode = state.ui.exploreMode;
-    const mode = ['flows', 'income', 'pac'].includes(rawMode) ? rawMode : 'spending';
+    const mode = ['flows', 'income', 'pac', 'cashflow'].includes(rawMode) ? rawMode : 'spending';
     if (mode === 'spending') {
       const det = state.detailResult;
       const activeCats = (det && Array.isArray(det.categories)) ? det.categories : view.categories;
@@ -307,21 +318,15 @@ function redrawVisibleChartsOnly() {
           }
         });
       }
+      renderSpendingMonthlyLineSection();
     } else if (mode === 'flows') {
-      const chartEl = document.getElementById('flowsChartEl');
-      if (chartEl) {
-        requestAnimationFrame(() => {
-          if (state.ui.flowsChartType === 'sankey') {
-            renderFlowsSankeyChart(chartEl, view.flows.sankeyLinks, state.ui.privacyMode);
-          } else {
-            renderFlowsBarChart(chartEl, view.flows.monthly, state.ui.privacyMode);
-          }
-        });
-      }
+      renderFlowsExploreSection(view);
     } else if (mode === 'income') {
       renderIncomeSection(view);
     } else if (mode === 'pac') {
       renderPacTrendSection(view);
+    } else if (mode === 'cashflow') {
+      renderCashflowSection(view);
     }
     if (state.ui.detailSubTab === 'trend') {
       renderDetailTrendChartSection(state.detailResult);
@@ -641,6 +646,19 @@ function renderCategoryBarsHtml(categories, { clickable = false, activeCategory 
   }).join('');
 }
 
+function buildContinuousMonths(startYm, endYm) {
+  const out = [];
+  if (!/^\d{4}-\d{2}$/.test(startYm) || !/^\d{4}-\d{2}$/.test(endYm) || startYm > endYm) return out;
+  let cur = `${startYm}-01`;
+  let guard = 0;
+  while (cur.slice(0, 7) <= endYm && guard < 180) {
+    out.push(cur.slice(0, 7));
+    cur = addMonthsIso(cur, 1);
+    guard++;
+  }
+  return out;
+}
+
 function renderIncomeSection(view) {
   const dash = state.dashboard;
   if (!dash || !view) return;
@@ -660,8 +678,11 @@ function renderIncomeSection(view) {
     b.classList.toggle('active', b.dataset.incomeFilter === filter);
   });
 
+  const range = resolveDetailDateRange();
+  const periodInfo = resolveDetailPeriodMonths(range, state.ui.detailPreset);
+
   const allInc = (dash.incomeItems || []).filter((it) => {
-    if (it.date < view.startDate || it.date > view.endDate) return false;
+    if (it.date < range.startDate || it.date > range.endDate) return false;
     if (it.isCoupleOwnTopup) return coupleOnly;
     if (it.isPartner) return allowPartner;
     return getAccountWeight(it.account, weights) > 0;
@@ -689,7 +710,18 @@ function renderIncomeSection(view) {
   });
 
   const totalAmt = round2(filtered.reduce((s, it) => s + it.displayAmount, 0));
-  const monthlyAvg = round2(totalAmt / Math.max(1, view.monthsSpan || 1));
+  const byMonth = {};
+  filtered.forEach((it) => {
+    const ym = it.date.slice(0, 7);
+    byMonth[ym] = round2((byMonth[ym] || 0) + it.displayAmount);
+  });
+  const monthKeys = buildContinuousMonths(String(range.startDate || '').slice(0, 7), String(range.endDate || '').slice(0, 7));
+  const monthlySeries = monthKeys.length > 0
+    ? monthKeys.map((ym) => ({ month: ym, amount: byMonth[ym] || 0 }))
+    : Object.keys(byMonth).sort().map((ym) => ({ month: ym, amount: byMonth[ym] }));
+
+  const divisorMonths = Math.max(1, periodInfo.isSubMonth ? 1 : (periodInfo.months || monthlySeries.length || 1));
+  const monthlyAvg = round2(totalAmt / divisorMonths);
 
   const sumGrid = document.getElementById('incomeSummaryGrid');
   if (sumGrid) {
@@ -704,21 +736,31 @@ function renderIncomeSection(view) {
       </div>
       <div class="mini-stat">
         <div class="mini-stat-label">Media mensile</div>
-        <div class="mini-stat-val">${moneySpan(monthlyAvg)}</div>
+        <div class="mini-stat-val" style="color:var(--contanti);">${moneySpan(monthlyAvg)}</div>
+        <div class="kpi-note">Su ${escapeHtml(periodInfo.label)}</div>
       </div>
     `;
   }
 
-  const byMonth = {};
-  filtered.forEach((it) => {
-    const ym = it.date.slice(0, 7);
-    byMonth[ym] = round2((byMonth[ym] || 0) + it.displayAmount);
-  });
-  const monthlySeries = Object.keys(byMonth).sort().map((ym) => ({ month: ym, amount: byMonth[ym] }));
+  const titleEl = document.getElementById('incomeMonthlyLineTitle');
+  if (titleEl) {
+    const scopeSuffix = isCoupleMode() ? ' (Coppia)' : (hasCustomSiloWeights() ? ' (Custom)' : ' (Personale)');
+    titleEl.textContent = `Trend mensile entrate${scopeSuffix}`;
+  }
+  const avgBadge = document.getElementById('incomeMonthlyLineAvgBadge');
+  if (avgBadge) {
+    avgBadge.innerHTML = `Media ${moneySpan(monthlyAvg)}/m`;
+  }
 
   const chartEl = document.getElementById('incomeChartEl');
   if (chartEl && state.ui.activeTab === 'panoramica') {
-    requestAnimationFrame(() => renderIncomeBarChart(chartEl, monthlySeries, state.ui.privacyMode));
+    requestAnimationFrame(() => renderMonthlyLineTrendChart(chartEl, {
+      series: monthlySeries,
+      avgLine: monthlyAvg,
+      color: '#34d399',
+      seriesName: 'Entrate',
+      privacyMode: state.ui.privacyMode,
+    }));
   }
 
   const listEl = document.getElementById('incomeListEl');
@@ -839,7 +881,7 @@ function drillDownToCategory(categoryName, presetOverride = null, { scroll = fal
   state.ui.detailCategory = nextCat;
   state.ui.exploreMode = 'spending';
   if (presetOverride) {
-    state.ui.detailPreset = ['15d', '1m', '3m', '6m', '12m', 'all'].includes(curPeriod) ? curPeriod : '12m';
+    state.ui.detailPreset = ['15d', 'this_month', 'last_month', '30d', '1m', '3m', '6m', '12m', 'all'].includes(curPeriod) ? curPeriod : '12m';
     const r = resolveDetailDateRange();
     state.ui.detailStartDate = r.startDate;
     state.ui.detailEndDate = r.endDate;
@@ -859,34 +901,257 @@ function drillDownToCategory(categoryName, presetOverride = null, { scroll = fal
   }
 }
 
+function renderFlowsExploreSection(view) {
+  const dash = state.dashboard;
+  if (!dash || !view) return;
+  const range = resolveDetailDateRange();
+  const startYm = String(range.startDate || '').slice(0, 7);
+  const endYm = String(range.endDate || '').slice(0, 7);
+
+  const share = activeViewKey();
+  const byShare = (dash.views && dash.views[share]) || (dash.views && dash.views[isCoupleMode() ? '100' : '50']);
+  const preset = state.ui.detailPreset || '12m';
+  let flowsData = null;
+
+  if (byShare && byShare[preset] && byShare[preset].flows) {
+    flowsData = byShare[preset].flows;
+  } else {
+    const allV = allPeriodView();
+    const rawMonthly = (allV && allV.flows && Array.isArray(allV.flows.monthly)) ? allV.flows.monthly : [];
+    const filteredMonthly = rawMonthly.filter((m) => (!startYm || m.month >= startYm) && (!endYm || m.month <= endYm));
+    const toRevolut = round2(filteredMonthly.reduce((s, m) => s + (Number(m.toRevolut) || 0), 0));
+    const toWebank = round2(filteredMonthly.reduce((s, m) => s + (Number(m.toWebank) || 0), 0));
+    const toPac = round2(filteredMonthly.reduce((s, m) => s + (Number(m.toPac) || 0), 0));
+    const toCash = round2(filteredMonthly.reduce((s, m) => s + (Number(m.toCash) || 0), 0));
+    const sankeyLinks = [];
+    if (toRevolut > 0) sankeyLinks.push({ source: 'BBVA', target: 'Revolut', value: toRevolut });
+    if (toWebank > 0) sankeyLinks.push({ source: 'BBVA', target: 'Webank', value: toWebank });
+    if (toPac > 0) sankeyLinks.push({ source: 'BBVA', target: 'PAC', value: toPac });
+    if (toCash > 0) sankeyLinks.push({ source: 'BBVA', target: 'Contanti', value: toCash });
+    flowsData = { toRevolut, toWebank, toPac, toCash, monthly: filteredMonthly, sankeyLinks };
+  }
+
+  const fGrid = document.getElementById('flowsSummaryGrid');
+  if (fGrid) {
+    fGrid.innerHTML = `
+      <div class="mini-stat">
+        <div class="mini-stat-label"><span class="dot" style="background:var(--revolut);"></span>BBVA → Revolut</div>
+        <div class="mini-stat-val">${moneySpan(flowsData.toRevolut || 0)}</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label"><span class="dot" style="background:var(--webank);"></span>BBVA → Webank</div>
+        <div class="mini-stat-val">${moneySpan(flowsData.toWebank || 0)}</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label"><span class="dot" style="background:var(--pac);"></span>BBVA → PAC</div>
+        <div class="mini-stat-val">${moneySpan(flowsData.toPac || 0)}</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label"><span class="dot" style="background:var(--contanti);"></span>Prelievi Contanti</div>
+        <div class="mini-stat-val">${moneySpan(flowsData.toCash || 0)}</div>
+      </div>
+    `;
+  }
+  const chartEl = document.getElementById('flowsChartEl');
+  if (chartEl && state.ui.activeTab === 'panoramica') {
+    requestAnimationFrame(() => {
+      if (state.ui.flowsChartType === 'sankey') {
+        renderFlowsSankeyChart(chartEl, flowsData.sankeyLinks || [], state.ui.privacyMode);
+      } else {
+        renderFlowsBarChart(chartEl, flowsData.monthly || [], state.ui.privacyMode);
+      }
+    });
+  }
+}
+
+function renderSpendingMonthlyLineSection() {
+  const dash = state.dashboard;
+  const chartEl = document.getElementById('spendingMonthlyLineChartEl');
+  if (!dash || !chartEl) return;
+
+  const range = resolveDetailDateRange();
+  const startYm = String(range.startDate || '').slice(0, 7);
+  const endYm = String(range.endDate || '').slice(0, 7);
+  const monthKeys = buildContinuousMonths(startYm, endYm);
+
+  const accKey = (state.ui.detailAccount && state.ui.detailAccount !== 'couple100') ? state.ui.detailAccount : 'all';
+  const activeCat = state.ui.detailCategory || 'all';
+  const det = state.detailResult;
+  const isCouple = isCoupleMode();
+  const isCustom = hasCustomSiloWeights();
+  const revW = Number(state.accountWeights.Revolut) || 0;
+
+  const byMonth = {};
+  const canUseGlobalFlows = accKey === 'all' && activeCat === 'all' && (!det || !det.trends || det.trends.granularity === 'month');
+
+  if (canUseGlobalFlows) {
+    const allV = allPeriodView();
+    const rawMonthly = (allV && allV.flows && Array.isArray(allV.flows.monthly)) ? allV.flows.monthly : [];
+    rawMonthly.forEach((m) => {
+      if ((!startYm || m.month >= startYm) && (!endYm || m.month <= endYm)) {
+        byMonth[m.month] = round2((byMonth[m.month] || 0) + (Number(m.expenses) || 0));
+      }
+    });
+  }
+
+  // If filtering by specific account/category or sub-month detailResult is available, aggregate det.trends by month
+  if ((!canUseGlobalFlows || Object.keys(byMonth).length === 0) && det && det.trends) {
+    const src = activeCat !== 'all' ? (det.trends.spendingCategory || []) : (det.trends.spendingOverall || []);
+    src.forEach((p) => {
+      const ym = String(p.key || '').slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(ym)) {
+        byMonth[ym] = round2((byMonth[ym] || 0) + (Number(p.value) || 0));
+      }
+    });
+  }
+
+  const series = monthKeys.length > 0
+    ? monthKeys.map((ym) => ({ month: ym, amount: byMonth[ym] || 0 }))
+    : Object.keys(byMonth).sort().map((ym) => ({ month: ym, amount: byMonth[ym] || 0 }));
+
+  const total = round2(series.reduce((s, p) => s + p.amount, 0));
+  const avg = series.length > 0 ? round2(total / series.length) : 0;
+
+  const titleEl = document.getElementById('spendingMonthlyLineTitle');
+  if (titleEl) {
+    let scopeTxt = isCouple
+      ? 'Coppia'
+      : (accKey === 'all'
+        ? (isCustom ? 'Custom' : 'Personale')
+        : (accKey === 'Revolut' ? (revW >= 1 ? 'Revolut 100%' : 'Revolut 50%') : accKey));
+    if (activeCat !== 'all') scopeTxt += ` · ${activeCat}`;
+    titleEl.textContent = `Trend mensile spese (${scopeTxt})`;
+  }
+  const avgBadge = document.getElementById('spendingMonthlyLineAvgBadge');
+  if (avgBadge) {
+    avgBadge.innerHTML = `Media ${moneySpan(avg)}/m`;
+  }
+
+  if (state.ui.activeTab === 'panoramica' && state.ui.exploreMode === 'spending') {
+    requestAnimationFrame(() => renderMonthlyLineTrendChart(chartEl, {
+      series,
+      avgLine: avg,
+      color: '#f87171',
+      seriesName: isCouple ? 'Spese coppia' : 'Spese personali',
+      privacyMode: state.ui.privacyMode,
+    }));
+  }
+}
+
+function renderCashflowSection(view) {
+  const dash = state.dashboard;
+  if (!dash || !view) return;
+
+  const range = resolveDetailDateRange();
+  const periodInfo = resolveDetailPeriodMonths(range, state.ui.detailPreset);
+  const startYm = String(range.startDate || '').slice(0, 7);
+  const endYm = String(range.endDate || '').slice(0, 7);
+  const monthKeys = buildContinuousMonths(startYm, endYm);
+
+  let granularity = 'month';
+  let series = [];
+
+  const det = state.detailResult;
+  const detMatchesRange = det && det.startDate === range.startDate && det.endDate === range.endDate && det.account === 'all';
+  const useFineGranularity = (monthKeys.length <= 1 || periodInfo.days <= 45) && detMatchesRange && det.trends && det.trends.granularity !== 'month';
+
+  if (useFineGranularity) {
+    granularity = det.trends.granularity || 'day';
+    const keySet = new Set();
+    const incMap = {};
+    const expMap = {};
+    (det.trends.income || []).forEach((p) => { keySet.add(p.key); incMap[p.key] = Number(p.value) || 0; });
+    (det.trends.spendingOverall || []).forEach((p) => { keySet.add(p.key); expMap[p.key] = Number(p.value) || 0; });
+    series = Array.from(keySet).sort().map((k) => ({
+      key: k,
+      income: round2(incMap[k] || 0),
+      expenses: round2(expMap[k] || 0),
+    }));
+  } else {
+    granularity = 'month';
+    const allV = allPeriodView();
+    const rawMonthly = (allV && allV.flows && Array.isArray(allV.flows.monthly)) ? allV.flows.monthly : [];
+    const byMonth = {};
+    rawMonthly.forEach((m) => {
+      if ((!startYm || m.month >= startYm) && (!endYm || m.month <= endYm)) {
+        byMonth[m.month] = {
+          income: round2((byMonth[m.month]?.income || 0) + (Number(m.income) || 0)),
+          expenses: round2((byMonth[m.month]?.expenses || 0) + (Number(m.expenses) || 0)),
+        };
+      }
+    });
+    series = monthKeys.length > 0
+      ? monthKeys.map((ym) => ({
+          key: ym,
+          income: byMonth[ym] ? byMonth[ym].income : 0,
+          expenses: byMonth[ym] ? byMonth[ym].expenses : 0,
+        }))
+      : Object.keys(byMonth).sort().map((ym) => ({
+          key: ym,
+          income: byMonth[ym].income,
+          expenses: byMonth[ym].expenses,
+        }));
+  }
+
+  const totalInc = round2(series.reduce((s, p) => s + p.income, 0));
+  const totalExp = round2(series.reduce((s, p) => s + p.expenses, 0));
+  const net = round2(totalInc - totalExp);
+  const savingsRate = totalInc > 0 ? round2((net / totalInc) * 100) : 0;
+  const divisor = Math.max(1, periodInfo.isSubMonth ? 1 : (periodInfo.months || series.length || 1));
+
+  const grid = document.getElementById('cashflowSummaryGrid');
+  if (grid) {
+    const netColor = net >= 0 ? 'var(--contanti)' : 'var(--expense)';
+    grid.innerHTML = `
+      <div class="mini-stat">
+        <div class="mini-stat-label"><span class="dot" style="background:var(--contanti);"></span>Entrate nel periodo</div>
+        <div class="mini-stat-val" style="color:var(--contanti);">${moneySpan(totalInc)}</div>
+        <div class="kpi-note">Media ${moneySpan(round2(totalInc / divisor))}/m</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label"><span class="dot" style="background:var(--expense);"></span>Spese nel periodo</div>
+        <div class="mini-stat-val" style="color:var(--expense);">${moneySpan(totalExp)}</div>
+        <div class="kpi-note">Media ${moneySpan(round2(totalExp / divisor))}/m</div>
+      </div>
+      <div class="mini-stat">
+        <div class="mini-stat-label">Saldo netto</div>
+        <div class="mini-stat-val" style="color:${netColor};">${moneySpan(net, { signed: true })}</div>
+        <div class="kpi-note">${totalInc > 0 ? `Tasso risparmio ${escapeHtml(formatPct(savingsRate, { decimals: 1 }))}` : `Su ${escapeHtml(periodInfo.label)}`}</div>
+      </div>
+    `;
+  }
+
+  const chartEl = document.getElementById('cashflowAreaChartEl');
+  if (chartEl && state.ui.activeTab === 'panoramica') {
+    requestAnimationFrame(() => renderCashflowAreaChart(chartEl, {
+      series,
+      granularity,
+      privacyMode: state.ui.privacyMode,
+    }));
+  }
+}
+
 function renderPacTrendSection(view) {
   const dash = state.dashboard;
   if (!dash || !view) return;
 
-  // Costruisce serie mensile continua (inclusi mesi a 0 €) per una media mensile reale
-  const startYm = String(view.startDate || '').slice(0, 7);
-  const endYm = String(view.endDate || '').slice(0, 7);
-  const rawMonthly = (view.flows && Array.isArray(view.flows.monthly)) ? view.flows.monthly : [];
+  // Costruisce serie mensile continua (inclusi mesi a 0 €) sul periodo selezionato
+  const range = resolveDetailDateRange();
+  const startYm = String(range.startDate || '').slice(0, 7);
+  const endYm = String(range.endDate || '').slice(0, 7);
+  const allV = allPeriodView();
+  const rawMonthly = (allV && allV.flows && Array.isArray(allV.flows.monthly)) ? allV.flows.monthly : [];
   const byMonth = {};
   rawMonthly.forEach((m) => {
-    byMonth[m.month] = round2((byMonth[m.month] || 0) + (Number(m.toPac) || 0));
+    if ((!startYm || m.month >= startYm) && (!endYm || m.month <= endYm)) {
+      byMonth[m.month] = round2((byMonth[m.month] || 0) + (Number(m.toPac) || 0));
+    }
   });
 
-  const series = [];
-  if (/^\d{4}-\d{2}$/.test(startYm) && /^\d{4}-\d{2}$/.test(endYm) && startYm <= endYm) {
-    let cur = `${startYm}-01`;
-    let guard = 0;
-    while (cur.slice(0, 7) <= endYm && guard < 120) {
-      const ym = cur.slice(0, 7);
-      series.push({ month: ym, amount: byMonth[ym] || 0 });
-      cur = addMonthsIso(cur, 1);
-      guard++;
-    }
-  } else {
-    Object.keys(byMonth).sort().forEach((ym) => {
-      series.push({ month: ym, amount: byMonth[ym] || 0 });
-    });
-  }
+  const monthKeys = buildContinuousMonths(startYm, endYm);
+  const series = monthKeys.length > 0
+    ? monthKeys.map((ym) => ({ month: ym, amount: byMonth[ym] || 0 }))
+    : Object.keys(byMonth).sort().map((ym) => ({ month: ym, amount: byMonth[ym] || 0 }));
 
   const total = round2(series.reduce((s, p) => s + p.amount, 0));
   const avg = series.length > 0 ? round2(total / series.length) : 0;
@@ -1074,18 +1339,21 @@ function renderExploreSection() {
   if (!dash || !view) return;
 
   const rawMode = state.ui.exploreMode;
-  const mode = ['flows', 'income', 'pac'].includes(rawMode) ? rawMode : 'spending';
+  const mode = ['flows', 'income', 'pac', 'cashflow'].includes(rawMode) ? rawMode : 'spending';
 
   document.getElementById('exploreSpendingBtn')?.classList.toggle('active', mode === 'spending');
   document.getElementById('exploreFlowsBtn')?.classList.toggle('active', mode === 'flows');
   document.getElementById('exploreIncomeBtn')?.classList.toggle('active', mode === 'income');
   document.getElementById('explorePacBtn')?.classList.toggle('active', mode === 'pac');
+  document.getElementById('exploreCashflowBtn')?.classList.toggle('active', mode === 'cashflow');
 
   document.getElementById('spendingSection').style.display = mode === 'spending' ? 'block' : 'none';
   document.getElementById('flowsSection').style.display = mode === 'flows' ? 'block' : 'none';
   document.getElementById('incomeSection').style.display = mode === 'income' ? 'block' : 'none';
   const pacSec = document.getElementById('pacTrendSection');
   if (pacSec) pacSec.style.display = mode === 'pac' ? 'block' : 'none';
+  const cfSec = document.getElementById('cashflowSection');
+  if (cfSec) cfSec.style.display = mode === 'cashflow' ? 'block' : 'none';
 
   document.getElementById('flowsChartToggle').style.display = mode === 'flows' ? 'inline-flex' : 'none';
   document.getElementById('catChartToggle').style.display = mode === 'spending' ? 'inline-flex' : 'none';
@@ -1098,37 +1366,7 @@ function renderExploreSection() {
   });
 
   if (mode === 'flows') {
-    const fGrid = document.getElementById('flowsSummaryGrid');
-    if (fGrid) {
-      fGrid.innerHTML = `
-        <div class="mini-stat">
-          <div class="mini-stat-label"><span class="dot" style="background:var(--revolut);"></span>BBVA → Revolut</div>
-          <div class="mini-stat-val">${moneySpan(view.flows.toRevolut)}</div>
-        </div>
-        <div class="mini-stat">
-          <div class="mini-stat-label"><span class="dot" style="background:var(--webank);"></span>BBVA → Webank</div>
-          <div class="mini-stat-val">${moneySpan(view.flows.toWebank || 0)}</div>
-        </div>
-        <div class="mini-stat">
-          <div class="mini-stat-label"><span class="dot" style="background:var(--pac);"></span>BBVA → PAC</div>
-          <div class="mini-stat-val">${moneySpan(view.flows.toPac)}</div>
-        </div>
-        <div class="mini-stat">
-          <div class="mini-stat-label"><span class="dot" style="background:var(--contanti);"></span>Prelievi Contanti</div>
-          <div class="mini-stat-val">${moneySpan(view.flows.toCash)}</div>
-        </div>
-      `;
-    }
-    const chartEl = document.getElementById('flowsChartEl');
-    if (chartEl && state.ui.activeTab === 'panoramica') {
-      requestAnimationFrame(() => {
-        if (state.ui.flowsChartType === 'sankey') {
-          renderFlowsSankeyChart(chartEl, view.flows.sankeyLinks, state.ui.privacyMode);
-        } else {
-          renderFlowsBarChart(chartEl, view.flows.monthly, state.ui.privacyMode);
-        }
-      });
-    }
+    renderFlowsExploreSection(view);
   } else if (mode === 'spending') {
     const det = state.detailResult;
     const activeCats = (det && Array.isArray(det.categories)) ? det.categories : view.categories;
@@ -1149,8 +1387,11 @@ function renderExploreSection() {
     if (listEl) {
       listEl.innerHTML = renderCategoryBarsHtml(activeCats, { clickable: true, activeCategory: state.ui.detailCategory || 'all' });
     }
+    renderSpendingMonthlyLineSection();
   } else if (mode === 'pac') {
     renderPacTrendSection(view);
+  } else if (mode === 'cashflow') {
+    renderCashflowSection(view);
   } else {
     renderIncomeSection(view);
   }
@@ -1181,6 +1422,23 @@ function renderAiChatMessages() {
   box.scrollTop = box.scrollHeight;
 }
 
+function formatDetailPresetLabel(preset, range) {
+  const p = preset || '12m';
+  if (p === '15d') return 'Ultimi 15 giorni';
+  if (p === 'this_month') return 'Questo mese';
+  if (p === 'last_month') return 'Lo scorso mese';
+  if (p === '30d' || p === '1m') return 'Ultimi 30 giorni';
+  if (p === '3m') return 'Ultimi 3 mesi';
+  if (p === '6m') return 'Ultimi 6 mesi';
+  if (p === '12m') return 'Ultimi 12 mesi';
+  if (p === 'all') return 'Tutto lo storico';
+  if (/^year:\d{4}$/.test(p)) return `Anno ${p.slice(5)}`;
+  if (range && range.startDate && range.endDate) {
+    return `${formatDateIT(range.startDate)} – ${formatDateIT(range.endDate)}`;
+  }
+  return p.toUpperCase();
+}
+
 function resolveDetailDateRange() {
   const dash = state.dashboard;
   const lastDate = (dash && dash.meta.lastDate) || todayIso();
@@ -1197,10 +1455,28 @@ function resolveDetailDateRange() {
     const yr = preset.slice(5);
     return { startDate: `${yr}-01-01`, endDate: `${yr}-12-31` };
   }
+  if (preset === 'this_month') {
+    let start = `${lastDate.slice(0, 7)}-01`;
+    if (start < earliestDate) start = earliestDate;
+    return { startDate: start, endDate: lastDate };
+  }
+  if (preset === 'last_month') {
+    const y = parseInt(lastDate.slice(0, 4), 10);
+    const m = parseInt(lastDate.slice(5, 7), 10);
+    const pm = m === 1 ? 12 : m - 1;
+    const py = m === 1 ? y - 1 : y;
+    const lastDay = new Date(Date.UTC(py, pm, 0)).getUTCDate();
+    const ymStr = `${py}-${String(pm).padStart(2, '0')}`;
+    let start = `${ymStr}-01`;
+    const end = `${ymStr}-${String(lastDay).padStart(2, '0')}`;
+    if (start < earliestDate) start = earliestDate;
+    return { startDate: start, endDate: end };
+  }
   let start = earliestDate;
   if (preset === '3d') start = addDaysIso(lastDate, -2);
   else if (preset === '7d') start = addDaysIso(lastDate, -6);
   else if (preset === '15d') start = addDaysIso(lastDate, -14);
+  else if (preset === '30d') start = addDaysIso(lastDate, -29);
   else if (preset === '1m') start = addMonthsIso(lastDate, -1);
   else if (preset === '3m') start = addMonthsIso(lastDate, -3);
   else if (preset === '6m') start = addMonthsIso(lastDate, -6);
@@ -1231,12 +1507,24 @@ function detailParamsSignature(p) {
 let _lastYearPillsSig = '';
 let _lastDetailCatOptsSig = '';
 
+function setDetailPeriodPopoverOpen(open) {
+  state.detailFilterOpen = Boolean(open);
+  const pop = document.getElementById('detailPeriodPopover');
+  const btn = document.getElementById('detailPeriodBtn');
+  if (pop) pop.style.display = state.detailFilterOpen ? 'block' : 'none';
+  if (btn) {
+    btn.setAttribute('aria-expanded', state.detailFilterOpen ? 'true' : 'false');
+    btn.classList.toggle('open', state.detailFilterOpen);
+  }
+}
+
 function populateDetailFilterControls() {
   const dash = state.dashboard;
   if (!dash) return;
 
-  // Dynamic year pills (rebuild only when years change; toggle active class otherwise)
+  // Dynamic year pills inside the calendar popover
   const yearWrap = document.getElementById('detailYearPills');
+  const yearSec = document.getElementById('detailYearSection');
   const years = dash.meta.availableYears || [];
   if (yearWrap) {
     const yearsSig = years.join(',');
@@ -1244,17 +1532,21 @@ function populateDetailFilterControls() {
       _lastYearPillsSig = yearsSig;
       yearWrap.innerHTML = years.map((yr) => {
         const key = `year:${yr}`;
-        return `<button type="button" data-detail-preset="${escapeHtml(key)}">${escapeHtml(yr)}</button>`;
+        return `<button type="button" class="period-preset-btn" data-detail-preset="${escapeHtml(key)}">${escapeHtml(yr)}</button>`;
       }).join('');
-      yearWrap.style.display = years.length > 0 ? 'inline-flex' : 'none';
     }
+    if (yearSec) yearSec.style.display = years.length > 0 ? '' : 'none';
   }
 
-  document.querySelectorAll('#detailPresetBar [data-detail-preset]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.detailPreset === state.ui.detailPreset);
+  const curPreset = state.ui.detailPreset === '1m' ? '30d' : (state.ui.detailPreset || '12m');
+  document.querySelectorAll('#detailPeriodPopover [data-detail-preset]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.detailPreset === curPreset);
   });
 
   const range = resolveDetailDateRange();
+  const lblEl = document.getElementById('detailPeriodBtnLabel');
+  if (lblEl) lblEl.textContent = formatDetailPresetLabel(state.ui.detailPreset, range);
+
   const sEl = document.getElementById('detailStartDate');
   const eEl = document.getElementById('detailEndDate');
   if (sEl && document.activeElement !== sEl && sEl.value !== range.startDate) sEl.value = range.startDate;
@@ -1457,6 +1749,18 @@ function resolveDetailPeriodMonths(range, preset) {
   if (preset === '15d') {
     return { months: daysSpan / 30.4375, days: daysSpan, isSubMonth: true, label: `${daysSpan} giorni` };
   }
+  if (preset === 'last_month') {
+    return { months: 1, days: daysSpan, isSubMonth: false, label: '1 mese' };
+  }
+  if (preset === '30d') {
+    return { months: 1, days: daysSpan, isSubMonth: false, label: '30 giorni' };
+  }
+  if (preset === 'this_month') {
+    if (daysSpan < 28) {
+      return { months: daysSpan / 30.4375, days: daysSpan, isSubMonth: true, label: `${daysSpan} giorni` };
+    }
+    return { months: 1, days: daysSpan, isSubMonth: false, label: '1 mese' };
+  }
   const presetMap = { '1m': 1, '3m': 3, '6m': 6, '12m': 12 };
   if (presetMap[preset]) {
     const exactM = presetMap[preset];
@@ -1516,12 +1820,9 @@ function renderDetailSection() {
     subEl.textContent = `Dal ${formatDateIT(range.startDate)} al ${formatDateIT(range.endDate)} (${scopeLabel})`;
   }
 
-  // Active chips strip (click delegated in bindEvents)
+  // Active chips strip (period picker button sits right before this strip)
   const chipsEl = document.getElementById('detailActiveChips');
   if (chipsEl) {
-    const presetLabel = state.ui.detailPreset === 'custom'
-      ? `${formatDateIT(range.startDate)} – ${formatDateIT(range.endDate)}`
-      : (/^year:/.test(state.ui.detailPreset) ? `Anno ${state.ui.detailPreset.slice(5)}` : state.ui.detailPreset.toUpperCase());
     const refExclCnt = det && det.refundedExcludedCount ? det.refundedExcludedCount : 0;
     const modeChipTxt = isCouple
       ? '💑 Modalità Coppia'
@@ -1533,7 +1834,7 @@ function renderDetailSection() {
     const refChip = refExclCnt > 0
       ? `<span class="active-chip refund">✓ ${refExclCnt} ${refExclCnt === 1 ? 'spesa rimborsata esclusa' : 'spese rimborsate escluse'}</span>`
       : '';
-    chipsEl.innerHTML = `<span class="active-chip">📅 ${escapeHtml(presetLabel)}</span>${scopeChip}${catChip}${refChip}`;
+    chipsEl.innerHTML = `${scopeChip}${catChip}${refChip}`;
   }
 
   // Fallback immediato alla vista precalcolata mentre carica
@@ -1677,7 +1978,7 @@ async function loadDetailAccountData({ skipExploreUpdate = false } = {}) {
     state.detailLoading = false;
     state.detailFetchedOnce = true;
     renderDetailSection();
-    if (!skipExploreUpdate && state.ui.exploreMode === 'spending' && state.ui.activeTab === 'panoramica') {
+    if (!skipExploreUpdate && state.ui.activeTab === 'panoramica') {
       renderExploreSection();
     }
     if (state.scrollToDetailTx) {
@@ -1712,7 +2013,7 @@ async function loadDetailAccountData({ skipExploreUpdate = false } = {}) {
       state.detailLoading = false;
       state.detailFetchedOnce = true;
       renderDetailSection();
-      if (!skipExploreUpdate && state.ui.exploreMode === 'spending' && state.ui.activeTab === 'panoramica') {
+      if (!skipExploreUpdate && state.ui.activeTab === 'panoramica') {
         renderExploreSection();
       }
       if (state.scrollToDetailTx) {
@@ -4632,7 +4933,7 @@ function bindEvents() {
     });
   });
 
-  // Explore toggle (flows / spending / income / pac) — targeted render only
+  // Explore toggle (flows / spending / income / pac / cashflow) — targeted render only
   document.querySelectorAll('[data-explore]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const nextMode = btn.dataset.explore;
@@ -4640,6 +4941,12 @@ function bindEvents() {
       state.ui.exploreMode = nextMode;
       saveUiPrefs(state.ui);
       renderExploreSection();
+      if (nextMode === 'cashflow' && state.dashboard) {
+        const params = buildDetailRequestParams();
+        if (state.detailParamsKey !== detailParamsSignature(params)) {
+          loadDetailAccountData();
+        }
+      }
       requestAnimationFrame(() => resizeAllCharts());
     });
   });
@@ -4829,15 +5136,36 @@ function bindEvents() {
     });
   });
 
-  document.querySelectorAll('#detailPresetBar [data-detail-preset]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.ui.detailPreset = btn.dataset.detailPreset;
-      const r = resolveDetailDateRange();
-      state.ui.detailStartDate = r.startDate;
-      state.ui.detailEndDate = r.endDate;
-      saveUiPrefs(state.ui);
-      loadDetailAccountData();
-    });
+  document.getElementById('detailPeriodBtn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setDetailPeriodPopoverOpen(!state.detailFilterOpen);
+  });
+
+  document.getElementById('detailPeriodPopover')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const btn = e.target.closest('[data-detail-preset]');
+    if (!btn) return;
+    state.ui.detailPreset = btn.dataset.detailPreset;
+    const r = resolveDetailDateRange();
+    state.ui.detailStartDate = r.startDate;
+    state.ui.detailEndDate = r.endDate;
+    saveUiPrefs(state.ui);
+    setDetailPeriodPopoverOpen(false);
+    loadDetailAccountData();
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!state.detailFilterOpen) return;
+    const wrap = document.getElementById('detailPeriodWrap');
+    if (wrap && !wrap.contains(e.target)) {
+      setDetailPeriodPopoverOpen(false);
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.detailFilterOpen) {
+      setDetailPeriodPopoverOpen(false);
+    }
   });
 
   document.getElementById('detailStartDate')?.addEventListener('change', (e) => {
@@ -5433,17 +5761,7 @@ function bindEvents() {
     }, { passive: true });
   }
 
-  // Detail filter drawer, sub-tabs & Top limit (targeted sub-panel renders only!)
-  document.getElementById('detailFilterToggleBtn')?.addEventListener('click', () => {
-    state.detailFilterOpen = !state.detailFilterOpen;
-    const drawer = document.getElementById('detailFilterDrawer');
-    const btn = document.getElementById('detailFilterToggleBtn');
-    if (drawer) drawer.style.display = state.detailFilterOpen ? 'flex' : 'none';
-    if (btn) {
-      btn.setAttribute('aria-expanded', state.detailFilterOpen ? 'true' : 'false');
-      btn.classList.toggle('active', state.detailFilterOpen);
-    }
-  });
+  // Detail sub-tabs & Top limit (targeted sub-panel renders only!)
   document.querySelectorAll('[data-detail-subtab]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const nextSub = btn.dataset.detailSubtab;
@@ -5827,19 +6145,7 @@ function bindDelegatedEvents() {
     }
   });
 
-  // 4. Detail Dynamic Year Pills
-  document.getElementById('detailYearPills')?.addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-detail-preset]');
-    if (!btn) return;
-    state.ui.detailPreset = btn.dataset.detailPreset;
-    const r = resolveDetailDateRange();
-    state.ui.detailStartDate = r.startDate;
-    state.ui.detailEndDate = r.endDate;
-    saveUiPrefs(state.ui);
-    loadDetailAccountData();
-  });
-
-  // 5. Detail Active Chips (clear category chip)
+  // 4. Detail Active Chips (clear category chip)
   document.getElementById('detailActiveChips')?.addEventListener('click', (e) => {
     if (e.target.closest('#chipClearCatBtn')) {
       state.ui.detailCategory = 'all';
